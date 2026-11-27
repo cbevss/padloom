@@ -51,13 +51,20 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     }
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(120)).user_agent("Padloom-Updater").build()
+/// Uses Windows' TLS stack (SChannel) so certificates trusted by the system store are honored.
+fn agent() -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| format!("TLS setup failed: {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .timeout_connect(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .user_agent("Padloom-Updater")
+        .build())
 }
 
 pub fn check() -> Result<Option<UpdateInfo>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let resp = agent().get(&url).set("Accept", "application/vnd.github+json").call();
+    let resp = agent()?.get(&url).set("Accept", "application/vnd.github+json").call();
     let json: serde_json::Value = match resp {
         Ok(r) => r.into_json().map_err(|e| format!("Bad response from GitHub: {e}"))?,
         Err(ureq::Error::Status(404, _)) => return Ok(None),
@@ -83,7 +90,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
 }
 
 fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let resp = agent().get(url).call().map_err(|e| format!("Download failed: {e}"))?;
+    let resp = agent()?.get(url).call().map_err(|e| format!("Download failed: {e}"))?;
     let mut buf = Vec::new();
     resp.into_reader().take(limit + 1).read_to_end(&mut buf).map_err(|e| format!("Download failed: {e}"))?;
     if buf.len() as u64 > limit {
