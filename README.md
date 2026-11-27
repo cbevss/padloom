@@ -18,13 +18,14 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 
 | Area | What it does |
 |---|---|
-| Controller view | Matches the connected controller: Xbox, PlayStation (with touchpad and shape buttons) or Nintendo. Pressed inputs light up live |
+| Controller view | Draws the real controller you plugged in: Xbox, DualSense (PS5), DualShock 4 (PS4) or Switch Pro, with matching button names. Pressed inputs light up live |
+| Binding | Click a key field, then press any key or mouse button |
 | Buttons | Each button maps to any number of keys, mouse buttons, wheel, mouse moves, typed text, programs, macros or set switches |
 | Behaviors | Toggle, turbo (1–30 per second), long press with a separate action list |
 | Triggers | Adjustable activation point, plus a second stage on full pull |
 | Sticks | Keys (4-way or 8-way), mouse (5 curves, speed, acceleration), scroll, spring (absolute cursor) |
 | Sets | 8 per profile, switched by hold, toggle or switch; copy one set to another |
-| Macros | Tap, hold, release, wheel, mouse move, wait, type text |
+| Macros tab | A library of named macros: a step builder with drag-to-reorder, live recording with timing, 3-second test playback, Simplify, a repeat count. Bind one with Add action, then Saved macro |
 | AntiMicroX files | Import and export `.amgp` layouts (game controller profiles) |
 | Auto-switch | A per-app profile follows the foreground exe |
 | App | Tray icon, close to tray, start minimized, launch at sign-in, polling from 125 to 1000 Hz |
@@ -60,7 +61,7 @@ The script bumps the version, runs the tests, builds, writes `Padloom.exe.sha256
 | `--check-update` | Print whether a newer release exists |
 | `--update-now [--no-relaunch]` | Download, verify and install the latest release without opening the window |
 | `--export-icon <file.png>` | Write the 512 px icon |
-| `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `profiles`, `auto`, `settings`; add `-ps` or `-nin` for other controller families |
+| `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `profiles`, `macros`, `auto`, `settings`; add `-ps`, `-ps4` or `-nin` for other controllers |
 
 ## License
 

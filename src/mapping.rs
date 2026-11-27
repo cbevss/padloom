@@ -13,6 +13,7 @@ pub trait Sink {
     fn text(&mut self, text: &str);
     fn run(&mut self, command: &str);
     fn run_macro(&mut self, steps: &[MacroStep]);
+    fn run_macro_ref(&mut self, name: &str);
 }
 
 /// Reference-counted output layer so two inputs mapped to the same key never release it early.
@@ -122,6 +123,7 @@ fn fire_once<S: Sink>(a: &Action, ctx: &mut Ctx<S>) {
         Action::Text { text } => ctx.mux.sink.text(text),
         Action::Run { command } => ctx.mux.sink.run(command),
         Action::Macro { steps } => ctx.mux.sink.run_macro(steps),
+        Action::MacroRef { name } => ctx.mux.sink.run_macro_ref(name),
         Action::Set { index, mode: SetMode::Toggle } => ctx.fx.push(SetEffect::Toggle(*index)),
         Action::Set { index, mode: SetMode::Switch } => ctx.fx.push(SetEffect::Switch(*index)),
         _ => {}
@@ -578,6 +580,9 @@ mod tests {
         }
         fn run_macro(&mut self, s: &[MacroStep]) {
             self.log.push(format!("macro{}", s.len()));
+        }
+        fn run_macro_ref(&mut self, n: &str) {
+            self.log.push(format!("ref{n}"));
         }
     }
 

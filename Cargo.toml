@@ -1,6 +1,6 @@
 [package]
 name = "padloom"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 description = "Padloom - map game controllers to keyboard and mouse"
 build = "build.rs"

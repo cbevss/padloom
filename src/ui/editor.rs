@@ -14,6 +14,8 @@ pub struct Capture {
     armed: bool,
     started: Option<Instant>,
     result: Option<(egui::Id, u16)>,
+    /// Names in the macro library, offered by "Saved macro" actions.
+    pub macro_names: Vec<String>,
 }
 
 impl Capture {
@@ -68,6 +70,7 @@ pub fn action_label(a: &Action) -> String {
         Action::Text { text } => format!("Type \"{}\"", truncate(text, 14)),
         Action::Run { command } => format!("Run {}", truncate(command, 16)),
         Action::Macro { steps } => format!("Macro ({} steps)", steps.len()),
+        Action::MacroRef { name } => format!("Macro: {name}"),
         Action::Set { index, mode } => match mode {
             SetMode::Hold => format!("Hold set {}", index + 1),
             SetMode::Toggle => format!("Toggle set {}", index + 1),
@@ -135,61 +138,29 @@ pub fn key_field(ui: &mut egui::Ui, cap: &mut Capture, vk: &mut u16, id: egui::I
         *vk = v;
         changed = true;
     }
+    // Click the field, then press any key or mouse button: that becomes the binding.
     let capturing = cap.is_capturing(id);
     let text = if capturing {
-        RichText::new("Press a key…").color(TEAL)
+        let dots = ".".repeat(1 + (ui.input(|i| i.time) * 3.0) as usize % 3);
+        RichText::new(format!("Press a key or click{dots}")).color(TEAL)
     } else {
         RichText::new(keys::name(*vk)).family(semibold())
     };
-    let popup_id = id.with("popup");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let btn = egui::Button::new(text)
-            .min_size(vec2(128.0, 28.0))
-            .stroke(if capturing { Stroke::new(1.0_f32, TEAL) } else { Stroke::new(1.0_f32, BORDER) });
-        let r = ui.add(btn).on_hover_text("Pick a key");
-        if r.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(popup_id));
-        }
-        let det = ui.add(egui::Button::new(RichText::new(if capturing { "Cancel" } else { "Detect" }).size(12.0).color(MUTED)).min_size(vec2(0.0, 28.0)));
-        if det.clicked() {
-            if capturing {
-                cap.target = None;
-            } else {
-                cap.start(id);
-            }
-        }
-        det.on_hover_text("Press any key or mouse button to bind it");
-
-        egui::popup_below_widget(ui, popup_id, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-            ui.set_min_width(240.0);
-            let sid = popup_id.with("search");
-            let mut q: String = ui.data_mut(|d| d.get_temp(sid).unwrap_or_default());
-            let te = ui.add(egui::TextEdit::singleline(&mut q).hint_text("Search keys…").desired_width(f32::INFINITY));
-            te.request_focus();
-            ui.data_mut(|d| d.insert_temp(sid, q.clone()));
-            let ql = q.to_lowercase();
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                let mut group = "";
-                for k in keys::KEYS.iter().filter(|k| ql.is_empty() || k.name.to_lowercase().contains(&ql)) {
-                    if k.group != group {
-                        group = k.group;
-                        ui.add_space(4.0);
-                        section_title(ui, group);
-                    }
-                    if ui.selectable_label(*vk == k.vk, k.name).clicked() {
-                        *vk = k.vk;
-                        changed = true;
-                        ui.memory_mut(|m| m.close_popup());
-                    }
-                }
-            });
-        });
-    });
+    let btn = egui::Button::new(text)
+        .min_size(vec2(150.0, 28.0))
+        .fill(if capturing { Color32::from_rgb(0x15, 0x2B, 0x2A) } else { CARD })
+        .stroke(if capturing { Stroke::new(1.5_f32, TEAL) } else { Stroke::new(1.0_f32, BORDER) });
+    let r = ui.add(btn).on_hover_text("Click, then press the key or mouse button to bind");
+    if r.clicked() && !capturing {
+        cap.start(id);
+    }
+    if capturing {
+        ui.ctx().request_repaint();
+    }
     changed
 }
 
-fn wheel_combo(ui: &mut egui::Ui, dir: &mut WheelDir, id: egui::Id) -> bool {
+pub fn wheel_combo(ui: &mut egui::Ui, dir: &mut WheelDir, id: egui::Id) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt(id).width(100.0).selected_text(format!("{dir:?}")).show_ui(ui, |ui| {
         for d in [WheelDir::Up, WheelDir::Down, WheelDir::Left, WheelDir::Right] {
@@ -209,6 +180,60 @@ fn set_combo(ui: &mut egui::Ui, index: &mut u8, id: egui::Id) -> bool {
     changed
 }
 
+pub fn step_kind(step: &MacroStep) -> &'static str {
+    match step {
+        MacroStep::Tap { .. } => "Tap",
+        MacroStep::Down { .. } => "Hold down",
+        MacroStep::Up { .. } => "Release",
+        MacroStep::Wheel { .. } => "Scroll",
+        MacroStep::Move { .. } => "Move mouse",
+        MacroStep::Wait { .. } => "Wait",
+        MacroStep::Text { .. } => "Type text",
+    }
+}
+
+/// Step type picker plus the step's own fields.
+pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, sid: egui::Id) -> bool {
+    let mut changed = false;
+    let kind = step_kind(step);
+    egui::ComboBox::from_id_salt(sid.with("kind")).width(100.0).selected_text(kind).show_ui(ui, |ui| {
+        let vk = match step {
+            MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => *vk,
+            _ => 0x20,
+        };
+        let opts: [MacroStep; 7] = [
+            MacroStep::Tap { vk },
+            MacroStep::Down { vk },
+            MacroStep::Up { vk },
+            MacroStep::Wheel { dir: WheelDir::Down, notches: 1 },
+            MacroStep::Move { dx: 0, dy: 0 },
+            MacroStep::Wait { ms: 50 },
+            MacroStep::Text { text: String::new() },
+        ];
+        for v in opts {
+            let name = step_kind(&v);
+            if ui.selectable_label(kind == name, name).clicked() && kind != name {
+                *step = v;
+                changed = true;
+            }
+        }
+    });
+    match step {
+        MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => changed |= key_field(ui, cap, vk, sid.with("key")),
+        MacroStep::Wheel { dir, notches } => {
+            changed |= wheel_combo(ui, dir, sid.with("wd"));
+            changed |= ui.add(egui::DragValue::new(notches).range(1..=64).suffix(" notch")).changed();
+        }
+        MacroStep::Move { dx, dy } => {
+            changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
+            changed |= ui.add(egui::DragValue::new(dy).range(-4000..=4000).prefix("y ")).changed();
+        }
+        MacroStep::Wait { ms } => changed |= ui.add(egui::DragValue::new(ms).range(1..=60000).suffix(" ms").speed(5.0)).changed(),
+        MacroStep::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).hint_text("Text to type").desired_width(160.0)).changed(),
+    }
+    changed
+}
+
 fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>, id: egui::Id) -> bool {
     let mut changed = false;
     let mut remove = None;
@@ -219,49 +244,7 @@ fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>
         egui::Frame::none().fill(Color32::from_rgb(0x14, 0x17, 0x20)).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{}", i + 1)).color(FAINT).size(12.0));
-                let kind = match step {
-                    MacroStep::Tap { .. } => "Tap",
-                    MacroStep::Down { .. } => "Hold down",
-                    MacroStep::Up { .. } => "Release",
-                    MacroStep::Wheel { .. } => "Wheel",
-                    MacroStep::Move { .. } => "Move mouse",
-                    MacroStep::Wait { .. } => "Wait",
-                    MacroStep::Text { .. } => "Type text",
-                };
-                egui::ComboBox::from_id_salt(sid.with("kind")).width(96.0).selected_text(kind).show_ui(ui, |ui| {
-                    let vk = match step {
-                        MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => *vk,
-                        _ => 0x20,
-                    };
-                    let opts: [(&str, MacroStep); 7] = [
-                        ("Tap", MacroStep::Tap { vk }),
-                        ("Hold down", MacroStep::Down { vk }),
-                        ("Release", MacroStep::Up { vk }),
-                        ("Wheel", MacroStep::Wheel { dir: WheelDir::Down, notches: 1 }),
-                        ("Move mouse", MacroStep::Move { dx: 0, dy: 0 }),
-                        ("Wait", MacroStep::Wait { ms: 50 }),
-                        ("Type text", MacroStep::Text { text: String::new() }),
-                    ];
-                    for (name, v) in opts {
-                        if ui.selectable_label(kind == name, name).clicked() && kind != name {
-                            *step = v;
-                            changed = true;
-                        }
-                    }
-                });
-                match step {
-                    MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => changed |= key_field(ui, cap, vk, sid.with("key")),
-                    MacroStep::Wheel { dir, notches } => {
-                        changed |= wheel_combo(ui, dir, sid.with("wd"));
-                        changed |= ui.add(egui::DragValue::new(notches).range(1..=64).suffix(" notch")).changed();
-                    }
-                    MacroStep::Move { dx, dy } => {
-                        changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
-                        changed |= ui.add(egui::DragValue::new(dy).range(-4000..=4000).prefix("y ")).changed();
-                    }
-                    MacroStep::Wait { ms } => changed |= ui.add(egui::DragValue::new(ms).range(1..=60000).suffix(" ms").speed(5.0)).changed(),
-                    MacroStep::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).desired_width(140.0)).changed(),
-                }
+                changed |= step_fields(ui, cap, step, sid);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text("Remove step").clicked() {
                         remove = Some(i);
@@ -312,10 +295,32 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     Action::Text { .. } => "Text",
                     Action::Run { .. } => "Run",
                     Action::Macro { .. } => "Macro",
+                    Action::MacroRef { .. } => "Macro",
                     Action::Set { .. } => "Set",
                 };
                 ui.label(RichText::new(kind).size(11.0).color(ACCENT).family(semibold()));
                 match a {
+                    Action::MacroRef { name } => {
+                        let missing = !cap.macro_names.contains(name);
+                        let shown = if name.is_empty() {
+                            RichText::new("Choose…").color(MUTED)
+                        } else if missing {
+                            RichText::new(format!("{name} (missing)")).color(DANGER)
+                        } else {
+                            RichText::new(name.as_str())
+                        };
+                        egui::ComboBox::from_id_salt(aid.with("mref")).width(170.0).selected_text(shown).show_ui(ui, |ui| {
+                            for n in &cap.macro_names {
+                                if ui.selectable_label(n == name, n).clicked() {
+                                    *name = n.clone();
+                                    changed = true;
+                                }
+                            }
+                            if cap.macro_names.is_empty() {
+                                ui.label(RichText::new("No saved macros yet. Make one in the Macros tab.").color(FAINT));
+                            }
+                        });
+                    }
                     Action::Key { vk } => changed |= key_field(ui, cap, vk, aid.with("k")),
                     Action::Wheel { dir } => changed |= wheel_combo(ui, dir, aid.with("w")),
                     Action::MouseMove { dx, dy } => {
@@ -363,7 +368,9 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         add(ui, "Move mouse", Action::MouseMove { dx: 0, dy: 0 });
         add(ui, "Type text", Action::Text { text: String::new() });
         add(ui, "Run program", Action::Run { command: String::new() });
-        add(ui, "Macro", Action::Macro { steps: vec![MacroStep::Tap { vk: 0x20 }] });
+        let first = cap.macro_names.first().cloned().unwrap_or_default();
+        add(ui, "Saved macro", Action::MacroRef { name: first });
+        add(ui, "Quick macro (inline)", Action::Macro { steps: vec![MacroStep::Tap { vk: 0x20 }] });
         add(ui, "Switch set", Action::Set { index: 1, mode: SetMode::Hold });
     });
     changed

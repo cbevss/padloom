@@ -8,6 +8,7 @@ mod mapping;
 mod model;
 mod output;
 mod platform;
+mod recorder;
 mod storage;
 mod tray;
 mod ui;
@@ -27,6 +28,9 @@ pub fn shutdown_and_exit(shared: &Shared) -> ! {
         let _ = storage::save_profile(&p);
     }
     let _ = storage::save_config(&shared.config());
+    if let Ok(m) = shared.macros.lock() {
+        let _ = storage::save_macros(&m);
+    }
     shared.stop.store(true, Ordering::Relaxed);
     let t = Instant::now();
     while shared.status().running && t.elapsed() < Duration::from_millis(800) {
@@ -59,17 +63,20 @@ fn main() -> eframe::Result<()> {
             model::Profile::desktop_preset()
         };
         cfg.active_profile = p.name.clone();
-        cfg.last_kind = if view.ends_with("-ps") {
+        cfg.last_kind = if view.ends_with("-ps4") {
+            model::ControllerKind::PlayStation4
+        } else if view.ends_with("-ps") {
             model::ControllerKind::PlayStation
         } else if view.ends_with("-nin") {
             model::ControllerKind::Nintendo
         } else {
             model::ControllerKind::Xbox
         };
-        let view = view.trim_end_matches("-ps").trim_end_matches("-nin").to_string();
+        let view = view.trim_end_matches("-ps4").trim_end_matches("-ps").trim_end_matches("-nin").to_string();
         let mut fps = model::Profile::default();
         fps.name = "Shooter".into();
-        let shared = Shared::new(vec![p, fps], cfg);
+        let demo = model::MacroDef { name: "Reload combo".into(), steps: vec![model::MacroStep::Tap { vk: 0x52 }, model::MacroStep::Wait { ms: 120 }, model::MacroStep::Down { vk: 0x10 }, model::MacroStep::Tap { vk: 0x31 }, model::MacroStep::Up { vk: 0x10 }, model::MacroStep::Text { text: "gg".into() }], repeat: 1 };
+        let shared = Shared::new(vec![p, fps], cfg, vec![demo, model::MacroDef { name: "Spam jump".into(), steps: vec![model::MacroStep::Tap { vk: 0x20 }, model::MacroStep::Wait { ms: 60 }], repeat: 5 }]);
         let viewport = egui::ViewportBuilder::default()
             .with_title("Padloom snapshot")
             .with_inner_size([1280.0, 800.0])
@@ -143,7 +150,7 @@ fn main() -> eframe::Result<()> {
         config.start_minimized = true;
     }
     let start_hidden = config.start_minimized;
-    let shared = Shared::new(profiles, config);
+    let shared = Shared::new(profiles, config, storage::load_macros());
     let _engine = engine::spawn(shared.clone());
 
     let icon_size = 64;

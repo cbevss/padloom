@@ -456,12 +456,13 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-struct Writer {
+struct Writer<'a> {
     out: String,
     warnings: Vec<String>,
+    macros: &'a [MacroDef],
 }
 
-impl Writer {
+impl Writer<'_> {
     fn line(&mut self, depth: usize, s: &str) {
         for _ in 0..depth {
             self.out.push_str("    ");
@@ -497,6 +498,10 @@ impl Writer {
                 Action::Wheel { dir } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
                 Action::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
                 Action::Run { command } => self.slot(d, 0, "execute", &format!("<path>{}</path>", esc(command))),
+                Action::MacroRef { name } => match self.macros.iter().find(|m| &m.name == name).map(|m| m.steps.clone()) {
+                    Some(steps) => self.action_slots(d, &[Action::Macro { steps }], ctx).map_or((), |_| ()),
+                    None => self.warnings.push(format!("{ctx}: saved macro \"{name}\" not found, skipped")),
+                },
                 Action::Macro { steps } => {
                     for s in steps {
                         match s {
@@ -563,8 +568,8 @@ pub struct ExportResult {
     pub warnings: Vec<String>,
 }
 
-pub fn export(p: &Profile, controller_name: Option<&str>) -> ExportResult {
-    let mut w = Writer { out: String::new(), warnings: Vec::new() };
+pub fn export(p: &Profile, controller_name: Option<&str>, macros: &[MacroDef]) -> ExportResult {
+    let mut w = Writer { out: String::new(), warnings: Vec::new(), macros };
     w.line(0, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     w.line(0, "<gamecontroller configversion=\"19\" appversion=\"2.24\">");
     w.line(1, "<!--Exported by Padloom-->");
@@ -740,7 +745,7 @@ mod tests {
         p.sets[0].sticks[0].up = k(0x57);
         p.sets[0].sticks[1].mode = StickMode::Mouse;
         p.sets[1].buttons.insert(Btn::B, k(0x70 + 8));
-        let ex = export(&p, Some("PS5 Controller"));
+        let ex = export(&p, Some("PS5 Controller"), &[]);
         let back = import(&ex.xml, "rt").unwrap();
         assert!(back.warnings.is_empty(), "{:?}\n{}", back.warnings, ex.xml);
         let s = &back.profile.sets[0];

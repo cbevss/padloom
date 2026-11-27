@@ -11,7 +11,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const INJECT_TAG: usize = 0x50AD_100D;
 const WHEEL_DELTA_I: i32 = 120;
 
-pub struct WinSink;
+pub type MacroLib = std::sync::Arc<std::sync::Mutex<Vec<crate::model::MacroDef>>>;
+
+#[derive(Default)]
+pub struct WinSink {
+    pub macros: MacroLib,
+}
 
 fn send(inputs: &[INPUT]) {
     if inputs.is_empty() {
@@ -145,10 +150,25 @@ impl Sink for WinSink {
         let steps: Vec<MacroStep> = steps.iter().take(1000).cloned().collect();
         std::thread::spawn(move || play_macro(&steps));
     }
+
+    fn run_macro_ref(&mut self, name: &str) {
+        let found = self.macros.lock().ok().and_then(|lib| lib.iter().find(|m| m.name == name).cloned());
+        if let Some(m) = found {
+            std::thread::spawn(move || play_def(&m));
+        }
+    }
+}
+
+/// Plays a library macro `repeat` times.
+pub fn play_def(m: &crate::model::MacroDef) {
+    let steps: Vec<MacroStep> = m.steps.iter().take(1000).cloned().collect();
+    for _ in 0..m.repeat.clamp(1, 100) {
+        play_macro(&steps);
+    }
 }
 
 pub fn play_macro(steps: &[MacroStep]) {
-    let mut sink = WinSink;
+    let mut sink = WinSink::default();
     let mut down: Vec<u16> = Vec::new();
     for step in steps {
         match step {

@@ -41,7 +41,7 @@ struct Geometry {
 
 fn geometry(kind: ControllerKind) -> Geometry {
     match kind {
-        ControllerKind::PlayStation => Geometry { left_stick: (262.0, 250.0), right_stick: (378.0, 250.0), dpad: (200.0, 172.0), face: (440.0, 172.0) },
+        ControllerKind::PlayStation | ControllerKind::PlayStation4 => Geometry { left_stick: (262.0, 250.0), right_stick: (378.0, 250.0), dpad: (200.0, 172.0), face: (440.0, 172.0) },
         _ => Geometry { left_stick: (210.0, 168.0), right_stick: (378.0, 248.0), dpad: (262.0, 248.0), face: (430.0, 168.0) },
     }
 }
@@ -55,7 +55,7 @@ fn face_color(kind: ControllerKind, b: Btn) -> Option<Color32> {
             Btn::Y => Some(FACE_Y),
             _ => None,
         },
-        ControllerKind::PlayStation => match b {
+        ControllerKind::PlayStation | ControllerKind::PlayStation4 => match b {
             Btn::A => Some(PS_CROSS),
             Btn::B => Some(PS_CIRCLE),
             Btn::X => Some(PS_SQUARE),
@@ -80,7 +80,7 @@ fn is_mapped(set: &Set, e: Element) -> bool {
 fn bumper_labels(kind: ControllerKind) -> [&'static str; 4] {
     match kind {
         ControllerKind::Xbox => ["LT", "RT", "LB", "RB"],
-        ControllerKind::PlayStation => ["L2", "R2", "L1", "R1"],
+        ControllerKind::PlayStation | ControllerKind::PlayStation4 => ["L2", "R2", "L1", "R1"],
         ControllerKind::Nintendo => ["ZL", "ZR", "L", "R"],
     }
 }
@@ -117,22 +117,23 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
     let snap = snap.copied().unwrap_or_default();
     let geo = geometry(kind);
 
-    let outline = Color32::from_rgb(0x2B, 0x30, 0x40);
-    let body_shapes = |p: &egui::Painter, off: Vec2, grow: f32, fill: Color32| {
-        p.rect_filled(xf.rect(118.0, 100.0, 522.0, 244.0).translate(off).expand(grow), Rounding::same(xf.s(70.0) + grow), fill);
-        for (a, b) in [((182.0, 182.0), (212.0, 300.0)), ((458.0, 182.0), (428.0, 300.0))] {
-            let (pa, pb) = (xf.p(a.0, a.1) + off, xf.p(b.0, b.1) + off);
-            let r = xf.s(62.0) + grow;
-            p.line_segment([pa, pb], Stroke::new(r * 2.0, fill));
-            p.circle_filled(pa, r, fill);
-            p.circle_filled(pb, r, fill);
+    let tex = super::body::texture(ui.ctx(), kind, scale);
+    let pad = super::body::PAD;
+    let body_rect = Rect::from_min_max(xf.p(-pad, -pad), xf.p(DESIGN.x + pad, DESIGN.y + pad));
+    let wide_painter = ui.painter_at(rect.expand(xf.s(pad)));
+    wide_painter.image(tex.id(), body_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    let bar = super::body::light_bar_color();
+    match kind {
+        ControllerKind::PlayStation => {
+            for x in [254.0, 386.0] {
+                painter.line_segment([xf.p(x, 112.0), xf.p(x, 170.0)], Stroke::new(xf.s(3.0), bar.gamma_multiply(0.85)));
+            }
         }
-    };
-    for i in 0..5 {
-        body_shapes(&painter, vec2(0.0, xf.s(8.0 + i as f32 * 3.0)), i as f32 * 2.5, Color32::from_black_alpha(14 - i as u8 * 2));
+        ControllerKind::PlayStation4 => {
+            painter.rect_filled(xf.rect(272.0, 96.0, 368.0, 100.0), Rounding::same(xf.s(2.0)), bar.gamma_multiply(0.9));
+        }
+        _ => {}
     }
-    body_shapes(&painter, Vec2::ZERO, 1.5, outline);
-    body_shapes(&painter, Vec2::ZERO, 0.0, BODY);
 
     let mut hovered: Option<Element> = None;
     let mut clicked: Option<Element> = None;
@@ -253,7 +254,7 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
         painter.circle_filled(c, r, fill);
         painter.circle_stroke(c, r, stroke);
         let fg = if pressed { Color32::from_rgb(0x10, 0x12, 0x18) } else { tint.unwrap_or(TEXT) };
-        if kind == ControllerKind::PlayStation {
+        if kind.is_playstation() {
             draw_ps_symbol(&painter, b, c, r, fg);
         } else {
             painter.text(c, Align2::CENTER_CENTER, kind.label(b), label_font(14.0), fg);
@@ -315,6 +316,11 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
             pill(ui, Btn::Start, Rect::from_center_size(xf.p(398.0, 116.0), vec2(xf.s(12.0), xf.s(24.0))), &none_glyph);
             pill(ui, Btn::Misc1, Rect::from_center_size(xf.p(320.0, 222.0), vec2(xf.s(24.0), xf.s(9.0))), &none_glyph);
             guide_center = xf.p(320.0, 200.0);
+        }
+        ControllerKind::PlayStation4 => {
+            pill(ui, Btn::Back, Rect::from_center_size(xf.p(244.0, 112.0), vec2(xf.s(10.0), xf.s(20.0))), &none_glyph);
+            pill(ui, Btn::Start, Rect::from_center_size(xf.p(396.0, 112.0), vec2(xf.s(10.0), xf.s(20.0))), &none_glyph);
+            guide_center = xf.p(320.0, 206.0);
         }
         ControllerKind::Nintendo => {
             let minus = |p: &egui::Painter, c: Pos2| {

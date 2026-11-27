@@ -32,19 +32,41 @@ pub const BTN_COUNT: usize = 17;
 pub enum ControllerKind {
     #[default]
     Xbox,
+    /// DualSense (PS5).
     PlayStation,
+    /// DualShock 4 (PS4).
+    PlayStation4,
     Nintendo,
 }
 
+/// Sony USB product IDs for the DualShock 4 (v1, v2, wireless adapter).
+const DS4_PIDS: [u16; 3] = [0x05C4, 0x09CC, 0x0BA0];
+
 impl ControllerKind {
-    pub fn detect(vendor: Option<u16>, name: &str) -> Self {
+    pub fn detect(vendor: Option<u16>, product: Option<u16>, name: &str) -> Self {
         let n = name.to_lowercase();
+        let ps4_name = n.contains("dualshock") || n.contains("ps4");
         match vendor {
+            Some(0x054C) if product.is_some_and(|p| DS4_PIDS.contains(&p)) || ps4_name => ControllerKind::PlayStation4,
             Some(0x054C) => ControllerKind::PlayStation,
             Some(0x057E) => ControllerKind::Nintendo,
-            _ if n.contains("dualsense") || n.contains("dualshock") || n.contains("ps4") || n.contains("ps5") || n.contains("playstation") => ControllerKind::PlayStation,
+            _ if ps4_name => ControllerKind::PlayStation4,
+            _ if n.contains("dualsense") || n.contains("ps5") || n.contains("playstation") => ControllerKind::PlayStation,
             _ if n.contains("switch") || n.contains("joy-con") || n.contains("nintendo") => ControllerKind::Nintendo,
             _ => ControllerKind::Xbox,
+        }
+    }
+
+    pub fn is_playstation(self) -> bool {
+        matches!(self, ControllerKind::PlayStation | ControllerKind::PlayStation4)
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ControllerKind::Xbox => "Xbox controller",
+            ControllerKind::PlayStation => "DualSense (PS5)",
+            ControllerKind::PlayStation4 => "DualShock 4 (PS4)",
+            ControllerKind::Nintendo => "Switch Pro controller",
         }
     }
 
@@ -53,6 +75,9 @@ impl ControllerKind {
     pub fn label(self, b: Btn) -> &'static str {
         use ControllerKind::*;
         match (self, b) {
+            (PlayStation4, Btn::Back) => "Share",
+            (PlayStation4, Btn::Misc1) => "Extra button",
+            (PlayStation4, _) => PlayStation.label(b),
             (PlayStation, Btn::A) => "Cross",
             (PlayStation, Btn::B) => "Circle",
             (PlayStation, Btn::X) => "Square",
@@ -82,8 +107,8 @@ impl ControllerKind {
 
     pub fn trigger_label(self, s: Side) -> &'static str {
         match (self, s) {
-            (ControllerKind::PlayStation, Side::Left) => "L2",
-            (ControllerKind::PlayStation, Side::Right) => "R2",
+            (ControllerKind::PlayStation | ControllerKind::PlayStation4, Side::Left) => "L2",
+            (ControllerKind::PlayStation | ControllerKind::PlayStation4, Side::Right) => "R2",
             (ControllerKind::Nintendo, Side::Left) => "ZL",
             (ControllerKind::Nintendo, Side::Right) => "ZR",
             (_, Side::Left) => "Left trigger",
@@ -92,7 +117,7 @@ impl ControllerKind {
     }
 
     pub fn has_touchpad(self) -> bool {
-        self == ControllerKind::PlayStation
+        self.is_playstation()
     }
 }
 
@@ -219,7 +244,40 @@ pub enum Action {
     Text { text: String },
     Run { command: String },
     Macro { steps: Vec<MacroStep> },
+    /// Runs a macro from the shared macro library by name.
+    MacroRef { name: String },
     Set { index: u8, mode: SetMode },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct MacroDef {
+    pub name: String,
+    pub steps: Vec<MacroStep>,
+    /// How many times the steps play per trigger.
+    pub repeat: u32,
+}
+
+impl Default for MacroDef {
+    fn default() -> Self {
+        Self { name: "New macro".into(), steps: Vec::new(), repeat: 1 }
+    }
+}
+
+impl MacroDef {
+    /// Approximate play time in milliseconds (taps hold for 15 ms).
+    pub fn duration_ms(&self) -> u64 {
+        let one: u64 = self
+            .steps
+            .iter()
+            .map(|s| match s {
+                MacroStep::Wait { ms } => *ms as u64,
+                MacroStep::Tap { .. } => 15,
+                _ => 0,
+            })
+            .sum();
+        one * self.repeat.max(1) as u64
+    }
 }
 
 impl Action {

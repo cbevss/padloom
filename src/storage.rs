@@ -42,6 +42,15 @@ pub fn save_config(c: &Config) -> Result<(), String> {
     write_atomic(&root().join("config.json"), &data).map_err(|e| e.to_string())
 }
 
+pub fn load_macros() -> Vec<crate::model::MacroDef> {
+    std::fs::read(root().join("macros.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_macros(m: &[crate::model::MacroDef]) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(m).map_err(|e| e.to_string())?;
+    write_atomic(&root().join("macros.json"), &data).map_err(|e| e.to_string())
+}
+
 pub fn load_profiles() -> Vec<Profile> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(profiles_dir()) {

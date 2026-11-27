@@ -1,5 +1,7 @@
+mod body;
 mod controller;
 mod editor;
+mod macros;
 mod theme;
 
 use crate::engine::{Shared, Status};
@@ -18,6 +20,7 @@ use theme::*;
 enum Page {
     Controller,
     Profiles,
+    Macros,
     AutoSwitch,
     Settings,
 }
@@ -44,6 +47,7 @@ pub struct App {
     kind: ControllerKind,
     update: SharedUpdate,
     learning: Option<(Btn, Vec<u32>, Instant)>,
+    mac: macros::MacroUi,
 }
 
 pub struct SnapshotJob {
@@ -59,6 +63,7 @@ impl SnapshotJob {
             "profiles" => (Page::Profiles, Element::Button(Btn::A)),
             "auto" => (Page::AutoSwitch, Element::Button(Btn::A)),
             "settings" => (Page::Settings, Element::Button(Btn::A)),
+            "macros" => (Page::Macros, Element::Button(Btn::A)),
             "stick" => (Page::Controller, Element::Stick(Side::Left)),
             "trigger" => (Page::Controller, Element::Trigger(Side::Right)),
             _ => (Page::Controller, Element::Button(Btn::A)),
@@ -119,6 +124,7 @@ impl App {
             kind,
             update,
             learning: None,
+            mac: macros::MacroUi::default(),
             shared,
             hwnd,
             tray,
@@ -212,7 +218,7 @@ impl App {
                 });
             });
             ui.add_space(22.0);
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Profiles, "Profiles"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
+            for (page, label) in [(Page::Controller, "Controller"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
                 let hovered = resp.hovered();
@@ -346,7 +352,8 @@ impl App {
         let Some(prof) = prof else { return };
         let default = format!("{name}.gamecontroller.amgp");
         let Some(path) = platform::save_amgp_dialog(self.hwnd.load(Ordering::Relaxed), &default) else { return };
-        let ex = amgp::export(&prof, status.pads.first().map(|p| p.name.as_str()));
+        let lib = self.shared.macros.lock().map(|m| m.clone()).unwrap_or_default();
+        let ex = amgp::export(&prof, status.pads.first().map(|p| p.name.as_str()), &lib);
         match std::fs::write(&path, ex.xml) {
             Ok(()) if ex.warnings.is_empty() => self.notify(format!("Exported {}", path.display()), false),
             Ok(()) => self.notify(format!("Exported with {} note(s): {}", ex.warnings.len(), ex.warnings.join("; ")), false),
@@ -898,6 +905,7 @@ impl eframe::App for App {
             if cfg.close_to_tray && self.tray.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.flush_save(true);
+                self.flush_macros(true);
                 platform::hide_window(self.hwnd.load(Ordering::Relaxed));
             } else {
                 self.flush_save(true);
@@ -911,6 +919,8 @@ impl eframe::App for App {
         }
 
         self.cap.poll();
+        self.cap.macro_names = self.shared.macros.lock().map(|m| m.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
+        self.macros_tick();
         let status = self.shared.status();
         if self.selected_pad >= status.pads.len().max(1) {
             self.selected_pad = 0;
@@ -940,6 +950,7 @@ impl eframe::App for App {
         match self.page {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
+            Page::Macros => self.macros_page(ctx, &mut cfg),
             Page::AutoSwitch => self.auto_page(ctx, &mut cfg, &status),
             Page::Settings => self.settings_page(ctx, &mut cfg),
         }
@@ -955,9 +966,11 @@ impl eframe::App for App {
             t.sync_enabled(cfg.enabled);
         }
         self.flush_save(false);
+        self.flush_macros(false);
 
-        let fast = self.cap.active() || self.learning.is_some() || !status.pads.is_empty();
+        let fast = self.cap.active() || self.mac.recorder.is_some() || self.mac.test_at.is_some() || self.learning.is_some() || !status.pads.is_empty();
         ctx.request_repaint_after(Duration::from_millis(if fast { 16 } else { 250 }));
         self.snapshot_step(ctx);
     }
 }
+

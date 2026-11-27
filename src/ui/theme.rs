@@ -12,7 +12,6 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x7C, 0x6C, 0xFF);
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x3A, 0x33, 0x7A);
 pub const TEAL: Color32 = Color32::from_rgb(0x2E, 0xE6, 0xC5);
 pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x6C);
-pub const BODY: Color32 = Color32::from_rgb(0x1C, 0x20, 0x2B);
 pub const ELEMENT: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3E);
 
 pub const FACE_A: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x84);

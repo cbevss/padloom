@@ -38,6 +38,7 @@ pub struct Shared {
     pub config: Mutex<Config>,
     pub status: Mutex<Status>,
     pub stop: AtomicBool,
+    pub macros: crate::output::MacroLib,
     /// Bumped whenever profiles or config change; the engine releases held outputs on change.
     pub generation: AtomicU64,
 }
@@ -47,9 +48,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Shared {
-    pub fn new(profiles: Vec<Profile>, config: Config) -> Arc<Self> {
+    pub fn new(profiles: Vec<Profile>, config: Config, macros: Vec<crate::model::MacroDef>) -> Arc<Self> {
         let map = profiles.into_iter().map(|p| (p.name.clone(), Arc::new(p))).collect();
         Arc::new(Self {
+            macros: Arc::new(Mutex::new(macros)),
             profiles: Mutex::new(map),
             config: Mutex::new(config),
             status: Mutex::new(Status::default()),
@@ -150,7 +152,7 @@ fn run(shared: Arc<Shared>) {
         }
     };
 
-    let mut mux = Mux::new(WinSink);
+    let mut mux = Mux::new(WinSink { macros: shared.macros.clone() });
     let mut pads: HashMap<GamepadId, PadRuntime> = HashMap::new();
     let mut last_gen = u64::MAX;
     let mut last_profile = String::new();
@@ -239,7 +241,7 @@ fn run(shared: Arc<Shared>) {
             let mut extra_pressed = Vec::new();
             let snap = read_pad(&gp, &config, &mut extra_pressed);
             let name = gp.name().to_string();
-            let kind = ControllerKind::detect(gp.vendor_id(), &name);
+            let kind = ControllerKind::detect(gp.vendor_id(), gp.product_id(), &name);
             let rt = pads.entry(id).or_default();
             if config.enabled {
                 if let Some(p) = &profile {

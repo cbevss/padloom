@@ -3,12 +3,11 @@
 pub struct KeyInfo {
     pub vk: u16,
     pub name: &'static str,
-    pub group: &'static str,
 }
 
 macro_rules! k {
     ($vk:expr, $name:expr, $group:expr) => {
-        KeyInfo { vk: $vk, name: $name, group: $group }
+        KeyInfo { vk: $vk, name: $name }
     };
 }
 
