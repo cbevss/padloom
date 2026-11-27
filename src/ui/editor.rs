@@ -1,0 +1,559 @@
+//! Binding editors for buttons, triggers and sticks, plus the key picker with live key capture.
+
+use super::theme::*;
+use crate::keys;
+use crate::mapping::{self, PadSnapshot};
+use crate::model::*;
+use crate::platform;
+use eframe::egui::{self, Color32, RichText, Rounding, Sense, Stroke, Vec2, pos2, vec2};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct Capture {
+    target: Option<egui::Id>,
+    armed: bool,
+    started: Option<Instant>,
+    result: Option<(egui::Id, u16)>,
+}
+
+impl Capture {
+    pub fn start(&mut self, id: egui::Id) {
+        self.target = Some(id);
+        self.armed = false;
+        self.started = Some(Instant::now());
+        self.result = None;
+    }
+
+    pub fn active(&self) -> bool {
+        self.target.is_some()
+    }
+
+    pub fn poll(&mut self) {
+        let Some(id) = self.target else { return };
+        let elapsed = self.started.map(|s| s.elapsed()).unwrap_or_default();
+        let down = platform::keys_down();
+        if !self.armed {
+            if down.is_empty() && elapsed > Duration::from_millis(120) {
+                self.armed = true;
+            }
+        } else if let Some(&vk) = down.first() {
+            self.result = Some((id, vk));
+            self.target = None;
+        }
+        if elapsed > Duration::from_secs(8) {
+            self.target = None;
+        }
+    }
+
+    fn is_capturing(&self, id: egui::Id) -> bool {
+        self.target == Some(id)
+    }
+
+    fn take(&mut self, id: egui::Id) -> Option<u16> {
+        match self.result {
+            Some((rid, vk)) if rid == id => {
+                self.result = None;
+                Some(vk)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub fn action_label(a: &Action) -> String {
+    match a {
+        Action::Key { vk } => keys::name(*vk),
+        Action::Wheel { dir } => format!("Wheel {}", format!("{dir:?}").to_lowercase()),
+        Action::MouseMove { dx, dy } => format!("Move {dx},{dy}"),
+        Action::Text { text } => format!("Type \"{}\"", truncate(text, 14)),
+        Action::Run { command } => format!("Run {}", truncate(command, 16)),
+        Action::Macro { steps } => format!("Macro ({} steps)", steps.len()),
+        Action::Set { index, mode } => match mode {
+            SetMode::Hold => format!("Hold set {}", index + 1),
+            SetMode::Toggle => format!("Toggle set {}", index + 1),
+            SetMode::Switch => format!("Go to set {}", index + 1),
+        },
+    }
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+pub fn binding_summary(b: &Binding) -> String {
+    if b.is_empty() {
+        return "—".into();
+    }
+    let mut s = b.actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
+    if !b.hold_actions.is_empty() {
+        let h = b.hold_actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
+        s = if s.is_empty() { format!("Hold: {h}") } else { format!("{s} · hold: {h}") };
+    }
+    let mut tags = Vec::new();
+    if b.toggle {
+        tags.push("toggle");
+    }
+    if b.turbo {
+        tags.push("turbo");
+    }
+    if !tags.is_empty() {
+        s = format!("{s}  [{}]", tags.join(", "));
+    }
+    s
+}
+
+pub fn element_summary(set: &Set, e: Element) -> String {
+    match e {
+        Element::Button(b) => set.buttons.get(&b).map(binding_summary).unwrap_or_else(|| "—".into()),
+        Element::Trigger(s) => {
+            let t = &set.triggers[s.idx()];
+            let mut out = binding_summary(&t.binding);
+            if !t.full_binding.is_empty() {
+                out = format!("{out} · full: {}", binding_summary(&t.full_binding));
+            }
+            out
+        }
+        Element::Stick(s) => {
+            let c = &set.sticks[s.idx()];
+            match c.mode {
+                StickMode::Off => "—".into(),
+                StickMode::Keys => {
+                    let d = |b: &Binding| b.actions.first().map(action_label).unwrap_or_else(|| "·".into());
+                    format!("Keys  {} {} {} {}", d(&c.up), d(&c.left), d(&c.down), d(&c.right))
+                }
+                StickMode::Mouse => format!("Mouse · {} · {:.0} px/s", c.curve.label(), c.sensitivity),
+                StickMode::Scroll => format!("Scroll · {:.0}/s", c.scroll_speed),
+                StickMode::Spring => format!("Spring · {:.0} px", c.spring_radius),
+            }
+        }
+    }
+}
+
+pub fn key_field(ui: &mut egui::Ui, cap: &mut Capture, vk: &mut u16, id: egui::Id) -> bool {
+    let mut changed = false;
+    if let Some(v) = cap.take(id) {
+        *vk = v;
+        changed = true;
+    }
+    let capturing = cap.is_capturing(id);
+    let text = if capturing {
+        RichText::new("Press a key…").color(TEAL)
+    } else {
+        RichText::new(keys::name(*vk)).family(semibold())
+    };
+    let popup_id = id.with("popup");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let btn = egui::Button::new(text)
+            .min_size(vec2(128.0, 28.0))
+            .stroke(if capturing { Stroke::new(1.0_f32, TEAL) } else { Stroke::new(1.0_f32, BORDER) });
+        let r = ui.add(btn).on_hover_text("Pick a key");
+        if r.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+        let det = ui.add(egui::Button::new(RichText::new(if capturing { "Cancel" } else { "Detect" }).size(12.0).color(MUTED)).min_size(vec2(0.0, 28.0)));
+        if det.clicked() {
+            if capturing {
+                cap.target = None;
+            } else {
+                cap.start(id);
+            }
+        }
+        det.on_hover_text("Press any key or mouse button to bind it");
+
+        egui::popup_below_widget(ui, popup_id, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_min_width(240.0);
+            let sid = popup_id.with("search");
+            let mut q: String = ui.data_mut(|d| d.get_temp(sid).unwrap_or_default());
+            let te = ui.add(egui::TextEdit::singleline(&mut q).hint_text("Search keys…").desired_width(f32::INFINITY));
+            te.request_focus();
+            ui.data_mut(|d| d.insert_temp(sid, q.clone()));
+            let ql = q.to_lowercase();
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                let mut group = "";
+                for k in keys::KEYS.iter().filter(|k| ql.is_empty() || k.name.to_lowercase().contains(&ql)) {
+                    if k.group != group {
+                        group = k.group;
+                        ui.add_space(4.0);
+                        section_title(ui, group);
+                    }
+                    if ui.selectable_label(*vk == k.vk, k.name).clicked() {
+                        *vk = k.vk;
+                        changed = true;
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            });
+        });
+    });
+    changed
+}
+
+fn wheel_combo(ui: &mut egui::Ui, dir: &mut WheelDir, id: egui::Id) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).width(100.0).selected_text(format!("{dir:?}")).show_ui(ui, |ui| {
+        for d in [WheelDir::Up, WheelDir::Down, WheelDir::Left, WheelDir::Right] {
+            changed |= ui.selectable_value(dir, d, format!("{d:?}")).changed();
+        }
+    });
+    changed
+}
+
+fn set_combo(ui: &mut egui::Ui, index: &mut u8, id: egui::Id) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).width(80.0).selected_text(format!("Set {}", *index + 1)).show_ui(ui, |ui| {
+        for i in 0..SET_COUNT as u8 {
+            changed |= ui.selectable_value(index, i, format!("Set {}", i + 1)).changed();
+        }
+    });
+    changed
+}
+
+fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>, id: egui::Id) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    let mut swap = None;
+    let n = steps.len();
+    for (i, step) in steps.iter_mut().enumerate() {
+        let sid = id.with(i);
+        egui::Frame::none().fill(Color32::from_rgb(0x14, 0x17, 0x20)).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{}", i + 1)).color(FAINT).size(12.0));
+                let kind = match step {
+                    MacroStep::Tap { .. } => "Tap",
+                    MacroStep::Down { .. } => "Hold down",
+                    MacroStep::Up { .. } => "Release",
+                    MacroStep::Wheel { .. } => "Wheel",
+                    MacroStep::Move { .. } => "Move mouse",
+                    MacroStep::Wait { .. } => "Wait",
+                    MacroStep::Text { .. } => "Type text",
+                };
+                egui::ComboBox::from_id_salt(sid.with("kind")).width(96.0).selected_text(kind).show_ui(ui, |ui| {
+                    let vk = match step {
+                        MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => *vk,
+                        _ => 0x20,
+                    };
+                    let opts: [(&str, MacroStep); 7] = [
+                        ("Tap", MacroStep::Tap { vk }),
+                        ("Hold down", MacroStep::Down { vk }),
+                        ("Release", MacroStep::Up { vk }),
+                        ("Wheel", MacroStep::Wheel { dir: WheelDir::Down, notches: 1 }),
+                        ("Move mouse", MacroStep::Move { dx: 0, dy: 0 }),
+                        ("Wait", MacroStep::Wait { ms: 50 }),
+                        ("Type text", MacroStep::Text { text: String::new() }),
+                    ];
+                    for (name, v) in opts {
+                        if ui.selectable_label(kind == name, name).clicked() && kind != name {
+                            *step = v;
+                            changed = true;
+                        }
+                    }
+                });
+                match step {
+                    MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => changed |= key_field(ui, cap, vk, sid.with("key")),
+                    MacroStep::Wheel { dir, notches } => {
+                        changed |= wheel_combo(ui, dir, sid.with("wd"));
+                        changed |= ui.add(egui::DragValue::new(notches).range(1..=64).suffix(" notch")).changed();
+                    }
+                    MacroStep::Move { dx, dy } => {
+                        changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
+                        changed |= ui.add(egui::DragValue::new(dy).range(-4000..=4000).prefix("y ")).changed();
+                    }
+                    MacroStep::Wait { ms } => changed |= ui.add(egui::DragValue::new(ms).range(1..=60000).suffix(" ms").speed(5.0)).changed(),
+                    MacroStep::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).desired_width(140.0)).changed(),
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Remove step").clicked() {
+                        remove = Some(i);
+                    }
+                    if i + 1 < n && ui.small_button("↓").clicked() {
+                        swap = Some((i, i + 1));
+                    }
+                    if i > 0 && ui.small_button("↑").clicked() {
+                        swap = Some((i, i - 1));
+                    }
+                });
+            });
+        });
+    }
+    if let Some(i) = remove {
+        steps.remove(i);
+        changed = true;
+    }
+    if let Some((a, b)) = swap {
+        steps.swap(a, b);
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui.small_button("+ Step").clicked() {
+            steps.push(MacroStep::Tap { vk: 0x20 });
+            changed = true;
+        }
+        if ui.small_button("+ Wait").clicked() {
+            steps.push(MacroStep::Wait { ms: 50 });
+            changed = true;
+        }
+    });
+    changed
+}
+
+pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Action>, id: egui::Id) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (i, a) in actions.iter_mut().enumerate() {
+        let aid = id.with(i);
+        egui::Frame::none().fill(CARD_HI).stroke(Stroke::new(1.0_f32, BORDER)).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let kind = match a {
+                    Action::Key { vk } if keys::is_mouse(*vk) => "Mouse",
+                    Action::Key { .. } => "Key",
+                    Action::Wheel { .. } => "Wheel",
+                    Action::MouseMove { .. } => "Move",
+                    Action::Text { .. } => "Text",
+                    Action::Run { .. } => "Run",
+                    Action::Macro { .. } => "Macro",
+                    Action::Set { .. } => "Set",
+                };
+                ui.label(RichText::new(kind).size(11.0).color(ACCENT).family(semibold()));
+                match a {
+                    Action::Key { vk } => changed |= key_field(ui, cap, vk, aid.with("k")),
+                    Action::Wheel { dir } => changed |= wheel_combo(ui, dir, aid.with("w")),
+                    Action::MouseMove { dx, dy } => {
+                        changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
+                        changed |= ui.add(egui::DragValue::new(dy).range(-4000..=4000).prefix("y ")).changed();
+                    }
+                    Action::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).hint_text("Text to type").desired_width(170.0)).changed(),
+                    Action::Run { command } => changed |= ui.add(egui::TextEdit::singleline(command).hint_text("Program, file or URL").desired_width(170.0)).changed(),
+                    Action::Macro { steps } => {
+                        ui.label(RichText::new(format!("{} steps", steps.len())).color(MUTED));
+                    }
+                    Action::Set { index, mode } => {
+                        changed |= set_combo(ui, index, aid.with("s"));
+                        changed |= segmented(ui, mode, &[(SetMode::Hold, "Hold"), (SetMode::Toggle, "Toggle"), (SetMode::Switch, "Switch")]);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("×").color(MUTED)).frame(false)).on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+            if let Action::Macro { steps } = a {
+                ui.add_space(4.0);
+                changed |= macro_editor(ui, cap, steps, aid.with("m"));
+            }
+        });
+    }
+    if let Some(i) = remove {
+        actions.remove(i);
+        changed = true;
+    }
+    ui.menu_button(RichText::new("+ Add action").color(ACCENT), |ui| {
+        ui.set_min_width(200.0);
+        let mut add = |ui: &mut egui::Ui, label: &str, a: Action| {
+            if ui.button(label).clicked() {
+                actions.push(a);
+                changed = true;
+                ui.close_menu();
+            }
+        };
+        add(ui, "Keyboard key", Action::Key { vk: 0x20 });
+        add(ui, "Mouse button", Action::Key { vk: 0x01 });
+        add(ui, "Mouse wheel", Action::Wheel { dir: WheelDir::Down });
+        add(ui, "Move mouse", Action::MouseMove { dx: 0, dy: 0 });
+        add(ui, "Type text", Action::Text { text: String::new() });
+        add(ui, "Run program", Action::Run { command: String::new() });
+        add(ui, "Macro", Action::Macro { steps: vec![MacroStep::Tap { vk: 0x20 }] });
+        add(ui, "Switch set", Action::Set { index: 1, mode: SetMode::Hold });
+    });
+    changed
+}
+
+pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id: egui::Id) -> bool {
+    let mut changed = false;
+    section_title(ui, "On press");
+    changed |= actions_editor(ui, cap, &mut b.actions, id.with("tap"));
+    ui.add_space(6.0);
+    section_title(ui, "Behavior");
+    changed |= toggle_row(ui, "Toggle", "Press once to hold, again to release", &mut b.toggle);
+    changed |= toggle_row(ui, "Turbo", "Repeat while held", &mut b.turbo);
+    if b.turbo {
+        changed |= ui.add(egui::Slider::new(&mut b.turbo_hz, 1.0..=30.0).suffix(" presses/s").max_decimals(1)).changed();
+    }
+    ui.add_space(6.0);
+    let hdr = if b.hold_actions.is_empty() { "Long press".to_string() } else { format!("Long press ({})", b.hold_actions.len()) };
+    egui::CollapsingHeader::new(RichText::new(hdr).color(MUTED)).id_salt(id.with("holdhdr")).default_open(!b.hold_actions.is_empty()).show(ui, |ui| {
+        ui.label(RichText::new("Runs instead of the press actions when held past the delay.").size(12.0).color(MUTED));
+        changed |= ui.add(egui::Slider::new(&mut b.hold_ms, 100..=2000).suffix(" ms")).changed();
+        changed |= actions_editor(ui, cap, &mut b.hold_actions, id.with("hold"));
+    });
+    changed
+}
+
+fn stick_preview(ui: &mut egui::Ui, cfg: &StickCfg, xy: [f32; 2]) {
+    let size = 128.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter_at(rect);
+    let c = rect.center();
+    let r = size / 2.0 - 6.0;
+    p.circle_filled(c, r, Color32::from_rgb(0x12, 0x14, 0x1B));
+    p.circle_stroke(c, r, Stroke::new(1.0_f32, BORDER));
+    p.circle_filled(c, r * cfg.deadzone, Color32::from_rgba_unmultiplied(0xFF, 0x5C, 0x6C, 26));
+    p.circle_stroke(c, r * cfg.deadzone, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xFF, 0x5C, 0x6C, 120)));
+    p.circle_stroke(c, r * cfg.outer, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x2E, 0xE6, 0xC5, 110)));
+    if cfg.mode == StickMode::Keys {
+        let dirs = mapping::stick_dirs(xy[0], xy[1], cfg);
+        for (i, (dx, dy)) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)].into_iter().enumerate() {
+            let col = if dirs[i] { ACCENT } else { FAINT };
+            p.circle_filled(c + vec2(dx, dy) * (r + 0.0) * 0.82, 4.0, col);
+        }
+    }
+    p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], Stroke::new(1.0_f32, Color32::from_white_alpha(10)));
+    p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], Stroke::new(1.0_f32, Color32::from_white_alpha(10)));
+    let dot = c + vec2(xy[0], -xy[1]) * r;
+    let (_, _, n) = mapping::radial(xy[0], xy[1], cfg.deadzone, cfg.outer);
+    p.circle_filled(dot, 6.0, if n > 0.0 { TEAL } else { MUTED });
+}
+
+pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, live: Option<&PadSnapshot>, side: Side, id: egui::Id) -> bool {
+    let mut changed = false;
+    section_title(ui, "Mode");
+    changed |= segmented(
+        ui,
+        &mut cfg.mode,
+        &[(StickMode::Off, "Off"), (StickMode::Keys, "Keys"), (StickMode::Mouse, "Mouse"), (StickMode::Scroll, "Scroll"), (StickMode::Spring, "Spring")],
+    );
+    ui.add_space(4.0);
+    let xy = live.map(|s| s.sticks[side.idx()]).unwrap_or([0.0, 0.0]);
+    ui.horizontal(|ui| {
+        stick_preview(ui, cfg, xy);
+        ui.vertical(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(60.0);
+            ui.label(RichText::new("Dead zone").color(MUTED).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut cfg.deadzone, 0.0..=0.6).max_decimals(2)).changed();
+            ui.label(RichText::new("Outer limit").color(MUTED).size(12.0));
+            let lo = (cfg.deadzone + 0.05).min(1.0);
+            changed |= ui.add(egui::Slider::new(&mut cfg.outer, lo..=1.0).max_decimals(2)).changed();
+            ui.label(RichText::new(format!("x {:+.2}   y {:+.2}", xy[0], xy[1])).monospace().color(FAINT).size(12.0));
+        });
+    });
+    ui.add_space(6.0);
+    match cfg.mode {
+        StickMode::Off => {
+            ui.label(RichText::new("This stick sends nothing.").color(MUTED));
+        }
+        StickMode::Keys => {
+            changed |= toggle_row(ui, "8-way", "Hold two directions on diagonals", &mut cfg.eight_way);
+            if cfg.eight_way {
+                ui.label(RichText::new("Diagonal width").color(MUTED).size(12.0));
+                changed |= ui.add(egui::Slider::new(&mut cfg.diagonal, 0.0..=90.0).suffix("°").max_decimals(0)).changed();
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button("WASD").clicked() {
+                    for (b, vk) in [(&mut cfg.up, 0x57), (&mut cfg.left, 0x41), (&mut cfg.down, 0x53), (&mut cfg.right, 0x44)] {
+                        *b = Binding { actions: vec![Action::Key { vk }], ..Default::default() };
+                    }
+                    changed = true;
+                }
+                if ui.small_button("Arrows").clicked() {
+                    for (b, vk) in [(&mut cfg.up, 0x26), (&mut cfg.left, 0x25), (&mut cfg.down, 0x28), (&mut cfg.right, 0x27)] {
+                        *b = Binding { actions: vec![Action::Key { vk }], ..Default::default() };
+                    }
+                    changed = true;
+                }
+                ui.label(RichText::new("presets").color(FAINT).size(12.0));
+            });
+            for (name, b) in [("Up", &mut cfg.up), ("Down", &mut cfg.down), ("Left", &mut cfg.left), ("Right", &mut cfg.right)] {
+                let title = format!("{name}   {}", binding_summary(b));
+                egui::CollapsingHeader::new(title).id_salt(id.with(name)).show(ui, |ui| {
+                    changed |= binding_editor(ui, cap, b, id.with(name).with("b"));
+                });
+            }
+        }
+        StickMode::Mouse => {
+            ui.label(RichText::new("Speed").color(MUTED).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut cfg.sensitivity, 100.0..=6000.0).suffix(" px/s").logarithmic(true).max_decimals(0)).changed();
+            ui.label(RichText::new("Response curve").color(MUTED).size(12.0));
+            ui.horizontal_wrapped(|ui| {
+                for c in Curve::ALL {
+                    if ui.selectable_label(cfg.curve == c, c.label()).clicked() {
+                        cfg.curve = c;
+                        changed = true;
+                    }
+                }
+            });
+            curve_plot(ui, cfg.curve);
+            ui.label(RichText::new("Acceleration at full tilt").color(MUTED).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut cfg.accel, 0.0..=3.0).max_decimals(2).suffix("×")).changed();
+            changed |= toggle_row(ui, "Invert Y", "", &mut cfg.invert_y);
+            ui.label(RichText::new("Windows' \"Enhance pointer precision\" also applies to this movement.").size(12.0).color(FAINT));
+        }
+        StickMode::Scroll => {
+            ui.label(RichText::new("Scroll speed").color(MUTED).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut cfg.scroll_speed, 1.0..=80.0).suffix(" notches/s").max_decimals(0)).changed();
+            ui.label(RichText::new("Response curve").color(MUTED).size(12.0));
+            ui.horizontal_wrapped(|ui| {
+                for c in Curve::ALL {
+                    if ui.selectable_label(cfg.curve == c, c.label()).clicked() {
+                        cfg.curve = c;
+                        changed = true;
+                    }
+                }
+            });
+            changed |= toggle_row(ui, "Invert", "", &mut cfg.invert_y);
+        }
+        StickMode::Spring => {
+            ui.label(RichText::new("The cursor follows the stick around the center of the primary screen and snaps back on release.").size(12.0).color(MUTED));
+            ui.label(RichText::new("Radius").color(MUTED).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut cfg.spring_radius, 20.0..=2000.0).suffix(" px").max_decimals(0)).changed();
+            changed |= toggle_row(ui, "Invert Y", "", &mut cfg.invert_y);
+        }
+    }
+    changed
+}
+
+fn curve_plot(ui: &mut egui::Ui, c: Curve) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(260.0), 70.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, Rounding::same(8.0), Color32::from_rgb(0x12, 0x14, 0x1B));
+    let pts: Vec<egui::Pos2> = (0..=40)
+        .map(|i| {
+            let t = i as f32 / 40.0;
+            pos2(rect.left() + 8.0 + t * (rect.width() - 16.0), rect.bottom() - 8.0 - mapping::curve(c, t) * (rect.height() - 16.0))
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, ACCENT)));
+}
+
+pub fn trigger_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut TriggerCfg, live: Option<&PadSnapshot>, side: Side, id: egui::Id) -> bool {
+    let mut changed = false;
+    let v = live.map(|s| s.triggers[side.idx()]).unwrap_or(0.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
+    let p = ui.painter_at(rect.expand(3.0));
+    p.rect_filled(rect, Rounding::same(7.0), CARD_HI);
+    p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, BORDER));
+    let mut fill = rect;
+    fill.set_width(rect.width() * v.clamp(0.0, 1.0));
+    p.rect_filled(fill, Rounding::same(7.0), if v >= cfg.threshold { ACCENT } else { ACCENT_DIM });
+    for (t, col) in [(cfg.threshold, TEXT), (cfg.full_threshold, TEAL)] {
+        let x = rect.left() + rect.width() * t;
+        p.line_segment([pos2(x, rect.top() - 2.0), pos2(x, rect.bottom() + 2.0)], Stroke::new(2.0_f32, col));
+    }
+    ui.label(RichText::new(format!("Pull {:.0}%", v * 100.0)).color(FAINT).size(12.0).monospace());
+    ui.label(RichText::new("Activation point").color(MUTED).size(12.0));
+    changed |= ui.add(egui::Slider::new(&mut cfg.threshold, 0.05..=0.95).max_decimals(2)).changed();
+    ui.add_space(4.0);
+    changed |= binding_editor(ui, cap, &mut cfg.binding, id.with("main"));
+    ui.add_space(4.0);
+    let hdr = if cfg.full_binding.is_empty() { "Full pull (second stage)".to_string() } else { format!("Full pull · {}", binding_summary(&cfg.full_binding)) };
+    egui::CollapsingHeader::new(RichText::new(hdr).color(MUTED)).id_salt(id.with("fullhdr")).default_open(!cfg.full_binding.is_empty()).show(ui, |ui| {
+        ui.label(RichText::new("Fires in addition to the first stage when the trigger is pulled past this point.").size(12.0).color(MUTED));
+        let lo = cfg.threshold;
+        changed |= ui.add(egui::Slider::new(&mut cfg.full_threshold, lo..=1.0).max_decimals(2)).changed();
+        changed |= binding_editor(ui, cap, &mut cfg.full_binding, id.with("full"));
+    });
+    if changed {
+        cfg.full_threshold = cfg.full_threshold.max(cfg.threshold);
+    }
+    changed
+}

@@ -1,0 +1,496 @@
+//! Profile data model. Serialized as JSON in %APPDATA%\Padloom\profiles.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const SET_COUNT: usize = 8;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Btn {
+    A,
+    B,
+    X,
+    Y,
+    LB,
+    RB,
+    Back,
+    Start,
+    Guide,
+    LStick,
+    RStick,
+    DUp,
+    DDown,
+    DLeft,
+    DRight,
+    Touchpad,
+    Misc1,
+}
+
+pub const BTN_COUNT: usize = 17;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ControllerKind {
+    #[default]
+    Xbox,
+    PlayStation,
+    Nintendo,
+}
+
+impl ControllerKind {
+    pub fn detect(vendor: Option<u16>, name: &str) -> Self {
+        let n = name.to_lowercase();
+        match vendor {
+            Some(0x054C) => ControllerKind::PlayStation,
+            Some(0x057E) => ControllerKind::Nintendo,
+            _ if n.contains("dualsense") || n.contains("dualshock") || n.contains("ps4") || n.contains("ps5") || n.contains("playstation") => ControllerKind::PlayStation,
+            _ if n.contains("switch") || n.contains("joy-con") || n.contains("nintendo") => ControllerKind::Nintendo,
+            _ => ControllerKind::Xbox,
+        }
+    }
+
+    /// Button names as printed on this family of controller. Positions follow the Xbox layout
+    /// (A = bottom face button), which is how the controller library reports them.
+    pub fn label(self, b: Btn) -> &'static str {
+        use ControllerKind::*;
+        match (self, b) {
+            (PlayStation, Btn::A) => "Cross",
+            (PlayStation, Btn::B) => "Circle",
+            (PlayStation, Btn::X) => "Square",
+            (PlayStation, Btn::Y) => "Triangle",
+            (PlayStation, Btn::LB) => "L1",
+            (PlayStation, Btn::RB) => "R1",
+            (PlayStation, Btn::Back) => "Create",
+            (PlayStation, Btn::Start) => "Options",
+            (PlayStation, Btn::Guide) => "PS button",
+            (PlayStation, Btn::LStick) => "L3",
+            (PlayStation, Btn::RStick) => "R3",
+            (PlayStation, Btn::Misc1) => "Mute",
+            (Nintendo, Btn::A) => "B",
+            (Nintendo, Btn::B) => "A",
+            (Nintendo, Btn::X) => "Y",
+            (Nintendo, Btn::Y) => "X",
+            (Nintendo, Btn::LB) => "L",
+            (Nintendo, Btn::RB) => "R",
+            (Nintendo, Btn::Back) => "Minus",
+            (Nintendo, Btn::Start) => "Plus",
+            (Nintendo, Btn::Guide) => "Home",
+            (Nintendo, Btn::Misc1) => "Capture",
+            (Xbox, Btn::Misc1) => "Share",
+            _ => b.label(),
+        }
+    }
+
+    pub fn trigger_label(self, s: Side) -> &'static str {
+        match (self, s) {
+            (ControllerKind::PlayStation, Side::Left) => "L2",
+            (ControllerKind::PlayStation, Side::Right) => "R2",
+            (ControllerKind::Nintendo, Side::Left) => "ZL",
+            (ControllerKind::Nintendo, Side::Right) => "ZR",
+            (_, Side::Left) => "Left trigger",
+            (_, Side::Right) => "Right trigger",
+        }
+    }
+
+    pub fn has_touchpad(self) -> bool {
+        self == ControllerKind::PlayStation
+    }
+}
+
+impl Btn {
+    /// Buttons the controller library reports by name; Touchpad and Misc1 are learned per controller.
+    pub fn needs_learning(self) -> bool {
+        matches!(self, Btn::Touchpad | Btn::Misc1)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Btn::Touchpad => "Touchpad",
+            Btn::Misc1 => "Misc1",
+            _ => "",
+        }
+    }
+
+    pub const ALL: [Btn; BTN_COUNT] = [
+        Btn::A,
+        Btn::B,
+        Btn::X,
+        Btn::Y,
+        Btn::LB,
+        Btn::RB,
+        Btn::Back,
+        Btn::Start,
+        Btn::Guide,
+        Btn::LStick,
+        Btn::RStick,
+        Btn::DUp,
+        Btn::DDown,
+        Btn::DLeft,
+        Btn::DRight,
+        Btn::Touchpad,
+        Btn::Misc1,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|b| *b == self).unwrap_or(0)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Btn::A => "A",
+            Btn::B => "B",
+            Btn::X => "X",
+            Btn::Y => "Y",
+            Btn::LB => "Left bumper",
+            Btn::RB => "Right bumper",
+            Btn::Back => "Back / View",
+            Btn::Start => "Start / Menu",
+            Btn::Guide => "Guide",
+            Btn::LStick => "Left stick click",
+            Btn::RStick => "Right stick click",
+            Btn::DUp => "D-pad up",
+            Btn::DDown => "D-pad down",
+            Btn::DLeft => "D-pad left",
+            Btn::DRight => "D-pad right",
+            Btn::Touchpad => "Touchpad",
+            Btn::Misc1 => "Extra button",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn idx(self) -> usize {
+        match self {
+            Side::Left => 0,
+            Side::Right => 1,
+        }
+    }
+}
+
+/// A selectable element of the controller in the UI.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Element {
+    Button(Btn),
+    Trigger(Side),
+    Stick(Side),
+}
+
+impl Element {
+    pub fn label(self, kind: ControllerKind) -> String {
+        match self {
+            Element::Button(b) => kind.label(b).to_string(),
+            Element::Trigger(s) => kind.trigger_label(s).to_string(),
+            Element::Stick(Side::Left) => "Left stick".into(),
+            Element::Stick(Side::Right) => "Right stick".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WheelDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SetMode {
+    /// Active only while the input is held.
+    Hold,
+    /// Press once to enter, press again to return.
+    Toggle,
+    /// Switch permanently.
+    Switch,
+}
+
+/// Virtual-key codes are standard Windows VK_* values. 1, 2, 4, 5 and 6 are mouse buttons.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "type")]
+pub enum Action {
+    Key { vk: u16 },
+    Wheel { dir: WheelDir },
+    MouseMove { dx: i32, dy: i32 },
+    Text { text: String },
+    Run { command: String },
+    Macro { steps: Vec<MacroStep> },
+    Set { index: u8, mode: SetMode },
+}
+
+impl Action {
+    /// Held actions stay down while the input is engaged; the rest fire once on engage.
+    pub fn is_held(&self) -> bool {
+        matches!(
+            self,
+            Action::Key { .. } | Action::Wheel { .. } | Action::Set { mode: SetMode::Hold, .. }
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "type")]
+pub enum MacroStep {
+    Tap { vk: u16 },
+    Down { vk: u16 },
+    Up { vk: u16 },
+    Wheel { dir: WheelDir, notches: u32 },
+    Move { dx: i32, dy: i32 },
+    Wait { ms: u32 },
+    Text { text: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Binding {
+    pub actions: Vec<Action>,
+    /// Fired instead of `actions` when the input is held longer than `hold_ms`.
+    pub hold_actions: Vec<Action>,
+    pub hold_ms: u32,
+    pub toggle: bool,
+    pub turbo: bool,
+    pub turbo_hz: f32,
+}
+
+impl Default for Binding {
+    fn default() -> Self {
+        Self {
+            actions: Vec::new(),
+            hold_actions: Vec::new(),
+            hold_ms: 350,
+            toggle: false,
+            turbo: false,
+            turbo_hz: 10.0,
+        }
+    }
+}
+
+impl Binding {
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.hold_actions.is_empty()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StickMode {
+    Off,
+    Keys,
+    Mouse,
+    Scroll,
+    Spring,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Curve {
+    Linear,
+    Quadratic,
+    Cubic,
+    EaseInOut,
+    Precision,
+}
+
+impl Curve {
+    pub const ALL: [Curve; 5] = [Curve::Linear, Curve::Quadratic, Curve::Cubic, Curve::EaseInOut, Curve::Precision];
+    pub fn label(self) -> &'static str {
+        match self {
+            Curve::Linear => "Linear",
+            Curve::Quadratic => "Quadratic",
+            Curve::Cubic => "Cubic",
+            Curve::EaseInOut => "Ease in-out",
+            Curve::Precision => "Precision",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct StickCfg {
+    pub mode: StickMode,
+    pub deadzone: f32,
+    pub outer: f32,
+    pub eight_way: bool,
+    /// Width in degrees of the zone around each diagonal where two directions are held.
+    pub diagonal: f32,
+    pub up: Binding,
+    pub down: Binding,
+    pub left: Binding,
+    pub right: Binding,
+    /// Cursor speed in pixels per second at full deflection.
+    pub sensitivity: f32,
+    pub curve: Curve,
+    /// Extra speed multiplier reached after holding full deflection for one second.
+    pub accel: f32,
+    pub invert_y: bool,
+    /// Wheel notches per second at full deflection.
+    pub scroll_speed: f32,
+    pub spring_radius: f32,
+}
+
+impl Default for StickCfg {
+    fn default() -> Self {
+        Self {
+            mode: StickMode::Off,
+            deadzone: 0.15,
+            outer: 0.95,
+            eight_way: true,
+            diagonal: 45.0,
+            up: Binding::default(),
+            down: Binding::default(),
+            left: Binding::default(),
+            right: Binding::default(),
+            sensitivity: 1400.0,
+            curve: Curve::Quadratic,
+            accel: 0.0,
+            invert_y: false,
+            scroll_speed: 18.0,
+            spring_radius: 300.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct TriggerCfg {
+    pub threshold: f32,
+    pub binding: Binding,
+    /// Second stage, engaged in addition to the first when pulled past `full_threshold`.
+    pub full_threshold: f32,
+    pub full_binding: Binding,
+}
+
+impl Default for TriggerCfg {
+    fn default() -> Self {
+        Self { threshold: 0.35, binding: Binding::default(), full_threshold: 0.95, full_binding: Binding::default() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Set {
+    pub name: String,
+    pub buttons: BTreeMap<Btn, Binding>,
+    pub triggers: [TriggerCfg; 2],
+    pub sticks: [StickCfg; 2],
+}
+
+impl Default for Set {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            buttons: BTreeMap::new(),
+            triggers: [TriggerCfg::default(), TriggerCfg::default()],
+            sticks: [StickCfg::default(), StickCfg::default()],
+        }
+    }
+}
+
+impl Set {
+    pub fn button(&self, b: Btn) -> Option<&Binding> {
+        self.buttons.get(&b).filter(|x| !x.is_empty())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub sets: Vec<Set>,
+    /// Wheel notches per second while a wheel action is held.
+    pub wheel_rate: f32,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), wheel_rate: 12.0 }
+    }
+}
+
+impl Profile {
+    pub fn normalize(&mut self) {
+        self.sets.resize_with(SET_COUNT, Set::default);
+        self.sets.truncate(SET_COUNT);
+        self.wheel_rate = self.wheel_rate.clamp(1.0, 60.0);
+        for set in &mut self.sets {
+            for s in &mut set.sticks {
+                s.deadzone = s.deadzone.clamp(0.0, 0.9);
+                s.outer = s.outer.clamp(s.deadzone + 0.05, 1.0);
+                s.diagonal = s.diagonal.clamp(0.0, 90.0);
+            }
+            for t in &mut set.triggers {
+                t.threshold = t.threshold.clamp(0.02, 0.98);
+                t.full_threshold = t.full_threshold.clamp(t.threshold, 1.0);
+            }
+        }
+    }
+
+    /// A ready-to-use desktop layout so a fresh install does something useful.
+    pub fn desktop_preset() -> Self {
+        let mut p = Profile { name: "Desktop".into(), ..Default::default() };
+        let set = &mut p.sets[0];
+        let key = |vk: u16| Binding { actions: vec![Action::Key { vk }], ..Default::default() };
+        set.buttons.insert(Btn::A, key(0x01));
+        set.buttons.insert(Btn::B, key(0x02));
+        set.buttons.insert(Btn::X, key(0x04));
+        set.buttons.insert(Btn::Y, key(0x0D));
+        set.buttons.insert(Btn::LB, key(0xA6));
+        set.buttons.insert(Btn::RB, key(0xA7));
+        set.buttons.insert(Btn::Back, key(0x1B));
+        set.buttons.insert(Btn::Start, key(0x5B));
+        set.buttons.insert(Btn::DUp, key(0x26));
+        set.buttons.insert(Btn::DDown, key(0x28));
+        set.buttons.insert(Btn::DLeft, key(0x25));
+        set.buttons.insert(Btn::DRight, key(0x27));
+        set.sticks[0].mode = StickMode::Mouse;
+        set.sticks[1].mode = StickMode::Scroll;
+        set.triggers[0].binding = key(0x10);
+        set.triggers[1].binding = key(0x11);
+        p
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct AutoRule {
+    /// Executable file name, matched case-insensitively (e.g. "game.exe").
+    pub exe: String,
+    pub profile: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub active_profile: String,
+    pub enabled: bool,
+    pub auto_switch: bool,
+    pub rules: Vec<AutoRule>,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub launch_at_startup: bool,
+    pub poll_hz: u32,
+    /// Last controller family seen, so the diagram matches it when no controller is connected.
+    pub last_kind: ControllerKind,
+    /// Raw button codes learned for buttons the controller library can't name (Touchpad, Misc1).
+    pub extra_codes: BTreeMap<String, u32>,
+    pub check_updates: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            active_profile: "Default".into(),
+            enabled: true,
+            auto_switch: true,
+            rules: Vec::new(),
+            start_minimized: false,
+            close_to_tray: true,
+            launch_at_startup: false,
+            poll_hz: 250,
+            last_kind: ControllerKind::Xbox,
+            extra_codes: BTreeMap::new(),
+            check_updates: true,
+        }
+    }
+}

@@ -1,0 +1,206 @@
+//! Self-update from GitHub Releases. A release must carry `Padloom.exe` and `Padloom.exe.sha256`;
+//! the download is refused unless its SHA-256 matches.
+
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const REPO: &str = "cbevss/padloom";
+const EXE_ASSET: &str = "Padloom.exe";
+const SHA_ASSET: &str = "Padloom.exe.sha256";
+const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+
+pub fn current_version() -> &'static str {
+    option_env!("PADLOOM_VERSION_OVERRIDE").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub exe_url: String,
+    pub sha_url: String,
+    pub page_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Installing(String),
+    Failed(String),
+}
+
+pub type SharedUpdate = Arc<Mutex<UpdateState>>;
+
+pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
+    let s = s.trim().trim_start_matches(['v', 'V']);
+    let core = s.split(['-', '+']).next()?;
+    let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
+    Some((it.next()??, it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(0)))
+}
+
+pub fn is_newer(remote: &str, local: &str) -> bool {
+    match (parse_version(remote), parse_version(local)) {
+        (Some(r), Some(l)) => r > l,
+        _ => false,
+    }
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(120)).user_agent("Padloom-Updater").build()
+}
+
+pub fn check() -> Result<Option<UpdateInfo>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let resp = agent().get(&url).set("Accept", "application/vnd.github+json").call();
+    let json: serde_json::Value = match resp {
+        Ok(r) => r.into_json().map_err(|e| format!("Bad response from GitHub: {e}"))?,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(e) => return Err(format!("Update check failed: {e}")),
+    };
+    let tag = json["tag_name"].as_str().ok_or("Release has no tag")?;
+    if !is_newer(tag, current_version()) {
+        return Ok(None);
+    }
+    let assets = json["assets"].as_array().ok_or("Release has no assets")?;
+    let find = |name: &str| {
+        assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string)
+    };
+    let (Some(exe_url), Some(sha_url)) = (find(EXE_ASSET), find(SHA_ASSET)) else {
+        return Err(format!("Release {tag} is missing {EXE_ASSET} or {SHA_ASSET}"));
+    };
+    Ok(Some(UpdateInfo {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        exe_url,
+        sha_url,
+        page_url: json["html_url"].as_str().unwrap_or_default().to_string(),
+    }))
+}
+
+fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let resp = agent().get(url).call().map_err(|e| format!("Download failed: {e}"))?;
+    let mut buf = Vec::new();
+    resp.into_reader().take(limit + 1).read_to_end(&mut buf).map_err(|e| format!("Download failed: {e}"))?;
+    if buf.len() as u64 > limit {
+        return Err("Download is larger than expected".into());
+    }
+    Ok(buf)
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Accepts "hash", "hash  Padloom.exe" or "hash *Padloom.exe".
+pub fn parse_sha_file(text: &str) -> Option<String> {
+    let first = text.split_whitespace().next()?.trim_start_matches('\u{feff}').to_lowercase();
+    (first.len() == 64 && first.chars().all(|c| c.is_ascii_hexdigit())).then_some(first)
+}
+
+fn old_path(exe: &Path) -> PathBuf {
+    exe.with_extension("exe.old")
+}
+
+/// Downloads, verifies and swaps in the new exe. The running exe is renamed to `.exe.old` (Windows allows
+/// renaming a running image) and removed on the next start.
+pub fn install(info: &UpdateInfo) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let sha_text = String::from_utf8(download(&info.sha_url, 4096)?).map_err(|_| "Checksum file is not text")?;
+    let expected = parse_sha_file(&sha_text).ok_or("Checksum file is malformed")?;
+    let data = download(&info.exe_url, MAX_DOWNLOAD)?;
+    let actual = sha256_hex(&data);
+    if actual != expected {
+        return Err(format!("Checksum mismatch (expected {expected}, got {actual}); update refused"));
+    }
+    if data.len() < 2 || &data[..2] != b"MZ" {
+        return Err("Downloaded file is not a Windows executable".into());
+    }
+    let staged = exe.with_extension("exe.new");
+    std::fs::write(&staged, &data).map_err(|e| format!("Can't write next to {}: {e}", exe.display()))?;
+    let old = old_path(&exe);
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("Can't replace the running exe: {e}")
+    })?;
+    if let Err(e) = std::fs::rename(&staged, &exe) {
+        let _ = std::fs::rename(&old, &exe);
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("Can't move the new exe into place: {e}"));
+    }
+    Ok(exe)
+}
+
+pub fn cleanup_old() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(old_path(&exe));
+        let _ = std::fs::remove_file(exe.with_extension("exe.new"));
+    }
+}
+
+/// Starts the new exe, which waits for this process to exit before taking the single-instance lock.
+pub fn relaunch(exe: &Path) -> Result<(), String> {
+    std::process::Command::new(exe)
+        .arg("--wait-pid")
+        .arg(std::process::id().to_string())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't start the new version: {e}"))
+}
+
+/// Checks shortly after start, then every 6 hours.
+pub fn spawn_checker(state: SharedUpdate, ctx: eframe::egui::Context) {
+    std::thread::Builder::new()
+        .name("padloom-updater".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            loop {
+                let busy = matches!(*state.lock().unwrap_or_else(|e| e.into_inner()), UpdateState::Installing(_) | UpdateState::Available(_));
+                if !busy {
+                    run_check(&state);
+                    ctx.request_repaint();
+                }
+                std::thread::sleep(Duration::from_secs(6 * 3600));
+            }
+        })
+        .ok();
+}
+
+pub fn run_check(state: &SharedUpdate) {
+    *state.lock().unwrap_or_else(|e| e.into_inner()) = UpdateState::Checking;
+    let next = match check() {
+        Ok(Some(info)) => UpdateState::Available(info),
+        Ok(None) => UpdateState::UpToDate,
+        Err(e) => UpdateState::Failed(e),
+    };
+    *state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert!(is_newer("v1.2.0", "1.1.9"));
+        assert!(is_newer("1.10.0", "1.9.0"));
+        assert!(!is_newer("v1.1.0", "1.1.0"));
+        assert!(!is_newer("v1.0.9", "1.1.0"));
+        assert!(!is_newer("garbage", "1.0.0"));
+        assert_eq!(parse_version("v2.3.4-beta"), Some((2, 3, 4)));
+    }
+
+    #[test]
+    fn sha_file_formats() {
+        let h = "a".repeat(64);
+        assert_eq!(parse_sha_file(&format!("{h}  Padloom.exe\n")), Some(h.clone()));
+        assert_eq!(parse_sha_file(&format!("{}", h.to_uppercase())), Some(h.clone()));
+        assert_eq!(parse_sha_file("nothex"), None);
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+}

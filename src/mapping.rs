@@ -1,0 +1,729 @@
+//! Pure mapping logic: stick math, binding state machines and set switching.
+//! Output goes through the `Sink` trait so all of this runs in unit tests without Windows input.
+
+use crate::model::*;
+use std::collections::HashMap;
+
+pub trait Sink {
+    fn key(&mut self, vk: u16, down: bool);
+    fn wheel(&mut self, dir: WheelDir, notches: i32);
+    fn mouse_move(&mut self, dx: i32, dy: i32);
+    /// Absolute cursor position as a pixel offset from the primary monitor's center.
+    fn mouse_abs(&mut self, dx: f32, dy: f32);
+    fn text(&mut self, text: &str);
+    fn run(&mut self, command: &str);
+    fn run_macro(&mut self, steps: &[MacroStep]);
+}
+
+/// Reference-counted output layer so two inputs mapped to the same key never release it early.
+pub struct Mux<S: Sink> {
+    pub sink: S,
+    keys: HashMap<u16, u32>,
+    wheels: [u32; 4],
+    wheel_t: [f32; 4],
+}
+
+fn wheel_idx(d: WheelDir) -> usize {
+    match d {
+        WheelDir::Up => 0,
+        WheelDir::Down => 1,
+        WheelDir::Left => 2,
+        WheelDir::Right => 3,
+    }
+}
+
+const WHEEL_DIRS: [WheelDir; 4] = [WheelDir::Up, WheelDir::Down, WheelDir::Left, WheelDir::Right];
+
+impl<S: Sink> Mux<S> {
+    pub fn new(sink: S) -> Self {
+        Self { sink, keys: HashMap::new(), wheels: [0; 4], wheel_t: [0.0; 4] }
+    }
+
+    pub fn press(&mut self, vk: u16) {
+        let c = self.keys.entry(vk).or_insert(0);
+        *c += 1;
+        if *c == 1 {
+            self.sink.key(vk, true);
+        }
+    }
+
+    pub fn release(&mut self, vk: u16) {
+        if let Some(c) = self.keys.get_mut(&vk) {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                self.keys.remove(&vk);
+                self.sink.key(vk, false);
+            }
+        }
+    }
+
+    pub fn wheel_hold(&mut self, dir: WheelDir, on: bool) {
+        let i = wheel_idx(dir);
+        if on {
+            self.wheels[i] += 1;
+            if self.wheels[i] == 1 {
+                self.sink.wheel(dir, 1);
+                self.wheel_t[i] = 0.0;
+            }
+        } else {
+            self.wheels[i] = self.wheels[i].saturating_sub(1);
+        }
+    }
+
+    pub fn tick_wheel(&mut self, dt: f32, rate: f32) {
+        let period = 1.0 / rate.max(1.0);
+        for (i, dir) in WHEEL_DIRS.into_iter().enumerate() {
+            if self.wheels[i] == 0 {
+                continue;
+            }
+            self.wheel_t[i] += dt;
+            let mut n = 0;
+            while self.wheel_t[i] >= period && n < 8 {
+                self.wheel_t[i] -= period;
+                n += 1;
+            }
+            if n > 0 {
+                self.sink.wheel(dir, n);
+            }
+        }
+    }
+
+    pub fn release_all(&mut self) {
+        let held: Vec<u16> = self.keys.keys().copied().collect();
+        for vk in held {
+            self.sink.key(vk, false);
+        }
+        self.keys.clear();
+        self.wheels = [0; 4];
+    }
+
+    #[cfg(test)]
+    pub fn held_keys(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SetEffect {
+    Push(u8),
+    Pop(u8),
+    Toggle(u8),
+    Switch(u8),
+}
+
+struct Ctx<'a, S: Sink> {
+    mux: &'a mut Mux<S>,
+    fx: &'a mut Vec<SetEffect>,
+}
+
+fn fire_once<S: Sink>(a: &Action, ctx: &mut Ctx<S>) {
+    match a {
+        Action::MouseMove { dx, dy } => ctx.mux.sink.mouse_move(*dx, *dy),
+        Action::Text { text } => ctx.mux.sink.text(text),
+        Action::Run { command } => ctx.mux.sink.run(command),
+        Action::Macro { steps } => ctx.mux.sink.run_macro(steps),
+        Action::Set { index, mode: SetMode::Toggle } => ctx.fx.push(SetEffect::Toggle(*index)),
+        Action::Set { index, mode: SetMode::Switch } => ctx.fx.push(SetEffect::Switch(*index)),
+        _ => {}
+    }
+}
+
+fn pulse_down<S: Sink>(actions: &[Action], ctx: &mut Ctx<S>, include_sets: bool) {
+    for a in actions {
+        match a {
+            Action::Key { vk } => ctx.mux.press(*vk),
+            Action::Wheel { dir } => ctx.mux.wheel_hold(*dir, true),
+            Action::Set { index, mode: SetMode::Hold } => {
+                if include_sets {
+                    ctx.fx.push(SetEffect::Push(*index))
+                }
+            }
+            Action::Set { .. } => {
+                if include_sets {
+                    fire_once(a, ctx)
+                }
+            }
+            _ => fire_once(a, ctx),
+        }
+    }
+}
+
+fn pulse_up<S: Sink>(actions: &[Action], ctx: &mut Ctx<S>) {
+    for a in actions.iter().rev() {
+        match a {
+            Action::Key { vk } => ctx.mux.release(*vk),
+            Action::Wheel { dir } => ctx.mux.wheel_hold(*dir, false),
+            _ => {}
+        }
+    }
+}
+
+fn pop_sets<S: Sink>(actions: &[Action], ctx: &mut Ctx<S>) {
+    for a in actions {
+        if let Action::Set { index, mode: SetMode::Hold } = a {
+            ctx.fx.push(SetEffect::Pop(*index));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Pending,
+    Active { hold: bool },
+}
+
+/// One digital input (a button, a trigger stage or a stick direction) driving one binding.
+#[derive(Default)]
+pub struct VInput {
+    pressed: bool,
+    since: f64,
+    bound: Option<Binding>,
+    phase: Phase,
+    toggled: bool,
+    turbo_down: bool,
+    turbo_t: f64,
+    tap_release_at: Option<f64>,
+    tap_actions: Vec<Action>,
+}
+
+const TAP_LENGTH: f64 = 0.04;
+
+impl VInput {
+    pub fn is_pressed(&self) -> bool {
+        self.pressed
+    }
+
+    fn engaged_actions(&self) -> &[Action] {
+        match (self.phase, &self.bound) {
+            (Phase::Active { hold: true }, Some(b)) => &b.hold_actions,
+            (Phase::Active { hold: false }, Some(b)) => &b.actions,
+            _ => &[],
+        }
+    }
+
+    fn flush_tap<S: Sink>(&mut self, ctx: &mut Ctx<S>) {
+        if self.tap_release_at.take().is_some() {
+            let acts = std::mem::take(&mut self.tap_actions);
+            pulse_up(&acts, ctx);
+            pop_sets(&acts, ctx);
+        }
+    }
+
+    fn activate<S: Sink>(&mut self, hold: bool, now: f64, ctx: &mut Ctx<S>) {
+        self.phase = Phase::Active { hold };
+        self.turbo_down = true;
+        self.turbo_t = now;
+        let acts = self.engaged_actions().to_vec();
+        pulse_down(&acts, ctx, true);
+    }
+
+    fn deactivate<S: Sink>(&mut self, ctx: &mut Ctx<S>) {
+        let acts = self.engaged_actions().to_vec();
+        if self.turbo_down {
+            pulse_up(&acts, ctx);
+        }
+        pop_sets(&acts, ctx);
+        self.phase = Phase::Idle;
+        self.turbo_down = false;
+    }
+
+    fn update<S: Sink>(&mut self, pressed: bool, binding: Option<&Binding>, now: f64, ctx: &mut Ctx<S>) {
+        if let Some(t) = self.tap_release_at {
+            if now >= t {
+                self.flush_tap(ctx);
+            }
+        }
+
+        if pressed && !self.pressed {
+            self.pressed = true;
+            self.since = now;
+            self.flush_tap(ctx);
+            if self.toggled {
+                self.deactivate(ctx);
+                self.toggled = false;
+                self.bound = None;
+            } else if let Some(b) = binding {
+                self.bound = Some(b.clone());
+                if b.toggle {
+                    self.activate(false, now, ctx);
+                    self.toggled = true;
+                } else if !b.hold_actions.is_empty() {
+                    self.phase = Phase::Pending;
+                } else {
+                    self.activate(false, now, ctx);
+                }
+            }
+        } else if !pressed && self.pressed {
+            self.pressed = false;
+            match self.phase {
+                Phase::Pending => {
+                    let acts = self.bound.as_ref().map(|b| b.actions.clone()).unwrap_or_default();
+                    pulse_down(&acts, ctx, true);
+                    self.tap_actions = acts;
+                    self.tap_release_at = Some(now + TAP_LENGTH);
+                    self.phase = Phase::Idle;
+                }
+                Phase::Active { .. } if !self.toggled => self.deactivate(ctx),
+                _ => {}
+            }
+        } else if pressed && self.phase == Phase::Pending {
+            let hold_s = self.bound.as_ref().map(|b| b.hold_ms).unwrap_or(350) as f64 / 1000.0;
+            if now - self.since >= hold_s {
+                self.activate(true, now, ctx);
+            }
+        }
+
+        if let (Phase::Active { .. }, Some(b)) = (self.phase, &self.bound) {
+            if b.turbo {
+                let half = 0.5 / (b.turbo_hz.clamp(1.0, 60.0) as f64);
+                if now - self.turbo_t >= half {
+                    self.turbo_t = now;
+                    let acts = self.engaged_actions().to_vec();
+                    if self.turbo_down {
+                        pulse_up(&acts, ctx);
+                    } else {
+                        pulse_down(&acts, ctx, false);
+                    }
+                    self.turbo_down = !self.turbo_down;
+                }
+            }
+        }
+    }
+
+    fn force_release<S: Sink>(&mut self, ctx: &mut Ctx<S>) {
+        self.flush_tap(ctx);
+        if matches!(self.phase, Phase::Active { .. }) {
+            self.deactivate(ctx);
+        }
+        *self = VInput::default();
+    }
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct SetState {
+    base: u8,
+    toggled: Option<u8>,
+    held: Vec<u8>,
+}
+
+impl SetState {
+    pub fn current(&self) -> usize {
+        let s = self.held.last().copied().or(self.toggled).unwrap_or(self.base);
+        (s as usize).min(SET_COUNT - 1)
+    }
+
+    pub fn apply(&mut self, fx: SetEffect) {
+        let clamp = |i: u8| i.min(SET_COUNT as u8 - 1);
+        match fx {
+            SetEffect::Push(i) => self.held.push(clamp(i)),
+            SetEffect::Pop(i) => {
+                if let Some(p) = self.held.iter().rposition(|x| *x == clamp(i)) {
+                    self.held.remove(p);
+                }
+            }
+            SetEffect::Toggle(i) => {
+                self.toggled = if self.toggled == Some(clamp(i)) { None } else { Some(clamp(i)) }
+            }
+            SetEffect::Switch(i) => {
+                self.base = clamp(i);
+                self.toggled = None;
+            }
+        }
+    }
+}
+
+/// Radial dead zone. Returns the unit direction and the rescaled magnitude in 0..=1.
+pub fn radial(x: f32, y: f32, deadzone: f32, outer: f32) -> (f32, f32, f32) {
+    if !x.is_finite() || !y.is_finite() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mag = (x * x + y * y).sqrt();
+    if mag <= deadzone || mag <= 1e-6 {
+        return (0.0, 0.0, 0.0);
+    }
+    let span = (outer - deadzone).max(0.01);
+    let n = ((mag - deadzone) / span).clamp(0.0, 1.0);
+    (x / mag, y / mag, n)
+}
+
+pub fn curve(c: Curve, n: f32) -> f32 {
+    let n = n.clamp(0.0, 1.0);
+    match c {
+        Curve::Linear => n,
+        Curve::Quadratic => n * n,
+        Curve::Cubic => n * n * n,
+        Curve::EaseInOut => n * n * (3.0 - 2.0 * n),
+        Curve::Precision => {
+            if n < 0.6 {
+                n * 0.4
+            } else {
+                0.24 + (n - 0.6) / 0.4 * 0.76
+            }
+        }
+    }
+}
+
+/// Stick to directions. Axis convention: +x right, +y up. Output order: up, down, left, right.
+pub fn stick_dirs(x: f32, y: f32, cfg: &StickCfg) -> [bool; 4] {
+    let (dx, dy, n) = radial(x, y, cfg.deadzone, cfg.outer);
+    if n <= 0.0 {
+        return [false; 4];
+    }
+    let angle = dy.atan2(dx).to_degrees();
+    if !cfg.eight_way {
+        let sector = (((angle + 405.0) % 360.0) / 90.0) as usize;
+        return match sector {
+            0 => [false, false, false, true],
+            1 => [true, false, false, false],
+            2 => [false, false, true, false],
+            _ => [false, true, false, false],
+        };
+    }
+    let half = 45.0 + cfg.diagonal.clamp(0.0, 90.0) / 2.0;
+    let near = |target: f32| {
+        let mut d = (angle - target).abs() % 360.0;
+        if d > 180.0 {
+            d = 360.0 - d;
+        }
+        d < half
+    };
+    [near(90.0), near(-90.0), near(180.0), near(0.0)]
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct PadSnapshot {
+    pub buttons: [bool; BTN_COUNT],
+    pub triggers: [f32; 2],
+    /// [x, y] per stick, +y up.
+    pub sticks: [[f32; 2]; 2],
+}
+
+#[derive(Default)]
+pub struct PadRuntime {
+    buttons: [VInput; BTN_COUNT],
+    triggers: [[VInput; 2]; 2],
+    dirs: [[VInput; 4]; 2],
+    pub sets: SetState,
+    mouse_acc: [f32; 2],
+    scroll_acc: [[f32; 2]; 2],
+    ramp: [f32; 2],
+    spring_active: [bool; 2],
+    fx: Vec<SetEffect>,
+}
+
+const TRIGGER_HYSTERESIS: f32 = 0.03;
+
+impl PadRuntime {
+    pub fn current_set(&self) -> usize {
+        self.sets.current()
+    }
+
+    pub fn tick<S: Sink>(&mut self, snap: &PadSnapshot, profile: &Profile, now: f64, dt: f32, mux: &mut Mux<S>) {
+        let set_idx = self.sets.current().min(profile.sets.len().saturating_sub(1));
+        let Some(set) = profile.sets.get(set_idx) else { return };
+        let mut fx = std::mem::take(&mut self.fx);
+        {
+            let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
+
+            for (i, b) in Btn::ALL.into_iter().enumerate() {
+                self.buttons[i].update(snap.buttons[i], set.button(b), now, &mut ctx);
+            }
+
+            for side in 0..2 {
+                let cfg = &set.triggers[side];
+                let v = if snap.triggers[side].is_finite() { snap.triggers[side] } else { 0.0 };
+                let stages = [(cfg.threshold, &cfg.binding), (cfg.full_threshold, &cfg.full_binding)];
+                for (stage, (th, bind)) in stages.into_iter().enumerate() {
+                    let vi = &mut self.triggers[side][stage];
+                    let pressed = if vi.is_pressed() { v >= th - TRIGGER_HYSTERESIS } else { v >= th };
+                    let b = Some(bind).filter(|b| !b.is_empty());
+                    vi.update(pressed, b, now, &mut ctx);
+                }
+            }
+
+            for side in 0..2 {
+                let cfg = &set.sticks[side];
+                let [x, y] = snap.sticks[side];
+                let dirs = if cfg.mode == StickMode::Keys { stick_dirs(x, y, cfg) } else { [false; 4] };
+                let binds = [&cfg.up, &cfg.down, &cfg.left, &cfg.right];
+                for d in 0..4 {
+                    let b = Some(binds[d]).filter(|b| !b.is_empty());
+                    self.dirs[side][d].update(dirs[d], b, now, &mut ctx);
+                }
+            }
+        }
+
+        let mut move_x = 0.0f32;
+        let mut move_y = 0.0f32;
+        for side in 0..2 {
+            let cfg = &set.sticks[side];
+            let [x, y] = snap.sticks[side];
+            let (ux, uy, n) = radial(x, y, cfg.deadzone, cfg.outer);
+            let k = curve(cfg.curve, n);
+            let inv = if cfg.invert_y { -1.0 } else { 1.0 };
+            match cfg.mode {
+                StickMode::Mouse => {
+                    if n >= 0.95 {
+                        self.ramp[side] = (self.ramp[side] + dt).min(1.0);
+                    } else {
+                        self.ramp[side] = 0.0;
+                    }
+                    let speed = k * cfg.sensitivity.clamp(10.0, 20000.0) * (1.0 + cfg.accel.max(0.0) * self.ramp[side]);
+                    move_x += ux * speed * dt;
+                    move_y += -uy * inv * speed * dt;
+                }
+                StickMode::Scroll => {
+                    let rate = k * cfg.scroll_speed.clamp(0.5, 120.0);
+                    let acc = &mut self.scroll_acc[side];
+                    acc[0] += ux * rate * dt;
+                    acc[1] += uy * inv * rate * dt;
+                    let h = acc[0].trunc() as i32;
+                    let v = acc[1].trunc() as i32;
+                    acc[0] -= h as f32;
+                    acc[1] -= v as f32;
+                    if n <= 0.0 {
+                        *acc = [0.0; 2];
+                    }
+                    if v > 0 {
+                        mux.sink.wheel(WheelDir::Up, v);
+                    } else if v < 0 {
+                        mux.sink.wheel(WheelDir::Down, -v);
+                    }
+                    if h > 0 {
+                        mux.sink.wheel(WheelDir::Right, h);
+                    } else if h < 0 {
+                        mux.sink.wheel(WheelDir::Left, -h);
+                    }
+                }
+                StickMode::Spring => {
+                    let r = cfg.spring_radius.clamp(10.0, 4000.0);
+                    if n > 0.0 {
+                        mux.sink.mouse_abs(ux * k * r, -uy * inv * k * r);
+                        self.spring_active[side] = true;
+                    } else if self.spring_active[side] {
+                        mux.sink.mouse_abs(0.0, 0.0);
+                        self.spring_active[side] = false;
+                    }
+                }
+                StickMode::Off | StickMode::Keys => {}
+            }
+        }
+        self.mouse_acc[0] += move_x;
+        self.mouse_acc[1] += move_y;
+        let mx = self.mouse_acc[0].trunc() as i32;
+        let my = self.mouse_acc[1].trunc() as i32;
+        self.mouse_acc[0] -= mx as f32;
+        self.mouse_acc[1] -= my as f32;
+        if mx != 0 || my != 0 {
+            mux.sink.mouse_move(mx, my);
+        }
+
+        for e in fx.drain(..) {
+            self.sets.apply(e);
+        }
+        self.fx = fx;
+    }
+
+    pub fn release_all<S: Sink>(&mut self, mux: &mut Mux<S>) {
+        let mut fx = Vec::new();
+        let mut ctx = Ctx { mux, fx: &mut fx };
+        for v in self.buttons.iter_mut() {
+            v.force_release(&mut ctx);
+        }
+        for side in self.triggers.iter_mut() {
+            for v in side.iter_mut() {
+                v.force_release(&mut ctx);
+            }
+        }
+        for side in self.dirs.iter_mut() {
+            for v in side.iter_mut() {
+                v.force_release(&mut ctx);
+            }
+        }
+        self.sets.held.clear();
+        self.mouse_acc = [0.0; 2];
+        self.scroll_acc = [[0.0; 2]; 2];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Rec {
+        log: Vec<String>,
+    }
+
+    impl Sink for Rec {
+        fn key(&mut self, vk: u16, down: bool) {
+            self.log.push(format!("{}{vk}", if down { "+" } else { "-" }));
+        }
+        fn wheel(&mut self, dir: WheelDir, n: i32) {
+            self.log.push(format!("w{dir:?}{n}"));
+        }
+        fn mouse_move(&mut self, dx: i32, dy: i32) {
+            self.log.push(format!("m{dx},{dy}"));
+        }
+        fn mouse_abs(&mut self, dx: f32, dy: f32) {
+            self.log.push(format!("a{},{}", dx.round(), dy.round()));
+        }
+        fn text(&mut self, t: &str) {
+            self.log.push(format!("t{t}"));
+        }
+        fn run(&mut self, c: &str) {
+            self.log.push(format!("r{c}"));
+        }
+        fn run_macro(&mut self, s: &[MacroStep]) {
+            self.log.push(format!("macro{}", s.len()));
+        }
+    }
+
+    fn key(vk: u16) -> Binding {
+        Binding { actions: vec![Action::Key { vk }], ..Default::default() }
+    }
+
+    fn profile_with(b: Btn, bind: Binding) -> Profile {
+        let mut p = Profile::default();
+        p.sets[0].buttons.insert(b, bind);
+        p
+    }
+
+    fn snap_btn(b: Btn, down: bool) -> PadSnapshot {
+        let mut s = PadSnapshot::default();
+        s.buttons[b.index()] = down;
+        s
+    }
+
+    fn run(p: &Profile, seq: &[(f64, PadSnapshot)]) -> Vec<String> {
+        let mut mux = Mux::new(Rec::default());
+        let mut rt = PadRuntime::default();
+        for (t, s) in seq {
+            rt.tick(s, p, *t, 0.004, &mut mux);
+        }
+        mux.sink.log
+    }
+
+    #[test]
+    fn press_and_release() {
+        let p = profile_with(Btn::A, key(0x41));
+        let log = run(&p, &[(0.0, snap_btn(Btn::A, true)), (0.1, snap_btn(Btn::A, false))]);
+        assert_eq!(log, vec!["+65", "-65"]);
+    }
+
+    #[test]
+    fn toggle_holds_until_second_press() {
+        let p = profile_with(Btn::A, Binding { toggle: true, ..key(0x41) });
+        let up = snap_btn(Btn::A, false);
+        let dn = snap_btn(Btn::A, true);
+        let log = run(&p, &[(0.0, dn), (0.1, up), (0.5, dn), (0.6, up)]);
+        assert_eq!(log, vec!["+65", "-65"]);
+    }
+
+    #[test]
+    fn tap_vs_hold() {
+        let b = Binding { hold_actions: vec![Action::Key { vk: 0x42 }], hold_ms: 300, ..key(0x41) };
+        let p = profile_with(Btn::A, b);
+        let dn = snap_btn(Btn::A, true);
+        let up = snap_btn(Btn::A, false);
+        let tap = run(&p, &[(0.0, dn), (0.1, up), (0.2, up)]);
+        assert_eq!(tap, vec!["+65", "-65"]);
+        let hold = run(&p, &[(0.0, dn), (0.2, dn), (0.31, dn), (0.5, up)]);
+        assert_eq!(hold, vec!["+66", "-66"]);
+    }
+
+    #[test]
+    fn turbo_pulses() {
+        let p = profile_with(Btn::A, Binding { turbo: true, turbo_hz: 10.0, ..key(0x41) });
+        let dn = snap_btn(Btn::A, true);
+        let seq: Vec<(f64, PadSnapshot)> = (0..=55).map(|i| (i as f64 * 0.004, dn)).collect();
+        let log = run(&p, &seq);
+        assert!((4..=6).contains(&log.len()), "{log:?}");
+        for (i, e) in log.iter().enumerate() {
+            assert_eq!(e, if i % 2 == 0 { "+65" } else { "-65" });
+        }
+    }
+
+    #[test]
+    fn shared_key_refcount() {
+        let mut p = profile_with(Btn::A, key(0x41));
+        p.sets[0].buttons.insert(Btn::B, key(0x41));
+        let mut both = PadSnapshot::default();
+        both.buttons[Btn::A.index()] = true;
+        both.buttons[Btn::B.index()] = true;
+        let log = run(&p, &[(0.0, both), (0.1, snap_btn(Btn::B, true)), (0.2, PadSnapshot::default())]);
+        assert_eq!(log, vec!["+65", "-65"]);
+    }
+
+    #[test]
+    fn hold_set_shift_and_return() {
+        let mut p = profile_with(Btn::LB, Binding { actions: vec![Action::Set { index: 1, mode: SetMode::Hold }], ..Default::default() });
+        p.sets[0].buttons.insert(Btn::A, key(0x41));
+        p.sets[1].buttons.insert(Btn::A, key(0x42));
+        let mut lb_a = snap_btn(Btn::LB, true);
+        lb_a.buttons[Btn::A.index()] = true;
+        let log = run(
+            &p,
+            &[
+                (0.0, snap_btn(Btn::LB, true)),
+                (0.1, lb_a),
+                (0.2, snap_btn(Btn::LB, true)),
+                (0.3, PadSnapshot::default()),
+                (0.4, snap_btn(Btn::A, true)),
+                (0.5, PadSnapshot::default()),
+            ],
+        );
+        assert_eq!(log, vec!["+66", "-66", "+65", "-65"]);
+    }
+
+    #[test]
+    fn dirs_four_and_eight_way() {
+        let mut c = StickCfg { deadzone: 0.1, outer: 1.0, ..Default::default() };
+        let d = 0.7071;
+        assert_eq!(stick_dirs(d, d, &c), [true, false, false, true]);
+        assert_eq!(stick_dirs(0.0, -1.0, &c), [false, true, false, false]);
+        assert_eq!(stick_dirs(0.05, 0.05, &c), [false; 4]);
+        c.eight_way = false;
+        assert_eq!(stick_dirs(1.0, 0.3, &c), [false, false, false, true]);
+        assert_eq!(stick_dirs(-0.2, 1.0, &c), [true, false, false, false]);
+    }
+
+    #[test]
+    fn deadzone_rescales() {
+        let (_, _, n) = radial(0.1, 0.0, 0.15, 0.95);
+        assert_eq!(n, 0.0);
+        let (ux, _, n) = radial(0.55, 0.0, 0.15, 0.95);
+        assert!((n - 0.5).abs() < 1e-4 && (ux - 1.0).abs() < 1e-6);
+        assert_eq!(radial(f32::NAN, 0.0, 0.1, 1.0).2, 0.0);
+    }
+
+    #[test]
+    fn stick_mouse_moves_right() {
+        let mut p = Profile::default();
+        p.sets[0].sticks[0].mode = StickMode::Mouse;
+        p.sets[0].sticks[0].curve = Curve::Linear;
+        p.sets[0].sticks[0].sensitivity = 1000.0;
+        let mut s = PadSnapshot::default();
+        s.sticks[0] = [1.0, 0.0];
+        let mut mux = Mux::new(Rec::default());
+        let mut rt = PadRuntime::default();
+        for i in 0..250 {
+            rt.tick(&s, &p, i as f64 * 0.004, 0.004, &mut mux);
+        }
+        let total: i32 = mux.sink.log.iter().filter_map(|l| l.strip_prefix('m')).map(|v| v.split(',').next().unwrap().parse::<i32>().unwrap()).sum();
+        assert!((995..=1001).contains(&total), "moved {total}");
+    }
+
+    #[test]
+    fn release_all_clears_keys() {
+        let p = profile_with(Btn::A, key(0x41));
+        let mut mux = Mux::new(Rec::default());
+        let mut rt = PadRuntime::default();
+        rt.tick(&snap_btn(Btn::A, true), &p, 0.0, 0.004, &mut mux);
+        rt.release_all(&mut mux);
+        assert_eq!(mux.held_keys(), 0);
+        assert_eq!(mux.sink.log, vec!["+65", "-65"]);
+    }
+}

@@ -1,0 +1,276 @@
+//! Background mapping thread: polls controllers, applies the effective profile, injects input.
+//! Runs independently of the window, so mapping keeps working while minimized to the tray.
+
+use crate::mapping::{Mux, PadRuntime, PadSnapshot};
+use crate::model::{Btn, Config, ControllerKind, Profile};
+use gilrs::ev::AxisOrBtn;
+use crate::output::WinSink;
+use crate::platform;
+use gilrs::{Axis, Button, EventType, Gamepad, GamepadId, Gilrs};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct PadStatus {
+    pub id: usize,
+    pub name: String,
+    pub snap: PadSnapshot,
+    pub set: usize,
+    pub kind: ControllerKind,
+    /// Raw codes of pressed buttons the controller library has no name for (used by "Learn").
+    pub extra_pressed: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub pads: Vec<PadStatus>,
+    pub effective_profile: String,
+    pub auto_matched: Option<String>,
+    pub recent_exes: Vec<String>,
+    pub error: Option<String>,
+    pub running: bool,
+}
+
+pub struct Shared {
+    pub profiles: Mutex<BTreeMap<String, Arc<Profile>>>,
+    pub config: Mutex<Config>,
+    pub status: Mutex<Status>,
+    pub stop: AtomicBool,
+    /// Bumped whenever profiles or config change; the engine releases held outputs on change.
+    pub generation: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    pub fn new(profiles: Vec<Profile>, config: Config) -> Arc<Self> {
+        let map = profiles.into_iter().map(|p| (p.name.clone(), Arc::new(p))).collect();
+        Arc::new(Self {
+            profiles: Mutex::new(map),
+            config: Mutex::new(config),
+            status: Mutex::new(Status::default()),
+            stop: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+        })
+    }
+
+    pub fn put_profile(&self, p: Profile) {
+        lock(&self.profiles).insert(p.name.clone(), Arc::new(p));
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn remove_profile(&self, name: &str) {
+        lock(&self.profiles).remove(name);
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_config(&self, c: Config) {
+        *lock(&self.config) = c;
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn config(&self) -> Config {
+        lock(&self.config).clone()
+    }
+
+    pub fn status(&self) -> Status {
+        lock(&self.status).clone()
+    }
+}
+
+fn gilrs_button(b: Btn) -> Option<Button> {
+    Some(match b {
+        Btn::A => Button::South,
+        Btn::B => Button::East,
+        Btn::X => Button::West,
+        Btn::Y => Button::North,
+        Btn::LB => Button::LeftTrigger,
+        Btn::RB => Button::RightTrigger,
+        Btn::Back => Button::Select,
+        Btn::Start => Button::Start,
+        Btn::Guide => Button::Mode,
+        Btn::LStick => Button::LeftThumb,
+        Btn::RStick => Button::RightThumb,
+        Btn::DUp => Button::DPadUp,
+        Btn::DDown => Button::DPadDown,
+        Btn::DLeft => Button::DPadLeft,
+        Btn::DRight => Button::DPadRight,
+        Btn::Touchpad | Btn::Misc1 => return None,
+    })
+}
+
+fn is_unnamed(gp: &Gamepad<'_>, code: gilrs::ev::Code) -> bool {
+    matches!(gp.axis_or_btn_name(code), None | Some(AxisOrBtn::Btn(Button::Unknown)))
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
+fn read_pad(gp: &Gamepad<'_>, config: &Config, extra_pressed: &mut Vec<u32>) -> PadSnapshot {
+    let mut s = PadSnapshot::default();
+    extra_pressed.clear();
+    for (code, data) in gp.state().buttons() {
+        if data.is_pressed() && is_unnamed(gp, code) {
+            extra_pressed.push(code.into_u32());
+        }
+    }
+    extra_pressed.truncate(16);
+    for (i, b) in Btn::ALL.into_iter().enumerate() {
+        s.buttons[i] = match gilrs_button(b) {
+            Some(gb) => gp.is_pressed(gb),
+            None => config.extra_codes.get(b.key()).is_some_and(|c| extra_pressed.contains(c)),
+        };
+    }
+    for (i, b) in [Button::LeftTrigger2, Button::RightTrigger2].into_iter().enumerate() {
+        let v = gp.button_data(b).map(|d| d.value()).unwrap_or(0.0);
+        let v = if gp.is_pressed(b) && v <= 0.0 { 1.0 } else { v };
+        s.triggers[i] = finite(v).max(0.0);
+    }
+    s.sticks[0] = [finite(gp.value(Axis::LeftStickX)), finite(gp.value(Axis::LeftStickY))];
+    s.sticks[1] = [finite(gp.value(Axis::RightStickX)), finite(gp.value(Axis::RightStickY))];
+    s
+}
+
+pub fn spawn(shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new().name("padloom-engine".into()).spawn(move || run(shared)).expect("spawn engine thread")
+}
+
+fn run(shared: Arc<Shared>) {
+    let mut gilrs = match Gilrs::new() {
+        Ok(g) => g,
+        Err(gilrs::Error::NotImplemented(g)) => g,
+        Err(e) => {
+            lock(&shared.status).error = Some(format!("Controller backend failed to start: {e}"));
+            return;
+        }
+    };
+
+    let mut mux = Mux::new(WinSink);
+    let mut pads: HashMap<GamepadId, PadRuntime> = HashMap::new();
+    let mut last_gen = u64::MAX;
+    let mut last_profile = String::new();
+    let mut last_enabled = true;
+    let mut config = shared.config();
+    let mut fg_check = Instant::now() - Duration::from_secs(1);
+    let mut publish = Instant::now();
+    let mut auto_matched: Option<String> = None;
+    let mut recent: VecDeque<String> = VecDeque::new();
+    let start = Instant::now();
+    let mut last = Instant::now();
+
+    lock(&shared.status).running = true;
+
+    while !shared.stop.load(Ordering::Relaxed) {
+        while let Some(ev) = gilrs.next_event() {
+            if let EventType::Disconnected = ev.event {
+                if let Some(mut rt) = pads.remove(&ev.id) {
+                    rt.release_all(&mut mux);
+                }
+            }
+        }
+
+        let now_i = Instant::now();
+        let dt = now_i.duration_since(last).as_secs_f32().clamp(0.0, 0.1);
+        last = now_i;
+        let now = now_i.duration_since(start).as_secs_f64();
+
+        let gen_now = shared.generation.load(Ordering::Relaxed);
+        if gen_now != last_gen {
+            config = shared.config();
+        }
+
+        if now_i.duration_since(fg_check) >= Duration::from_millis(300) {
+            fg_check = now_i;
+            let fg = platform::foreground_exe();
+            if let Some(exe) = &fg {
+                if recent.front() != Some(exe) {
+                    recent.retain(|e| e != exe);
+                    recent.push_front(exe.clone());
+                    recent.truncate(12);
+                }
+            }
+            auto_matched = None;
+            if config.auto_switch {
+                if let Some(exe) = &fg {
+                    auto_matched = config
+                        .rules
+                        .iter()
+                        .find(|r| r.exe.trim().eq_ignore_ascii_case(exe))
+                        .map(|r| r.profile.clone());
+                }
+            }
+        }
+
+        let profile: Option<Arc<Profile>> = {
+            let map = lock(&shared.profiles);
+            auto_matched
+                .as_ref()
+                .and_then(|n| map.get(n))
+                .or_else(|| map.get(&config.active_profile))
+                .or_else(|| map.values().next())
+                .cloned()
+        };
+        let pname = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+
+        if gen_now != last_gen || pname != last_profile || config.enabled != last_enabled {
+            for rt in pads.values_mut() {
+                rt.release_all(&mut mux);
+            }
+            if pname != last_profile {
+                for rt in pads.values_mut() {
+                    *rt = PadRuntime::default();
+                }
+            }
+            mux.release_all();
+            last_gen = gen_now;
+            last_profile = pname.clone();
+            last_enabled = config.enabled;
+        }
+
+        let mut statuses = Vec::new();
+        let connected: Vec<GamepadId> = gilrs.gamepads().map(|(id, _)| id).collect();
+        for id in connected {
+            let gp = gilrs.gamepad(id);
+            let mut extra_pressed = Vec::new();
+            let snap = read_pad(&gp, &config, &mut extra_pressed);
+            let name = gp.name().to_string();
+            let kind = ControllerKind::detect(gp.vendor_id(), &name);
+            let rt = pads.entry(id).or_default();
+            if config.enabled {
+                if let Some(p) = &profile {
+                    rt.tick(&snap, p, now, dt, &mut mux);
+                }
+            }
+            statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, extra_pressed });
+        }
+        if let Some(p) = &profile {
+            mux.tick_wheel(dt, p.wheel_rate);
+        }
+
+        if now_i.duration_since(publish) >= Duration::from_millis(15) {
+            publish = now_i;
+            let mut st = lock(&shared.status);
+            st.pads = statuses;
+            st.effective_profile = pname;
+            st.auto_matched = auto_matched.clone();
+            st.recent_exes = recent.iter().cloned().collect();
+        }
+
+        let period = Duration::from_secs_f64(1.0 / config.poll_hz.clamp(60, 1000) as f64);
+        let spent = Instant::now().duration_since(now_i);
+        if spent < period {
+            std::thread::sleep(period - spent);
+        }
+    }
+
+    for rt in pads.values_mut() {
+        rt.release_all(&mut mux);
+    }
+    mux.release_all();
+    lock(&shared.status).running = false;
+}

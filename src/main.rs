@@ -1,0 +1,158 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod amgp;
+mod engine;
+mod icon;
+mod keys;
+mod mapping;
+mod model;
+mod output;
+mod platform;
+mod storage;
+mod tray;
+mod ui;
+mod updater;
+
+use engine::Shared;
+use eframe::egui;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+pub const APP_NAME: &str = "Padloom";
+
+/// Saves everything, stops the engine (which releases every held key) and exits.
+pub fn shutdown_and_exit(shared: &Shared) -> ! {
+    let profiles: Vec<_> = shared.profiles.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
+    for p in profiles {
+        let _ = storage::save_profile(&p);
+    }
+    let _ = storage::save_config(&shared.config());
+    shared.stop.store(true, Ordering::Relaxed);
+    let t = Instant::now();
+    while shared.status().running && t.elapsed() < Duration::from_millis(800) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::process::exit(0);
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+
+    if let Some(i) = args.iter().position(|a| a == "--export-icon") {
+        let path = args.get(i + 1).cloned().unwrap_or_else(|| "padloom.png".into());
+        let size = 512;
+        let img = ico::IconImage::from_rgba_data(size, size, icon::render(size));
+        let f = std::fs::File::create(&path).expect("create png");
+        img.write_png(f).expect("write png");
+        return Ok(());
+    }
+
+    if let Some(i) = args.iter().position(|a| a == "--snapshot") {
+        // Dev aid: renders the UI off screen with the input engine disabled, saves a PNG, exits.
+        let path = args.get(i + 1).cloned().unwrap_or_else(|| "padloom-ui.png".into());
+        let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
+        let mut cfg = model::Config::default();
+        let p = if let Some(file) = args.get(i + 3) {
+            let xml = std::fs::read_to_string(file).expect("read amgp");
+            amgp::import(&xml, &amgp::profile_name_from_path(std::path::Path::new(file))).expect("import amgp").profile
+        } else {
+            model::Profile::desktop_preset()
+        };
+        cfg.active_profile = p.name.clone();
+        cfg.last_kind = if view.ends_with("-ps") {
+            model::ControllerKind::PlayStation
+        } else if view.ends_with("-nin") {
+            model::ControllerKind::Nintendo
+        } else {
+            model::ControllerKind::Xbox
+        };
+        let view = view.trim_end_matches("-ps").trim_end_matches("-nin").to_string();
+        let mut fps = model::Profile::default();
+        fps.name = "Shooter".into();
+        let shared = Shared::new(vec![p, fps], cfg);
+        let viewport = egui::ViewportBuilder::default()
+            .with_title("Padloom snapshot")
+            .with_inner_size([1280.0, 800.0])
+            .with_position([-6000.0, 100.0])
+            .with_active(false);
+        let options = eframe::NativeOptions { viewport, ..Default::default() };
+        let job = ui::SnapshotJob::new(path.into(), &view);
+        return eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::App::new_snapshot(cc, shared, job)))));
+    }
+
+    if args.iter().any(|a| a == "--check-update") {
+        match updater::check() {
+            Ok(Some(i)) => println!("update available: {} (current {})", i.version, updater::current_version()),
+            Ok(None) => println!("up to date ({})", updater::current_version()),
+            Err(e) => {
+                println!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--update-now") {
+        // Headless update for testing and scripting; --no-relaunch leaves the new exe stopped.
+        let code = match updater::check() {
+            Ok(Some(info)) => match updater::install(&info) {
+                Ok(exe) => {
+                    println!("updated to {}", info.version);
+                    if !args.iter().any(|a| a == "--no-relaunch") {
+                        let _ = updater::relaunch(&exe);
+                    }
+                    0
+                }
+                Err(e) => {
+                    println!("error: {e}");
+                    1
+                }
+            },
+            Ok(None) => {
+                println!("up to date ({})", updater::current_version());
+                0
+            }
+            Err(e) => {
+                println!("error: {e}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+
+    if let Some(pid) = args.iter().position(|a| a == "--wait-pid").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) {
+        platform::wait_for_pid(pid, 10_000);
+    }
+    updater::cleanup_old();
+
+    let Some(_instance) = platform::SingleInstance::acquire() else {
+        platform::show_window(platform::find_main_window());
+        return Ok(());
+    };
+
+    let mut config = storage::load_config();
+    let mut profiles = storage::load_profiles();
+    if profiles.is_empty() {
+        let p = model::Profile::default();
+        let _ = storage::save_profile(&p);
+        profiles.push(p);
+    }
+    if !profiles.iter().any(|p| p.name == config.active_profile) {
+        config.active_profile = profiles[0].name.clone();
+    }
+    if args.iter().any(|a| a == "--minimized") {
+        config.start_minimized = true;
+    }
+    let start_hidden = config.start_minimized;
+    let shared = Shared::new(profiles, config);
+    let _engine = engine::spawn(shared.clone());
+
+    let icon_size = 64;
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(APP_NAME)
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([1040.0, 640.0])
+        .with_icon(egui::IconData { rgba: icon::render(icon_size), width: icon_size, height: icon_size });
+    let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
+
+    eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, shared, start_hidden)))))
+}
