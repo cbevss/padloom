@@ -56,7 +56,7 @@ fn main() -> eframe::Result<()> {
         let path = args.get(i + 1).cloned().unwrap_or_else(|| "padloom-ui.png".into());
         let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
         let mut cfg = model::Config::default();
-        let p = if let Some(file) = args.get(i + 3) {
+        let p = if let Some(file) = args.get(i + 3).filter(|a| !a.starts_with("--")) {
             let xml = std::fs::read_to_string(file).expect("read amgp");
             amgp::import(&xml, &amgp::profile_name_from_path(std::path::Path::new(file))).expect("import amgp").profile
         } else {
@@ -77,6 +77,17 @@ fn main() -> eframe::Result<()> {
         fps.name = "Shooter".into();
         let demo = model::MacroDef { name: "Reload combo".into(), steps: vec![model::MacroStep::Tap { vk: 0x52 }, model::MacroStep::Wait { ms: 120 }, model::MacroStep::Down { vk: 0x10 }, model::MacroStep::Tap { vk: 0x31 }, model::MacroStep::Up { vk: 0x10 }, model::MacroStep::Text { text: "gg".into() }], repeat: 1 };
         let shared = Shared::new(vec![p, fps], cfg, vec![demo, model::MacroDef { name: "Spam jump".into(), steps: vec![model::MacroStep::Tap { vk: 0x20 }, model::MacroStep::Wait { ms: 60 }], repeat: 5 }]);
+        if args.iter().any(|a| a == "--press") {
+            // Simulated input: face-left button held, right trigger pulled, left stick tilted.
+            let mut snap = mapping::PadSnapshot::default();
+            snap.buttons[model::Btn::X.index()] = true;
+            snap.triggers[1] = 0.8;
+            snap.sticks[0] = [0.6, 0.35];
+            let kind = shared.config().last_kind;
+            if let Ok(mut st) = shared.status.lock() {
+                st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, extra_pressed: Vec::new() }];
+            }
+        }
         let viewport = egui::ViewportBuilder::default()
             .with_title("Padloom snapshot")
             .with_inner_size([1280.0, 800.0])

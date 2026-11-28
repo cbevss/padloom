@@ -544,12 +544,21 @@ impl App {
                         for (i, e) in elems.iter().enumerate() {
                             let summary = editor::element_summary(set, *e);
                             let sel = self.selected == *e;
+                            let live = snap.as_ref().map(|s| controller::element_active(set, s, *e)).unwrap_or(0.0) >= 1.0;
+                            let glow = ui.ctx().animate_bool_with_time(egui::Id::new(("row-live", format!("{e:?}"))), live, 0.18);
                             let (rect, resp) = ui.allocate_exact_size(vec2(col_w, 30.0), egui::Sense::click());
                             let p = ui.painter();
                             if sel || resp.hovered() {
                                 p.rect_filled(rect, Rounding::same(7.0), if sel { CARD_HI } else { Color32::from_rgb(0x1B, 0x1E, 0x29) });
                             }
-                            p.text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, e.label(kind), egui::FontId::proportional(13.0), TEXT);
+                            if glow > 0.0 {
+                                p.rect_filled(rect, Rounding::same(7.0), Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), (glow * 70.0) as u8));
+                                p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), (glow * 220.0) as u8)));
+                            }
+                            if sel {
+                                p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 7.0), vec2(3.0, 16.0)), Rounding::same(2.0), ACCENT);
+                            }
+                            p.text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, e.label(kind), egui::FontId::new(13.0, if live || sel { semibold() } else { egui::FontFamily::Proportional }), TEXT);
                             let mapped = summary != "—";
                             let galley = p.layout_no_wrap(summary, egui::FontId::proportional(12.5), if mapped { TEAL } else { FAINT });
                             let gp = egui::pos2(rect.left() + 140.0, rect.center().y - galley.size().y / 2.0);

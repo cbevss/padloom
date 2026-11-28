@@ -12,11 +12,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x7C, 0x6C, 0xFF);
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x3A, 0x33, 0x7A);
 pub const TEAL: Color32 = Color32::from_rgb(0x2E, 0xE6, 0xC5);
 pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x6C);
-pub const ELEMENT: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3E);
 
-pub const FACE_A: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x84);
-pub const FACE_B: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x6C);
-pub const FACE_X: Color32 = Color32::from_rgb(0x4C, 0x9D, 0xFF);
 pub const FACE_Y: Color32 = Color32::from_rgb(0xFF, 0xC8, 0x45);
 
 pub fn semibold() -> FontFamily {

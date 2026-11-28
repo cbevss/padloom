@@ -2,7 +2,7 @@
 //! Shapes are drawn in the diagram's 640x380 design space so the buttons drawn on top line up.
 
 use crate::model::ControllerKind;
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 pub const PAD: f32 = 30.0;
 const DESIGN_W: f32 = 640.0;
@@ -71,11 +71,24 @@ pub fn body_sdf(kind: ControllerKind, px: f32, py: f32) -> f32 {
     }
 }
 
-/// Second tone (the DualSense's black center, the DualShock's touchpad surround). Negative inside.
+/// The DualSense's black lower center. Negative inside.
 fn panel_sdf(kind: ControllerKind, px: f32, py: f32) -> Option<f32> {
     match kind {
-        ControllerKind::PlayStation => Some(sd_round_box(px, py, 320.0, 214.0, 96.0, 112.0, 52.0)),
-        ControllerKind::PlayStation4 => Some(sd_round_box(px, py, 320.0, 140.0, 70.0, 46.0, 18.0)),
+        // Black lower center: starts under the touchpad and flows down between the grips.
+        ControllerKind::PlayStation => {
+            let center = sd_round_box(px, py, 320.0, 290.0, 150.0, 112.0, 80.0);
+            let neck = sd_round_box(px, py, 320.0, 196.0, 70.0, 20.0, 10.0);
+            Some(smin(center, neck, 26.0))
+        }
+        _ => None,
+    }
+}
+
+/// Raised touchpad surface on PlayStation controllers. Negative inside.
+pub fn touchpad_sdf(kind: ControllerKind, px: f32, py: f32) -> Option<f32> {
+    match kind {
+        ControllerKind::PlayStation => Some(sd_round_box(px, py, 320.0, 140.0, 58.0, 38.0, 12.0)),
+        ControllerKind::PlayStation4 => Some(sd_round_box(px, py, 320.0, 140.0, 56.0, 36.0, 9.0)),
         _ => None,
     }
 }
@@ -84,15 +97,17 @@ fn panel_sdf(kind: ControllerKind, px: f32, py: f32) -> Option<f32> {
 struct Tones {
     main: [f32; 3],
     panel: [f32; 3],
+    touchpad: [f32; 3],
+    outline: f32,
 }
 
 fn tones(kind: ControllerKind) -> Tones {
     let c = |r: u8, g: u8, b: u8| [r as f32, g as f32, b as f32];
     match kind {
-        ControllerKind::Xbox => Tones { main: c(0x22, 0x26, 0x31), panel: c(0x22, 0x26, 0x31) },
-        ControllerKind::PlayStation => Tones { main: c(0x2E, 0x33, 0x42), panel: c(0x16, 0x19, 0x21) },
-        ControllerKind::PlayStation4 => Tones { main: c(0x1E, 0x22, 0x2C), panel: c(0x16, 0x19, 0x21) },
-        ControllerKind::Nintendo => Tones { main: c(0x1F, 0x23, 0x2D), panel: c(0x1F, 0x23, 0x2D) },
+        ControllerKind::Xbox => Tones { main: c(0x2A, 0x2C, 0x32), panel: c(0x2A, 0x2C, 0x32), touchpad: c(0, 0, 0), outline: 0x4A as f32 },
+        ControllerKind::PlayStation => Tones { main: c(0xDF, 0xE2, 0xEA), panel: c(0x22, 0x24, 0x2B), touchpad: c(0xEC, 0xEE, 0xF3), outline: 0x8A as f32 },
+        ControllerKind::PlayStation4 => Tones { main: c(0x26, 0x28, 0x2F), panel: c(0x26, 0x28, 0x2F), touchpad: c(0x1C, 0x1E, 0x24), outline: 0x48 as f32 },
+        ControllerKind::Nintendo => Tones { main: c(0x30, 0x32, 0x39), panel: c(0x30, 0x32, 0x39), touchpad: c(0, 0, 0), outline: 0x50 as f32 },
     }
 }
 
@@ -129,6 +144,16 @@ pub fn rasterize(kind: ControllerKind, w: usize, h: usize, units_per_px: f32) ->
                     col[c] += (t.panel[c] - col[c]) * k;
                 }
             }
+            if let Some(td) = touchpad_sdf(kind, px, py) {
+                // Raised pad: a darker seam around it and a faint shadow below.
+                let k = (0.5 - td / aa).clamp(0.0, 1.0);
+                let seam = (1.0 - (td + 0.8).abs() / (aa.max(0.8) * 1.4)).clamp(0.0, 1.0);
+                let below = if td > 0.0 { (1.0 - td / 5.0).clamp(0.0, 1.0) * 0.12 } else { 0.0 };
+                for c in 0..3 {
+                    col[c] += (t.touchpad[c] - col[c]) * k;
+                    col[c] *= 1.0 - seam * 0.28 - below;
+                }
+            }
             // Gentle top-to-bottom falloff.
             let shade = 1.0 + 0.10 * (1.0 - (py / DESIGN_H).clamp(0.0, 1.0)) - 0.06;
             for c in col.iter_mut() {
@@ -150,7 +175,7 @@ pub fn rasterize(kind: ControllerKind, w: usize, h: usize, units_per_px: f32) ->
             // Thin outline.
             let line = (1.0 - (d + 1.0).abs() / (aa.max(0.8) * 1.2)).clamp(0.0, 1.0);
             for c in col.iter_mut() {
-                *c += (0x3A as f32 - *c) * line * 0.6;
+                *c += (t.outline - *c) * line * 0.6;
             }
 
             let a = cover + shadow_a * (1.0 - cover);
@@ -193,10 +218,6 @@ pub fn texture(ctx: &egui::Context, kind: ControllerKind, scale: f32) -> Texture
     let tex = ctx.load_texture("controller-body", img, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, Cached { key, tex: tex.clone() }));
     tex
-}
-
-pub fn light_bar_color() -> Color32 {
-    Color32::from_rgb(0x4C, 0x9D, 0xFF)
 }
 
 #[cfg(test)]
