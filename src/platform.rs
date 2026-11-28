@@ -184,6 +184,121 @@ pub fn open_url(url: &str) {
     }
 }
 
+const QUIT_EVENT: &str = "Local\\PadloomQuit";
+const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Padloom";
+
+/// Lets the installer ask a running copy to quit cleanly. Calls `on_quit` on a background thread.
+pub fn listen_for_quit(on_quit: impl FnOnce() + Send + 'static) {
+    unsafe {
+        let name = wide(QUIT_EVENT);
+        let h = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+        if h.is_null() {
+            return;
+        }
+        let h = h as usize;
+        std::thread::spawn(move || {
+            if WaitForSingleObject(h as HANDLE, INFINITE) == WAIT_OBJECT_0 {
+                on_quit();
+            }
+        });
+    }
+}
+
+pub fn signal_quit() {
+    unsafe {
+        let name = wide(QUIT_EVENT);
+        let h = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if !h.is_null() {
+            SetEvent(h);
+            CloseHandle(h);
+        }
+    }
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    unsafe {
+        let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
+            return None;
+        }
+        let len = (0..).take_while(|i| *p.add(*i) != 0).count();
+        let s = OsString::from_wide(std::slice::from_raw_parts(p, len));
+        windows_sys::Win32::System::Com::CoTaskMemFree(p as *const _);
+        Some(std::path::PathBuf::from(s))
+    }
+}
+
+pub fn install_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_default().join("Programs").join("Padloom")
+}
+
+pub fn is_installed_copy() -> bool {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_lowercase())) == Some(install_dir().to_string_lossy().to_lowercase())
+}
+
+/// Keeps Apps & Features showing the right version after a self-update.
+pub fn refresh_installed_version(version: &str) {
+    if !is_installed_copy() {
+        return;
+    }
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        let path = wide(UNINSTALL_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key) == ERROR_SUCCESS {
+            let name = wide("DisplayVersion");
+            let v = wide(version);
+            RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32);
+            RegCloseKey(key);
+        }
+    }
+}
+
+fn message_box(text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Padloom").as_ptr(), flags) }
+}
+
+/// Removes the per-user install. Profiles are kept unless the user chooses to delete them.
+pub fn uninstall(quiet: bool) -> i32 {
+    if !quiet && message_box("Uninstall Padloom from this PC?", MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return 1;
+    }
+    let wipe_data = !quiet && message_box("Also delete your profiles, macros and settings?\n\nChoose No to keep them for a future install.", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+
+    signal_quit();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
+    for folder in [&FOLDERID_Programs, &FOLDERID_Desktop] {
+        if let Some(dir) = known_folder(folder) {
+            let _ = std::fs::remove_file(dir.join("Padloom.lnk"));
+        }
+    }
+    let _ = set_launch_at_startup(false);
+    unsafe {
+        let k = wide(UNINSTALL_KEY);
+        RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr());
+    }
+    if wipe_data {
+        let _ = std::fs::remove_dir_all(crate::storage::root());
+    }
+
+    // The running exe can't delete itself; a detached shell removes the folder once this process exits.
+    let dir = install_dir();
+    if is_installed_copy() && dir.ends_with("Programs\\Padloom") {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .raw_arg(format!("/C ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    if !quiet {
+        message_box("Padloom was uninstalled.", MB_OK | MB_ICONINFORMATION);
+    }
+    0
+}
+
 pub fn open_folder(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
 }

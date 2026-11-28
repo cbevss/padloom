@@ -10,7 +10,9 @@ It's one native exe of about 5 MB with no runtime to install, and it updates its
 
 ## Download
 
-Get `Padloom.exe` from the [latest release](https://github.com/cbevss/padloom/releases/latest) and run it. It doesn't need an installer or admin rights.
+Download **`PadloomSetup.exe`** from the [latest release](https://github.com/cbevss/padloom/releases/latest) and run it. It installs for your account into `%LOCALAPPDATA%\Programs\Padloom` with Start Menu and optional Desktop shortcuts, and it doesn't need admin rights.
+
+If you already have an older Padloom (an installed copy or a `Padloom.exe` you downloaded), setup finds it in your Downloads, on your Desktop, next to the installer, or wherever it's running from. It closes the old copy, installs the new one and deletes the old download. Your profiles, macros and settings are kept. Uninstall from **Settings → Apps → Installed apps**.
 
 When a new version is out, an **Update now** button appears in the sidebar. The download is checked against the release's SHA-256 before it replaces the exe. You can turn automatic checks off in Settings.
 
@@ -51,17 +53,20 @@ You need Rust stable with the MSVC toolchain, plus the Visual Studio Build Tools
 .\release.ps1 -Version 1.2.0 -Notes "What changed"
 ```
 
-The script bumps the version, runs the tests, builds, writes `Padloom.exe.sha256`, tags the commit, pushes, and creates the GitHub release that running copies update from.
+The script bumps the version, runs the tests, builds the app and then `PadloomSetup.exe` (which embeds that exact app build), writes `Padloom.exe.sha256`, tags, pushes, and creates the GitHub release. The installer is the download for people. `Padloom.exe` and its checksum are what running copies update from.
 
 ## Command line
 
 | Flag | Effect |
 |---|---|
 | `--minimized` | Start in the tray |
+| `--uninstall [--quiet]` | Remove an installed copy (what Apps & Features runs) |
 | `--check-update` | Print whether a newer release exists |
 | `--update-now [--no-relaunch]` | Download, verify and install the latest release without opening the window |
 | `--export-icon <file.png>` | Write the 512 px icon |
 | `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `profiles`, `macros`, `auto`, `settings`; add `-ps`, `-ps4` or `-nin` for other controllers |
+
+Setup supports `PadloomSetup.exe /S` (silent install; add `--launch` to start Padloom afterwards) and `--scan` (list what it would replace).
 
 ## License
 

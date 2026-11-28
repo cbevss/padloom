@@ -28,6 +28,16 @@ $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).targe
 $exe = Join-Path $target "release\padloom.exe"
 New-Item -ItemType Directory -Force out | Out-Null
 Copy-Item $exe out\Padloom.exe -Force
+
+# The installer embeds the exact app binary built above.
+$installerToml = [IO.File]::ReadAllText("$PSScriptRoot\installer\Cargo.toml")
+$installerToml = ([regex]'(?m)^version = ".*"').Replace($installerToml, "version = `"$Version`"", 1)
+[IO.File]::WriteAllText("$PSScriptRoot\installer\Cargo.toml", $installerToml, (New-Object Text.UTF8Encoding $false))
+$env:PADLOOM_EXE = (Resolve-Path out\Padloom.exe).Path
+Invoke-Checked "installer tests" { cargo test --release -p padloom-setup }
+Invoke-Checked "installer build" { cargo build --release -p padloom-setup }
+Remove-Item Env:PADLOOM_EXE
+Copy-Item (Join-Path $target "release\PadloomSetup.exe") out\PadloomSetup.exe -Force
 $hash = (Get-FileHash out\Padloom.exe -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$PSScriptRoot\out\Padloom.exe.sha256", "$hash  Padloom.exe`n", (New-Object Text.UTF8Encoding $false))
 
@@ -40,5 +50,5 @@ Invoke-Checked "git tag" { git tag "v$Version" }
 Invoke-Checked "git push" { git push origin HEAD --tags }
 
 $notesArg = if ($Notes) { @('--notes', $Notes) } else { @('--generate-notes') }
-Invoke-Checked "gh release" { gh release create "v$Version" out\Padloom.exe out\Padloom.exe.sha256 --title "Padloom v$Version" @notesArg }
+Invoke-Checked "gh release" { gh release create "v$Version" "out\PadloomSetup.exe#PadloomSetup.exe (download this)" out\Padloom.exe out\Padloom.exe.sha256 --title "Padloom v$Version" @notesArg }
 Write-Host "Released v$Version ($hash)"

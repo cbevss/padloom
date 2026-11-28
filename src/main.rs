@@ -126,6 +126,10 @@ fn main() -> eframe::Result<()> {
         std::process::exit(code);
     }
 
+    if args.iter().any(|a| a == "--uninstall") {
+        std::process::exit(platform::uninstall(args.iter().any(|a| a == "--quiet")));
+    }
+
     if let Some(pid) = args.iter().position(|a| a == "--wait-pid").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) {
         platform::wait_for_pid(pid, 10_000);
     }
@@ -152,6 +156,11 @@ fn main() -> eframe::Result<()> {
     let start_hidden = config.start_minimized;
     let shared = Shared::new(profiles, config, storage::load_macros());
     let _engine = engine::spawn(shared.clone());
+    {
+        let s = shared.clone();
+        platform::listen_for_quit(move || shutdown_and_exit(&s));
+    }
+    platform::refresh_installed_version(updater::current_version());
 
     let icon_size = 64;
     let viewport = egui::ViewportBuilder::default()
