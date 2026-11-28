@@ -2146,12 +2146,13 @@ dependencies = [
 
 [[package]]
 name = "padloom"
-version = "1.3.2"
+version = "1.4.0"
 dependencies = [
  "eframe",
  "gilrs",
  "ico",
  "native-tls",
+ "png 0.17.16",
  "raw-window-handle",
  "roxmltree",
  "serde",
@@ -2165,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "padloom-setup"
-version = "1.3.2"
+version = "1.4.0"
 dependencies = [
  "eframe",
  "ico",

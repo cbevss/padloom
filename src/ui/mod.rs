@@ -527,7 +527,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), &mut self.selected, self.kind);
-                    let hint = if snap.is_some() { "Click any part of the controller to map it. Pressed inputs light up." } else { "Connect a controller to see live input. You can map everything without one." };
+                    let hint = if snap.is_some() { "Pick a button in the list below to map it. Pressed buttons light up here and in the list." } else { "Pick a button in the list below to map it. Connect a controller to see presses light up." };
                     ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(FAINT)));
                 });
                 ui.add_space(12.0);

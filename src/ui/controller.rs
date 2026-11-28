@@ -180,14 +180,6 @@ enum Hit {
 }
 
 impl Hit {
-    fn bounds(&self) -> Rect {
-        match self {
-            Hit::Circle(c, r) => Rect::from_center_size(*c, Vec2::splat(r * 2.0)),
-            Hit::Rect(r, _) => *r,
-            Hit::Poly(p) => Rect::from_points(p),
-        }
-    }
-
     fn fill(&self, p: &egui::Painter, col: Color32) {
         match self {
             Hit::Circle(c, r) => {
@@ -297,7 +289,104 @@ pub fn element_active(set: &Set, snap: &PadSnapshot, e: Element) -> f32 {
     }
 }
 
+const DUALSENSE_PNG: &[u8] = include_bytes!("../../assets/dualsense.png");
+
+fn dualsense_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("dualsense-photo");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let decoder = png::Decoder::new(std::io::Cursor::new(DUALSENSE_PNG));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &buf[..info.buffer_size()]);
+    let tex = ctx.load_texture("dualsense-photo", img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Button spots on the DualSense photo, measured on the 390 x 271 preview; spot_to_px maps them onto the 2x cut-out.
+fn dualsense_spots() -> Vec<(Element, PhotoSpot)> {
+    use PhotoSpot::*;
+    vec![
+        (Element::Button(Btn::DUp), Circle(69.0, 46.0, 12.0)),
+        (Element::Button(Btn::DDown), Circle(69.0, 87.0, 12.0)),
+        (Element::Button(Btn::DLeft), Circle(49.0, 65.0, 12.0)),
+        (Element::Button(Btn::DRight), Circle(90.0, 65.0, 12.0)),
+        (Element::Button(Btn::Y), Circle(318.0, 40.0, 13.0)),
+        (Element::Button(Btn::X), Circle(288.0, 69.0, 13.0)),
+        (Element::Button(Btn::B), Circle(347.0, 69.0, 13.0)),
+        (Element::Button(Btn::A), Circle(318.0, 97.0, 13.0)),
+        (Element::Button(Btn::Back), Circle(102.0, 25.0, 7.0)),
+        (Element::Button(Btn::Start), Circle(286.0, 25.0, 7.0)),
+        (Element::Button(Btn::Touchpad), Rect(117.0, 7.0, 273.0, 81.0, 10.0)),
+        (Element::Button(Btn::Guide), Circle(194.0, 121.0, 11.0)),
+        (Element::Button(Btn::Misc1), Rect(184.0, 145.0, 204.0, 151.0, 3.0)),
+        (Element::Stick(Side::Left), Circle(128.0, 120.0, 30.0)),
+        (Element::Stick(Side::Right), Circle(256.0, 120.0, 30.0)),
+        (Element::Button(Btn::LB), Rect(52.0, 0.0, 112.0, 10.0, 5.0)),
+        (Element::Button(Btn::RB), Rect(278.0, 0.0, 338.0, 10.0, 5.0)),
+        (Element::Trigger(Side::Left), Rect(58.0, -14.0, 106.0, -2.0, 6.0)),
+        (Element::Trigger(Side::Right), Rect(284.0, -14.0, 332.0, -2.0, 6.0)),
+    ]
+}
+
+enum PhotoSpot {
+    Circle(f32, f32, f32),
+    Rect(f32, f32, f32, f32, f32),
+}
+
+/// Real DualSense photo. Purely a picture: no hover or click behavior; presses glow on their spot.
+fn show_photo(ui: &mut egui::Ui, set: &Set, snap: &PadSnapshot, tex: &egui::TextureHandle) {
+    let avail = ui.available_width();
+    let [pw, ph] = [tex.size()[0] as f32, tex.size()[1] as f32];
+    let width = (avail * 0.78).min(pw * 0.85);
+    let k = width / pw;
+    let top_room = 22.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(avail, ph * k + top_room + 18.0), Sense::hover());
+    let origin = pos2(rect.center().x - width / 2.0, rect.top() + top_room);
+    let painter = ui.painter_at(rect);
+    let img_rect = Rect::from_min_size(origin, vec2(width, ph * k));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    for (off, a) in [(10.0, 40u8), (6.0, 50), (3.0, 60)] {
+        painter.image(tex.id(), img_rect.translate(vec2(0.0, off)), uv, Color32::from_black_alpha(a));
+    }
+    painter.image(tex.id(), img_rect, uv, Color32::WHITE);
+    // Spots were measured at half resolution with a crop offset of (52, 39); the shipped cut-out is 2x with offset (106, 81).
+    let spot_to_px = |x: f32, y: f32| vec2(x * 2.0 - 2.0, y * 2.0 - 3.0);
+    let at = |x: f32, y: f32| origin + spot_to_px(x, y) * k;
+    for (e, spot) in dualsense_spots() {
+        let active = element_active(set, snap, e);
+        if active <= 0.0 {
+            continue;
+        }
+        let hit = match spot {
+            PhotoSpot::Circle(x, y, r) => {
+                let mut c = at(x, y);
+                if let Element::Stick(s) = e {
+                    let [sx, sy] = snap.sticks[s.idx()];
+                    c += vec2(sx, -sy) * 12.0 * k;
+                }
+                Hit::Circle(c, r * 2.0 * k)
+            }
+            PhotoSpot::Rect(x0, y0, x1, y1, r) => Hit::Rect(Rect::from_min_max(at(x0, y0), at(x1, y1)), r * 2.0 * k),
+        };
+        light(&painter, &hit, active, false, false);
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: &mut Element, kind: ControllerKind) {
+    let _ = &selected;
+    if kind == ControllerKind::PlayStation {
+        if let Some(tex) = dualsense_texture(ui.ctx()) {
+            show_photo(ui, set, &snap.copied().unwrap_or_default(), &tex);
+            return;
+        }
+    }
     let avail = ui.available_width();
     let scale = (avail / DESIGN.x).clamp(0.55, 1.35);
     let size = DESIGN * scale;
@@ -308,21 +397,8 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
     let snap = snap.copied().unwrap_or_default();
     let geo = geometry(kind);
     let pal = palette(kind);
-    let id_base = ui.id().with("pad");
-
+    // The picture is display-only: hovering and clicking do nothing; only real presses light parts up.
     let mut hits: Vec<(Element, Hit)> = Vec::new();
-    let pointer = ui.ctx().pointer_hover_pos();
-    let hovered_el = |hits: &Vec<(Element, Hit)>| -> Option<Element> {
-        let pos = pointer?;
-        if !rect.contains(pos) {
-            return None;
-        }
-        hits.iter().rev().find(|(_, h)| match h {
-            Hit::Circle(c, r) => c.distance(pos) <= *r + 2.0,
-            Hit::Rect(r, _) => r.expand(2.0).contains(pos),
-            Hit::Poly(p) => Rect::from_points(p).expand(2.0).contains(pos),
-        }).map(|(e, _)| *e)
-    };
 
     // Triggers and bumpers sit behind the body's top edge.
     let [lt, rt] = trigger_labels(kind);
@@ -345,9 +421,8 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
         hits.push((Element::Button(b), Hit::Rect(r, rr)));
     }
     // Light the back parts now, before the body covers their lower half.
-    let hov = hovered_el(&hits);
     for (e, h) in hits.clone() {
-        light(&painter, &h, element_active(set, &snap, e), *selected == e, hov == Some(e));
+        light(&painter, &h, element_active(set, &snap, e), false, false);
     }
     let back_hits = hits.len();
 
@@ -542,28 +617,8 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
         }
     }
 
-    // Light the front parts, then handle clicks and the tooltip.
-    let hov = hovered_el(&hits);
+    // Light the front parts that are being pressed.
     for (e, h) in hits.iter().skip(back_hits) {
-        light(&painter, h, element_active(set, &snap, *e), *selected == *e, hov == Some(*e));
-    }
-    for (e, h) in &hits {
-        let resp = ui.interact(h.bounds(), id_base.with(format!("{e:?}")), Sense::click());
-        if resp.hovered() && hov == Some(*e) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() && hov == Some(*e) {
-            *selected = *e;
-        }
-    }
-    if let (Some(e), Some(pos)) = (hov, pointer) {
-        let bind = super::editor::element_summary(set, e);
-        let text = if bind == "—" { format!("{}  ·  not mapped", e.label(kind)) } else { format!("{}  →  {bind}", e.label(kind)) };
-        let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), TEXT);
-        let r = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(16.0, 10.0));
-        let tp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id_base.with("tip")));
-        tp.rect_filled(r, Rounding::same(6.0), Color32::from_rgb(0x25, 0x29, 0x37));
-        tp.rect_stroke(r, Rounding::same(6.0), Stroke::new(1.0_f32, BORDER));
-        tp.galley(r.min + vec2(8.0, 5.0), galley, TEXT);
+        light(&painter, h, element_active(set, &snap, *e), false, false);
     }
 }
