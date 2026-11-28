@@ -50,17 +50,21 @@ pub fn body_sdf(kind: ControllerKind, px: f32, py: f32) -> f32 {
             let center = sd_round_box(px, py, 320.0, 240.0, 112.0, 56.0, 44.0);
             ssub(smin(smin(top, grip, 46.0), center, 30.0), sd_circle(px, py, 320.0, 358.0, 64.0), 26.0)
         }
+        // Measured from a DualSense front view, scaled 1.5x around x = 320 with the top edge at y = 96:
+        // wide shoulders, long near-vertical grips, a center section that drops low between them.
         ControllerKind::PlayStation => {
-            let top = sd_round_box(px, py, 320.0, 160.0, 200.0, 66.0, 60.0);
-            let grip = sd_capsule(mx, py, 192.0, 186.0, 154.0, 304.0, 60.0);
-            let center = sd_round_box(px, py, 320.0, 238.0, 112.0, 54.0, 44.0);
-            ssub(smin(smin(top, grip, 55.0), center, 30.0), sd_circle(px, py, 320.0, 368.0, 68.0), 28.0)
+            let top = sd_round_box(px, py, 320.0, 170.0, 194.0, 74.0, 64.0);
+            // Tapered grip: full width under the shoulder, narrowing toward a rounded tip that leans out.
+            let grip = smin(sd_capsule(mx, py, 177.0, 206.0, 174.0, 306.0, 45.0), sd_circle(mx, py, 180.0, 196.0, 52.0), 40.0);
+            let center = sd_round_box(px, py, 320.0, 258.0, 104.0, 44.0, 40.0);
+            ssub(smin(smin(top, grip, 34.0), center, 30.0), sd_circle(px, py, 320.0, 380.0, 82.0), 22.0)
         }
+        // DualShock 4: same footprint family, slightly shorter and stubbier grips.
         ControllerKind::PlayStation4 => {
-            let top = sd_round_box(px, py, 320.0, 162.0, 196.0, 64.0, 52.0);
-            let grip = sd_capsule(mx, py, 194.0, 190.0, 186.0, 304.0, 57.0);
-            let center = sd_round_box(px, py, 320.0, 240.0, 108.0, 52.0, 38.0);
-            ssub(smin(smin(top, grip, 40.0), center, 24.0), sd_circle(px, py, 320.0, 362.0, 64.0), 22.0)
+            let top = sd_round_box(px, py, 320.0, 170.0, 190.0, 72.0, 56.0);
+            let grip = smin(sd_capsule(mx, py, 180.0, 204.0, 178.0, 298.0, 46.0), sd_circle(mx, py, 182.0, 194.0, 52.0), 40.0);
+            let center = sd_round_box(px, py, 320.0, 258.0, 100.0, 40.0, 36.0);
+            ssub(smin(smin(top, grip, 32.0), center, 26.0), sd_circle(px, py, 320.0, 376.0, 82.0), 22.0)
         }
         ControllerKind::Nintendo => {
             let top = sd_round_box(px, py, 320.0, 166.0, 204.0, 76.0, 76.0);
@@ -76,21 +80,30 @@ fn panel_sdf(kind: ControllerKind, px: f32, py: f32) -> Option<f32> {
     match kind {
         // Black lower center: starts under the touchpad and flows down between the grips.
         ControllerKind::PlayStation => {
-            let center = sd_round_box(px, py, 320.0, 290.0, 150.0, 112.0, 80.0);
-            let neck = sd_round_box(px, py, 320.0, 196.0, 70.0, 20.0, 10.0);
-            Some(smin(center, neck, 26.0))
+            // Straight edge under the touchpad, wraps around each stick, narrows into the bottom notch.
+            let neck = sd_round_box(px, py, 320.0, 186.0, 90.0, 14.0, 6.0);
+            let sticks = sd_circle(mirror_x(px), py, 228.0, 216.0, 48.0);
+            let lower = sd_round_box(px, py, 320.0, 282.0, 104.0, 92.0, 52.0);
+            Some(smin(smin(neck, sticks, 30.0), lower, 50.0))
         }
+        _ => None,
+    }
+}
+
+/// Touchpad rectangle (x0, y0, x1, y1) in design space; shared with the diagram's hit area.
+pub fn touchpad_rect(kind: ControllerKind) -> Option<(f32, f32, f32, f32)> {
+    match kind {
+        ControllerKind::PlayStation => Some((230.0, 89.0, 410.0, 176.0)),
+        ControllerKind::PlayStation4 => Some((244.0, 96.0, 396.0, 172.0)),
         _ => None,
     }
 }
 
 /// Raised touchpad surface on PlayStation controllers. Negative inside.
 pub fn touchpad_sdf(kind: ControllerKind, px: f32, py: f32) -> Option<f32> {
-    match kind {
-        ControllerKind::PlayStation => Some(sd_round_box(px, py, 320.0, 140.0, 58.0, 38.0, 12.0)),
-        ControllerKind::PlayStation4 => Some(sd_round_box(px, py, 320.0, 140.0, 56.0, 36.0, 9.0)),
-        _ => None,
-    }
+    let (x0, y0, x1, y1) = touchpad_rect(kind)?;
+    let r = if kind == ControllerKind::PlayStation { 14.0 } else { 10.0 };
+    Some(sd_round_box(px, py, (x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0, r))
 }
 
 #[derive(Clone, Copy)]
@@ -230,8 +243,8 @@ mod tests {
         let pts: &[(ControllerKind, &[(f32, f32)])] = &[
             (ControllerKind::Xbox, &[(210.0, 168.0), (262.0, 290.0), (378.0, 290.0), (430.0, 168.0), (475.0, 168.0)]),
             (ControllerKind::Nintendo, &[(210.0, 168.0), (262.0, 290.0), (378.0, 290.0), (430.0, 168.0)]),
-            (ControllerKind::PlayStation, &[(200.0, 172.0), (262.0, 290.0), (378.0, 290.0), (440.0, 172.0), (480.0, 172.0)]),
-            (ControllerKind::PlayStation4, &[(200.0, 172.0), (262.0, 290.0), (378.0, 290.0), (440.0, 172.0), (480.0, 172.0)]),
+            (ControllerKind::PlayStation, &[(164.0, 160.0), (228.0, 246.0), (412.0, 246.0), (466.0, 160.0), (494.0, 160.0), (170.0, 340.0)]),
+            (ControllerKind::PlayStation4, &[(164.0, 160.0), (228.0, 246.0), (412.0, 246.0), (466.0, 160.0), (494.0, 160.0)]),
         ];
         for (kind, list) in pts {
             for &(x, y) in *list {

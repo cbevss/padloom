@@ -30,14 +30,51 @@ struct Geometry {
     right_stick: (f32, f32),
     dpad: (f32, f32),
     face: (f32, f32),
+    face_gap: f32,
+    face_r: f32,
+    dpad_scale: f32,
+    stick_well: f32,
+    stick_cap: f32,
+    /// Left trigger and left bumper rectangles (x0, y0, x1, y1); right side mirrors around x = 320.
+    trigger: (f32, f32, f32, f32),
+    bumper: (f32, f32, f32, f32),
 }
 
 fn geometry(kind: ControllerKind) -> Geometry {
     if kind.is_playstation() {
-        Geometry { left_stick: (266.0, 252.0), right_stick: (374.0, 252.0), dpad: (204.0, 172.0), face: (436.0, 172.0) }
+        // From a DualSense front view: d-pad and face buttons high on the shoulders, sticks low and close.
+        Geometry {
+            left_stick: (228.0, 216.0),
+            right_stick: (412.0, 216.0),
+            dpad: (164.0, 160.0),
+            face: (466.0, 160.0),
+            face_gap: 28.0,
+            face_r: 13.0,
+            dpad_scale: 0.8,
+            stick_well: 31.0,
+            stick_cap: 23.0,
+            trigger: (152.0, 70.0, 214.0, 116.0),
+            bumper: (146.0, 92.0, 222.0, 114.0),
+        }
     } else {
-        Geometry { left_stick: (210.0, 168.0), right_stick: (378.0, 248.0), dpad: (262.0, 248.0), face: (430.0, 168.0) }
+        Geometry {
+            left_stick: (210.0, 168.0),
+            right_stick: (378.0, 248.0),
+            dpad: (262.0, 248.0),
+            face: (430.0, 168.0),
+            face_gap: 37.0,
+            face_r: 18.0,
+            dpad_scale: 1.0,
+            stick_well: 40.0,
+            stick_cap: 27.0,
+            trigger: (176.0, 54.0, 244.0, 110.0),
+            bumper: (152.0, 84.0, 264.0, 112.0),
+        }
     }
+}
+
+fn mirror(r: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    (640.0 - r.2, r.1, 640.0 - r.0, r.3)
 }
 
 /// Colors of the physical parts for each model.
@@ -289,17 +326,18 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
 
     // Triggers and bumpers sit behind the body's top edge.
     let [lt, rt] = trigger_labels(kind);
-    for (side, x0, label) in [(Side::Left, 176.0, lt), (Side::Right, 396.0, rt)] {
-        let r = xf.rect(x0, 54.0, x0 + 68.0, 110.0);
+    for (side, tr, label) in [(Side::Left, geo.trigger, lt), (Side::Right, mirror(geo.trigger), rt)] {
+        let r = xf.rect(tr.0, tr.1, tr.2, tr.3);
+        let x0 = tr.0;
         let rr = xf.s(20.0);
         painter.rect_filled(r.translate(vec2(0.0, 1.5)), Rounding::same(rr), Color32::from_black_alpha(80));
         painter.rect_filled(r, Rounding::same(rr), pal.trigger);
         painter.rect_stroke(r, Rounding::same(rr), Stroke::new(1.0_f32, pal.btn_edge));
-        painter.text(xf.p(x0 + 34.0, 42.0), Align2::CENTER_CENTER, label, FontId::new(xf.s(12.0).max(9.0), semibold()), pal.label);
+        painter.text(xf.p(x0 + (tr.2 - tr.0) / 2.0, tr.1 - 12.0), Align2::CENTER_CENTER, label, FontId::new(xf.s(12.0).max(9.0), semibold()), pal.label);
         hits.push((Element::Trigger(side), Hit::Rect(r, rr)));
     }
-    for (b, x0) in [(Btn::LB, 152.0), (Btn::RB, 376.0)] {
-        let r = xf.rect(x0, 84.0, x0 + 112.0, 112.0);
+    for (b, br) in [(Btn::LB, geo.bumper), (Btn::RB, mirror(geo.bumper))] {
+        let r = xf.rect(br.0, br.1, br.2, br.3);
         let rr = xf.s(13.0);
         painter.rect_filled(r.translate(vec2(0.0, 1.5)), Rounding::same(rr), Color32::from_black_alpha(80));
         painter.rect_filled(r, Rounding::same(rr), pal.trigger);
@@ -321,7 +359,7 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
     let bar = rgb(0x3D7BFF);
     match kind {
         ControllerKind::PlayStation => {
-            for (a, b) in [((257.0, 106.0), (255.0, 174.0)), ((383.0, 106.0), (385.0, 174.0))] {
+            for (a, b) in [((227.0, 100.0), (226.0, 170.0)), ((413.0, 100.0), (414.0, 170.0))] {
                 for (w, al) in [(9.0, 30u8), (5.0, 70), (2.6, 255)] {
                     painter.line_segment([xf.p(a.0, a.1), xf.p(b.0, b.1)], Stroke::new(xf.s(w), Color32::from_rgba_unmultiplied(bar.r(), bar.g(), bar.b(), al)));
                 }
@@ -330,20 +368,21 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
             for row in 0..3 {
                 for col in 0..(7 - row % 2) {
                     let x = 302.0 + col as f32 * 6.0 + (row % 2) as f32 * 3.0;
-                    painter.circle_filled(xf.p(x, 192.0 + row as f32 * 5.0), xf.s(1.3), rgb(0x4A4D57));
+                    painter.circle_filled(xf.p(x, 186.0 + row as f32 * 5.0), xf.s(1.3), rgb(0x4A4D57));
                 }
             }
         }
         ControllerKind::PlayStation4 => {
             for (w, al) in [(8.0, 30u8), (4.0, 255)] {
-                painter.line_segment([xf.p(276.0, 101.0), xf.p(364.0, 101.0)], Stroke::new(xf.s(w), Color32::from_rgba_unmultiplied(bar.r(), bar.g(), bar.b(), al)));
+                painter.line_segment([xf.p(262.0, 99.0), xf.p(378.0, 99.0)], Stroke::new(xf.s(w), Color32::from_rgba_unmultiplied(bar.r(), bar.g(), bar.b(), al)));
             }
         }
         _ => {}
     }
     if kind.has_touchpad() {
-        let tr = if kind == ControllerKind::PlayStation { xf.rect(262.0, 102.0, 378.0, 178.0) } else { xf.rect(264.0, 104.0, 376.0, 176.0) };
-        hits.push((Element::Button(Btn::Touchpad), Hit::Rect(tr, xf.s(12.0))));
+        if let Some((x0, y0, x1, y1)) = super::body::touchpad_rect(kind) {
+            hits.push((Element::Button(Btn::Touchpad), Hit::Rect(xf.rect(x0, y0, x1, y1), xf.s(12.0))));
+        }
     }
 
     // D-pad.
@@ -352,11 +391,11 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
     if kind.is_playstation() {
         for (b, q) in dirs {
             let base = [vec2(-12.0, -42.0), vec2(12.0, -42.0), vec2(12.0, -21.0), vec2(0.0, -10.0), vec2(-12.0, -21.0)];
-            let pts: Vec<Pos2> = base.iter().map(|v| dc + rotate(*v, q) * xf.scale).collect();
+            let pts: Vec<Pos2> = base.iter().map(|v| dc + rotate(*v, q) * xf.scale * geo.dpad_scale).collect();
             let shadow: Vec<Pos2> = pts.iter().map(|q| *q + vec2(0.0, 1.2)).collect();
             painter.add(egui::Shape::convex_polygon(shadow, Color32::from_black_alpha(60), Stroke::new(xf.s(4.0), Color32::from_black_alpha(60))));
             painter.add(egui::Shape::convex_polygon(pts.clone(), pal.btn, Stroke::new(xf.s(4.0), pal.btn)));
-            let tip = dc + rotate(vec2(0.0, -31.0), q) * xf.scale;
+            let tip = dc + rotate(vec2(0.0, -31.0), q) * xf.scale * geo.dpad_scale;
             let t = xf.s(4.5);
             let tri: Vec<Pos2> = [vec2(0.0, -t), vec2(t, t * 0.7), vec2(-t, t * 0.7)].iter().map(|v| tip + rotate(*v, q)).collect();
             painter.add(egui::Shape::convex_polygon(tri, pal.symbol, Stroke::NONE));
@@ -388,8 +427,9 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
 
     // Face buttons.
     let (fx, fy) = geo.face;
-    let fr = xf.s(if kind.is_playstation() { 17.0 } else { 18.0 });
-    for (b, dx, dy) in [(Btn::Y, 0.0, -37.0), (Btn::X, -37.0, 0.0), (Btn::B, 37.0, 0.0), (Btn::A, 0.0, 37.0)] {
+    let fr = xf.s(geo.face_r);
+    let g = geo.face_gap;
+    for (b, dx, dy) in [(Btn::Y, 0.0, -g), (Btn::X, -g, 0.0), (Btn::B, g, 0.0), (Btn::A, 0.0, g)] {
         let c = xf.p(fx + dx, fy + dy);
         shaded_circle(&painter, c, fr, pal.btn, pal.btn_edge);
         let col = symbol_color(kind, b, &pal);
@@ -412,19 +452,30 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
     let guide;
     match kind {
         ControllerKind::PlayStation | ControllerKind::PlayStation4 => {
-            let (bx, w, h) = if kind == ControllerKind::PlayStation { (243.0, 11.0, 22.0) } else { (246.0, 9.0, 19.0) };
-            for (b, x) in [(Btn::Back, bx), (Btn::Start, 640.0 - bx)] {
-                let r = Rect::from_center_size(xf.p(x, 114.0), vec2(xf.s(w), xf.s(h)));
-                pill(&painter, r);
-                hits.push((Element::Button(b), Hit::Rect(r.expand(xf.s(3.0)), xf.s(6.0))));
+            // Create / Share and Options: small slanted pills just outside the touchpad's top corners.
+            let (tx0, _, tx1, _) = super::body::touchpad_rect(kind).unwrap_or((230.0, 0.0, 410.0, 0.0));
+            for (b, x, lean) in [(Btn::Back, tx0 - 16.0, -1.0), (Btn::Start, tx1 + 16.0, 1.0)] {
+                let a = xf.p(x - lean * 3.0, 98.0);
+                let z = xf.p(x + lean * 3.0, 116.0);
+                let w = xf.s(4.2);
+                painter.line_segment([a + vec2(0.0, 1.0), z + vec2(0.0, 1.0)], Stroke::new(w * 2.0 + 1.0, Color32::from_black_alpha(60)));
+                for (pt, col) in [(a, pal.btn_edge), (z, pal.btn_edge)] {
+                    painter.circle_filled(pt, w + 0.5, col);
+                }
+                painter.line_segment([a, z], Stroke::new(w * 2.0 + 1.0, pal.btn_edge));
+                painter.line_segment([a, z], Stroke::new(w * 2.0 - 0.6, pal.small));
+                painter.circle_filled(a, w - 0.3, pal.small);
+                painter.circle_filled(z, w - 0.3, pal.small);
+                let r = Rect::from_two_pos(a, z).expand(w + xf.s(2.0));
+                hits.push((Element::Button(b), Hit::Rect(r, w)));
             }
             if kind == ControllerKind::PlayStation {
-                let r = Rect::from_center_size(xf.p(320.0, 238.0), vec2(xf.s(22.0), xf.s(7.0)));
+                let r = Rect::from_center_size(xf.p(320.0, 238.0), vec2(xf.s(20.0), xf.s(6.0)));
                 pill(&painter, r);
-                painter.rect_filled(r.shrink(xf.s(2.0)), Rounding::same(xf.s(2.0)), rgb(0xE07A3A).gamma_multiply(0.35));
+                painter.rect_filled(r.shrink(xf.s(1.6)), Rounding::same(xf.s(2.0)), rgb(0xE07A3A).gamma_multiply(0.35));
                 hits.push((Element::Button(Btn::Misc1), Hit::Rect(r.expand(xf.s(3.0)), xf.s(5.0))));
             }
-            guide = (xf.p(320.0, if kind == ControllerKind::PlayStation { 218.0 } else { 206.0 }), xf.s(10.0));
+            guide = (xf.p(320.0, 214.0), xf.s(9.0));
         }
         ControllerKind::Xbox => {
             for (b, x) in [(Btn::Back, 284.0), (Btn::Start, 356.0)] {
@@ -475,17 +526,17 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, selected: 
     // Thumbsticks.
     for (side, (cx, cy), click) in [(Side::Left, geo.left_stick, Btn::LStick), (Side::Right, geo.right_stick, Btn::RStick)] {
         let c = xf.p(cx, cy);
-        painter.circle_filled(c, xf.s(40.0), pal.well);
-        painter.circle_stroke(c, xf.s(40.0), Stroke::new(1.0_f32, Color32::from_black_alpha(90)));
+        painter.circle_filled(c, xf.s(geo.stick_well), pal.well);
+        painter.circle_stroke(c, xf.s(geo.stick_well), Stroke::new(1.0_f32, Color32::from_black_alpha(90)));
         let [x, y] = snap.sticks[side.idx()];
-        let cap = c + vec2(x, -y) * xf.s(12.0);
-        let r = xf.s(27.0);
+        let cap = c + vec2(x, -y) * xf.s(geo.stick_well - geo.stick_cap + 1.0);
+        let r = xf.s(geo.stick_cap);
         painter.circle_filled(cap + vec2(0.0, xf.s(2.5)), r, Color32::from_black_alpha(90));
         painter.circle_filled(cap, r, pal.cap);
         painter.circle_filled(cap, r * 0.74, pal.cap_ring);
         painter.circle_stroke(cap, r * 0.74, Stroke::new(1.0_f32, Color32::from_white_alpha(10)));
         painter.circle_stroke(cap - vec2(0.0, 0.8), r - 1.0, Stroke::new(1.0_f32, Color32::from_white_alpha(22)));
-        hits.push((Element::Stick(side), Hit::Circle(c, xf.s(40.0))));
+        hits.push((Element::Stick(side), Hit::Circle(c, xf.s(geo.stick_well))));
         if snap.buttons[click.index()] {
             light(&painter, &Hit::Circle(cap, r * 0.74), 1.0, false, false);
         }
