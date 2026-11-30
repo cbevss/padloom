@@ -10,7 +10,7 @@ It's one native exe of about 5 MB with no runtime to install, and it updates its
 
 ## Download
 
-Download **`PadloomSetup.exe`** from the [latest release](https://github.com/cbevss/padloom/releases/latest) and run it. It installs for your account into `%LOCALAPPDATA%\Programs\Padloom` with Start Menu and optional Desktop shortcuts, and it doesn't need admin rights.
+Each [release](https://github.com/cbevss/padloom/releases/latest) has two files. Download **`PadloomSetup.exe`** (the installer) and run it. `Padloom.exe` is the app on its own, if you'd rather not install. It installs for your account into `%LOCALAPPDATA%\Programs\Padloom` with Start Menu and optional Desktop shortcuts, and it doesn't need admin rights.
 
 If you already have an older Padloom (an installed copy or a `Padloom.exe` you downloaded), setup finds it in your Downloads, on your Desktop, next to the installer, or wherever it's running from. It closes the old copy, installs the new one and deletes the old download. Your profiles, macros and settings are kept. Uninstall from **Settings → Apps → Installed apps**.
 
@@ -57,7 +57,7 @@ You need Rust stable with the MSVC toolchain, plus the Visual Studio Build Tools
 .\release.ps1 -Version 1.2.0 -Notes "What changed"
 ```
 
-The script bumps the version, runs the tests, builds the app and then `PadloomSetup.exe` (which embeds that exact app build), writes `Padloom.exe.sha256`, tags, pushes, and creates the GitHub release. The installer is the download for people. `Padloom.exe` and its checksum are what running copies update from.
+The script bumps the version, runs the tests, builds the app and then `PadloomSetup.exe` (which embeds that exact app build), tags, pushes, and creates the GitHub release with two files: the installer and `Padloom.exe`. Running copies update from `Padloom.exe` and verify it against the SHA-256 GitHub publishes for it.
 
 ## Command line
 

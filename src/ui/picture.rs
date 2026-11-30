@@ -16,9 +16,12 @@ struct Cache {
     pics: Arc<Pictures>,
     stamp: Option<std::time::SystemTime>,
     checked: Instant,
+    /// Why the index couldn't be read, if it couldn't. Failed reads are retried, never kept.
+    error: Option<String>,
 }
 
-/// The picture index, re-read when the file changes (checked at most once a second).
+/// The picture index, re-read when the file changes (checked at most once a second). A read that
+/// fails is retried on the next check instead of being remembered.
 pub fn cached(ctx: &egui::Context) -> Arc<Pictures> {
     let id = egui::Id::new("pictures_cache");
     let now = Instant::now();
@@ -29,12 +32,25 @@ pub fn cached(ctx: &egui::Context) -> Arc<Pictures> {
         }
     }
     let stamp = pictures::stamp();
-    let pics = match &cur {
-        Some(c) if c.stamp == stamp => c.pics.clone(),
-        _ => Arc::new(pictures::load()),
+    let (pics, stamp, error) = match &cur {
+        Some(c) if c.error.is_none() && c.stamp == stamp => (c.pics.clone(), stamp, None),
+        _ => match pictures::try_load() {
+            Ok(p) => (Arc::new(p), stamp, None),
+            Err(e) => {
+                if cur.as_ref().and_then(|c| c.error.as_ref()) != Some(&e) {
+                    pictures::log(&e);
+                }
+                (cur.as_ref().map(|c| c.pics.clone()).unwrap_or_default(), None, Some(e))
+            }
+        },
     };
-    ctx.data_mut(|d| d.insert_temp(id, Cache { pics: pics.clone(), stamp, checked: now }));
+    ctx.data_mut(|d| d.insert_temp(id, Cache { pics: pics.clone(), stamp, checked: now, error }));
     pics
+}
+
+/// Why the picture index couldn't be read, if it couldn't.
+pub fn index_error(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp::<Cache>(egui::Id::new("pictures_cache"))).and_then(|c| c.error)
 }
 
 /// Forces the next [`cached`] call to re-read the index (after this process changed it).
@@ -42,19 +58,43 @@ pub fn invalidate(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Cache>(egui::Id::new("pictures_cache")));
 }
 
+#[derive(Clone)]
+struct TexSlot {
+    tex: Option<egui::TextureHandle>,
+    error: Option<String>,
+    tried: Instant,
+}
+
 fn texture(ctx: &egui::Context, model: PictureModel, pic: &Picture, cutout: bool) -> Option<egui::TextureHandle> {
     let cutout = cutout && pic.cutout_file.is_some();
     let id = egui::Id::new(("picture_tex", model, pic.version, pic.file.clone(), cutout));
-    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
-        return t;
+    if let Some(slot) = ctx.data(|d| d.get_temp::<TexSlot>(id)) {
+        // A loaded texture is kept; a failed load is retried every 3 seconds.
+        if slot.tex.is_some() || slot.tried.elapsed() < Duration::from_secs(3) {
+            return slot.tex;
+        }
     }
-    let tex = image::open(pictures::display_path(pic, cutout)).ok().map(|img| {
-        let img = img.to_rgba8();
-        let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-        ctx.load_texture(format!("picture-{}-{}-{cutout}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR)
-    });
-    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    let path = pictures::display_path(pic, cutout);
+    let (tex, error) = match image::open(&path) {
+        Ok(img) => {
+            let img = img.to_rgba8();
+            let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            (Some(ctx.load_texture(format!("picture-{}-{}-{cutout}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR)), None)
+        }
+        Err(e) => {
+            let msg = format!("Can't load {}: {e}", path.display());
+            pictures::log(&msg);
+            (None, Some(msg))
+        }
+    };
+    ctx.data_mut(|d| d.insert_temp(id, TexSlot { tex: tex.clone(), error, tried: Instant::now() }));
     tex
+}
+
+/// Why this model's picture couldn't be loaded, if it couldn't.
+fn texture_error(ctx: &egui::Context, model: PictureModel, pic: &Picture) -> Option<String> {
+    let id = egui::Id::new(("picture_tex", model, pic.version, pic.file.clone(), false));
+    ctx.data(|d| d.get_temp::<TexSlot>(id)).and_then(|s| s.error)
 }
 
 /// Rect the picture occupies when fitted (aspect kept) into `rect`.
@@ -150,7 +190,14 @@ fn mask(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &
     }
     let made = pixels(ctx, model, pic).and_then(|img| {
         let (w, h) = img.dimensions();
-        let alpha = pictures::button_mask(&img, m.x * w as f32, m.y * h as f32, m.r * w as f32)?;
+        let wide = key == pictures::element_key(Element::Button(Btn::Touchpad));
+        let alpha = match &m.poly {
+            Some(poly) => {
+                let pts: Vec<[f32; 2]> = poly.iter().map(|p| [p[0] * w as f32, p[1] * h as f32]).collect();
+                pictures::polygon_mask(&pts, w, h)?
+            }
+            None => pictures::button_mask(&img, m.x * w as f32, m.y * h as f32, m.r * w as f32, wide)?,
+        };
         let (x0, y0, mw, mh, a) = alpha;
         let rgba: Vec<u8> = a.iter().flat_map(|v| [255, 255, 255, *v]).collect();
         let ci = egui::ColorImage::from_rgba_unmultiplied([mw as usize, mh as usize], &rgba);
@@ -232,12 +279,14 @@ pub struct MarkWizard {
     pub step: usize,
     pub marks: std::collections::BTreeMap<String, Mark>,
     pub size: f32,
+    /// Corners clicked so far for an outlined part (the touchpad).
+    pub corners: Vec<[f32; 2]>,
 }
 
 impl MarkWizard {
     pub fn new(model: PictureModel, existing: &Picture) -> Self {
         let size = existing.marks.values().next().map(|m| m.r).unwrap_or(0.035);
-        Self { model, steps: pictures::markable(model), step: 0, marks: existing.marks.clone(), size }
+        Self { model, steps: pictures::markable(model), step: 0, marks: existing.marks.clone(), size, corners: Vec::new() }
     }
 }
 
@@ -249,6 +298,9 @@ impl App {
             section_title(ui, "Controller pictures");
             ui.label(RichText::new("Use your own picture for any controller, in the Controller tab and the overlay. Import a PNG, JPEG or WebP from a file or a link, then mark the buttons so presses light up. Your picture is kept exactly as it is; if it has a plain backdrop, the overlay can show it without one (Overlay tab).").size(12.0).color(MUTED));
             ui.add_space(6.0);
+            if let Some(e) = index_error(ui.ctx()) {
+                ui.add(egui::Label::new(RichText::new(format!("Pictures couldn't be read: {e}")).size(12.0).color(DANGER)).wrap());
+            }
             for model in PictureModel::ALL {
                 let pic = pics.models.get(&model);
                 ui.separator();
@@ -271,6 +323,9 @@ impl App {
                             }
                         };
                         ui.label(RichText::new(status).size(12.0).color(if pic.is_some() { TEAL } else { FAINT }));
+                        if let Some(e) = pic.and_then(|p| texture_error(ui.ctx(), model, p)) {
+                            ui.add(egui::Label::new(RichText::new(e).size(11.0).color(DANGER)).wrap());
+                        }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pic.is_some() {
@@ -393,7 +448,9 @@ impl App {
                     });
                 });
                 let current = w.steps.get(w.step).copied();
+                let outlined = current == Some(Element::Button(Btn::Touchpad));
                 ui.label(match current {
+                    Some(e) if outlined => RichText::new(format!("Click the 4 corners of the {} ({} of 4)", e.label(kind), w.corners.len() + 1)).color(ACCENT).family(semibold()),
                     Some(e) => RichText::new(format!("Click the middle of {} on the picture", e.label(kind))).color(ACCENT).family(semibold()),
                     None => RichText::new("All done. Save to use these spots.").color(TEAL).family(semibold()),
                 });
@@ -404,21 +461,49 @@ impl App {
                 p.rect_filled(area, Rounding::same(10.0), Color32::from_rgb(0x0C, 0x0E, 0x13));
                 let img = fit(area.shrink(10.0), tex.size_vec2());
                 p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                let to_screen = |q: [f32; 2]| img.min + vec2(q[0] * img.width(), q[1] * img.height());
                 for (i, e) in w.steps.iter().enumerate() {
                     if let Some(m) = w.marks.get(&pictures::element_key(*e)) {
-                        let (c, r) = spot(img, m);
                         let is_cur = i == w.step;
-                        p.circle_stroke(c, r, Stroke::new(if is_cur { 2.5_f32 } else { 1.5_f32 }, if is_cur { ACCENT } else { TEAL.gamma_multiply(0.7) }));
+                        let stroke = Stroke::new(if is_cur { 2.5_f32 } else { 1.5_f32 }, if is_cur { ACCENT } else { TEAL.gamma_multiply(0.7) });
+                        match &m.poly {
+                            Some(poly) => {
+                                p.add(egui::Shape::closed_line(poly.iter().map(|q| to_screen(*q)).collect(), stroke));
+                            }
+                            None => {
+                                let (c, r) = spot(img, m);
+                                p.circle_stroke(c, r, stroke);
+                            }
+                        }
                     }
+                }
+                for q in &w.corners {
+                    p.circle_filled(to_screen(*q), 4.0, ACCENT);
+                }
+                if w.corners.len() > 1 {
+                    p.add(egui::Shape::line(w.corners.iter().map(|q| to_screen(*q)).collect(), Stroke::new(1.5_f32, ACCENT)));
                 }
                 if let (Some(e), Some(hover)) = (current, resp.hover_pos()) {
                     if img.contains(hover) {
-                        p.circle_stroke(hover, (w.size * img.width()).max(3.0), Stroke::new(1.5_f32, ACCENT.gamma_multiply(0.8)));
+                        if !outlined {
+                            p.circle_stroke(hover, (w.size * img.width()).max(3.0), Stroke::new(1.5_f32, ACCENT.gamma_multiply(0.8)));
+                        }
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                         if resp.clicked() {
-                            let m = Mark { x: (hover.x - img.left()) / img.width(), y: (hover.y - img.top()) / img.height(), r: w.size };
-                            w.marks.insert(pictures::element_key(e), m);
-                            w.step += 1;
+                            let q = [(hover.x - img.left()) / img.width(), (hover.y - img.top()) / img.height()];
+                            if outlined {
+                                w.corners.push(q);
+                                if w.corners.len() == 4 {
+                                    let poly = std::mem::take(&mut w.corners);
+                                    let cx = poly.iter().map(|p| p[0]).sum::<f32>() / 4.0;
+                                    let cy = poly.iter().map(|p| p[1]).sum::<f32>() / 4.0;
+                                    w.marks.insert(pictures::element_key(e), Mark { x: cx, y: cy, r: w.size, poly: Some(poly) });
+                                    w.step += 1;
+                                }
+                            } else {
+                                w.marks.insert(pictures::element_key(e), Mark { x: q[0], y: q[1], r: w.size, poly: None });
+                                w.step += 1;
+                            }
                         }
                     }
                 }
@@ -442,10 +527,12 @@ impl App {
                             if let Some(e) = current {
                                 w.marks.remove(&pictures::element_key(e));
                             }
+                            w.corners.clear();
                             w.step += 1;
                         }
                         if w.step > 0 && ui.add(ghost_button("Back")).clicked() {
                             w.step -= 1;
+                            w.corners.clear();
                         }
                         if ui.add(ghost_button("Cancel")).clicked() {
                             close = true;

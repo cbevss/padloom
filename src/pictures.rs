@@ -64,11 +64,14 @@ impl PictureModel {
 }
 
 /// A marked spot on the picture, as fractions of the picture's width (x, r) and height (y).
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Mark {
     pub x: f32,
     pub y: f32,
     pub r: f32,
+    /// Exact outline (corners as fractions of width/height) for parts colour can't separate, like the touchpad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poly: Option<Vec<[f32; 2]>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -103,7 +106,29 @@ fn index_path() -> PathBuf {
 }
 
 pub fn load() -> Pictures {
-    std::fs::read_to_string(index_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    try_load().unwrap_or_default()
+}
+
+/// Reads the index. No index yet is not an error (no pictures set); anything else is.
+pub fn try_load() -> Result<Pictures, String> {
+    match std::fs::read_to_string(index_path()) {
+        Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| format!("{} is unreadable: {e}", index_path().display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Pictures::default()),
+        Err(e) => Err(format!("Can't read {}: {e}", index_path().display())),
+    }
+}
+
+/// Appends a line to %APPDATA%\Padloom\padloom.log (kept small).
+pub fn log(msg: &str) {
+    let path = crate::storage::root().join("padloom.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{stamp}] {msg}");
+    }
 }
 
 pub fn save(p: &Pictures) -> Result<(), String> {
@@ -331,10 +356,11 @@ pub fn remove_solid_background(img: &mut image::RgbaImage) -> bool {
 /// Grows from pixels near the middle that match the button's main colour, up to 1.4 × the marked
 /// radius, then fills enclosed holes (printed symbols, dots). Falls back to the marked circle when
 /// the picture gives no clear shape there.
-pub fn button_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+pub fn button_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32, wide: bool) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
     let (w, h) = img.dimensions();
     let r = r.max(2.0);
-    let lim = r * 1.4;
+    // Wide parts (the touchpad) reach far past the marked circle so the whole surface lights up.
+    let lim = if wide { r * 2.6 } else { r * 1.4 };
     let x0 = ((cx - lim).floor().max(0.0)) as u32;
     let y0 = ((cy - lim).floor().max(0.0)) as u32;
     let x1 = ((cx + lim).ceil() as u32).min(w.saturating_sub(1));
@@ -457,7 +483,7 @@ pub fn button_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32) -> Option<(
     let region: Vec<bool> = (0..inside.len()).map(|i| inside[i] || !outside[i]).collect();
     let count = region.iter().filter(|v| **v).count() as f32;
     let disc = std::f32::consts::PI * r * r;
-    let region = if count < disc * 0.2 || count > disc * 3.5 {
+    let region = if count < disc * 0.2 || count > disc * if wide { 9.0 } else { 3.5 } {
         // No clear shape: use the marked circle, clipped to the picture.
         let mut v = vec![false; region.len()];
         for y in y0..=y1 {
@@ -487,6 +513,48 @@ pub fn button_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32) -> Option<(
         }
     }
     Some((x0, y0, bw, bh, alpha))
+}
+
+/// Alpha mask of a polygon given in pixel coordinates: (x, y, width, height, alpha per pixel),
+/// with 4x4 supersampling for smooth edges.
+pub fn polygon_mask(pts: &[[f32; 2]], w: u32, h: u32) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let minx = pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min).floor().max(0.0) as u32;
+    let miny = pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min).floor().max(0.0) as u32;
+    let maxx = (pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max).ceil() as u32).min(w.saturating_sub(1));
+    let maxy = (pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max).ceil() as u32).min(h.saturating_sub(1));
+    if maxx <= minx || maxy <= miny {
+        return None;
+    }
+    let inside = |x: f32, y: f32| {
+        let mut c = false;
+        let n = pts.len();
+        for i in 0..n {
+            let (a, b) = (pts[i], pts[(i + n - 1) % n]);
+            if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] {
+                c = !c;
+            }
+        }
+        c
+    };
+    let (bw, bh) = (maxx - minx + 1, maxy - miny + 1);
+    let mut alpha = vec![0u8; (bw * bh) as usize];
+    for y in 0..bh {
+        for x in 0..bw {
+            let mut hits = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    if inside((minx + x) as f32 + (sx as f32 + 0.5) / 4.0, (miny + y) as f32 + (sy as f32 + 0.5) / 4.0) {
+                        hits += 1;
+                    }
+                }
+            }
+            alpha[(y * bw + x) as usize] = (hits * 255 / 16) as u8;
+        }
+    }
+    Some((minx, miny, bw, bh, alpha))
 }
 
 /// The elements worth marking on a picture of this model, in walkthrough order.
@@ -582,12 +650,37 @@ mod tests {
             }
         }
         // Marked a little off-centre and a little too big, as a user would.
-        let (x0, y0, bw, _bh, a) = button_mask(&img, 31.0, 29.0, 12.0).unwrap();
+        let (x0, y0, bw, _bh, a) = button_mask(&img, 31.0, 29.0, 12.0, false).unwrap();
         let at = |x: u32, y: u32| a[((y - y0) * bw + (x - x0)) as usize];
         assert_eq!(at(30, 30), 255, "symbol hole is filled");
         assert!(at(30, 22) > 0, "inside the button edge");
         assert_eq!(at(30, 18), 0, "outside the button stays dark");
         assert_eq!(at(42, 30), 0, "body next to the button stays dark");
+    }
+
+    #[test]
+    fn wide_mask_covers_a_whole_touchpad() {
+        // A 120 x 50 "touchpad" with dots, marked with a circle of radius 30 in its middle.
+        let mut img = image::RgbaImage::from_pixel(200, 120, image::Rgba([40, 40, 45, 255]));
+        for y in 35..85u32 {
+            for x in 40..160u32 {
+                let dot = x % 6 == 0 && y % 6 == 0;
+                img.put_pixel(x, y, if dot { image::Rgba([60, 60, 66, 255]) } else { image::Rgba([25, 26, 30, 255]) });
+            }
+        }
+        let (x0, y0, bw, _bh, a) = button_mask(&img, 100.0, 60.0, 30.0, true).unwrap();
+        let at = |x: u32, y: u32| a[((y - y0) * bw + (x - x0)) as usize];
+        assert!(at(42, 37) > 0 && at(157, 82) > 0, "corners lit");
+        assert_eq!(at(100, 30), 0, "body above stays dark");
+    }
+
+    #[test]
+    fn polygon_mask_fills_exactly_the_outline() {
+        let (x0, y0, bw, _bh, a) = polygon_mask(&[[10.0, 10.0], [50.0, 10.0], [40.0, 30.0], [20.0, 30.0]], 64, 40).unwrap();
+        let at = |x: u32, y: u32| a[((y - y0) * bw + (x - x0)) as usize];
+        assert_eq!(at(30, 20), 255);
+        assert_eq!(at(12, 28), 0, "outside the slanted side");
+        assert_eq!((x0, y0), (10, 10));
     }
 
     #[test]

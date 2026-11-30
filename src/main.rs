@@ -88,6 +88,9 @@ fn main() -> eframe::Result<()> {
             snap.buttons[model::Btn::X.index()] = true;
             snap.triggers[1] = 0.8;
             snap.sticks[0] = [0.6, 0.35];
+            if args.iter().any(|a| a == "--press-touchpad") {
+                snap.buttons[model::Btn::Touchpad.index()] = true;
+            }
             let kind = shared.config().last_kind;
             if let Ok(mut st) = shared.status.lock() {
                 st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, edge: shared.config().last_edge, extra_pressed: Vec::new(), raw_pressed: Vec::new() }];
@@ -207,6 +210,18 @@ fn main() -> eframe::Result<()> {
     }
     platform::refresh_installed_version(updater::current_version());
     platform::register_file_type();
+    {
+        let p = pictures::try_load();
+        pictures::log(&format!(
+            "Padloom {} started; data folder {}; pictures: {}",
+            updater::current_version(),
+            storage::root().display(),
+            match &p {
+                Ok(p) => format!("{} set ({})", p.models.len(), p.models.keys().map(|m| m.slug()).collect::<Vec<_>>().join(", ")),
+                Err(e) => format!("error: {e}"),
+            }
+        ));
+    }
 
     let icon_size = 64;
     let viewport = egui::ViewportBuilder::default()
@@ -230,11 +245,22 @@ fn import_picture_cli(slug: Option<&str>, image: Option<&str>, marks: Option<&st
     pictures::store(&mut all, model, &im, false)?;
     let mut n = 0;
     if let Some(path) = marks {
-        let raw: std::collections::BTreeMap<String, [f32; 3]> = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let raw: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let (w, h) = im.original.dimensions();
+        let (w, h) = (w as f32, h as f32);
         let entry = all.models.get_mut(&model).ok_or("picture missing after store")?;
-        for (k, [x, y, r]) in raw {
-            entry.marks.insert(k, Mark { x: x / w as f32, y: y / h as f32, r: r / w as f32 });
+        for (k, v) in raw {
+            let mark = if let Some(poly) = v.get("poly").and_then(|p| p.as_array()) {
+                let pts: Vec<[f32; 2]> = poly.iter().filter_map(|q| Some([q.get(0)?.as_f64()? as f32 / w, q.get(1)?.as_f64()? as f32 / h])).collect();
+                let cx = pts.iter().map(|p| p[0]).sum::<f32>() / pts.len().max(1) as f32;
+                let cy = pts.iter().map(|p| p[1]).sum::<f32>() / pts.len().max(1) as f32;
+                Mark { x: cx, y: cy, r: 0.03, poly: Some(pts) }
+            } else {
+                let a: Vec<f32> = v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default();
+                let [x, y, r] = a[..] else { return Err(format!("bad mark for {k}")) };
+                Mark { x: x / w, y: y / h, r: r / w, poly: None }
+            };
+            entry.marks.insert(k, mark);
             n += 1;
         }
         entry.version += 1;

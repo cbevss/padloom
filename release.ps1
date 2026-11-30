@@ -1,6 +1,6 @@
 # Builds, tests and publishes a Padloom release to GitHub.
 # Usage: .\release.ps1 -Version 1.2.0 -Notes "What changed"
-# The running app picks the release up through its update check (needs Padloom.exe + Padloom.exe.sha256).
+# The running app picks the release up through its update check (needs Padloom.exe; verified with the SHA-256 GitHub publishes).
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Notes = "",
@@ -50,5 +50,5 @@ Invoke-Checked "git tag" { git tag "v$Version" }
 Invoke-Checked "git push" { git push origin HEAD --tags }
 
 $notesArg = if ($Notes) { @('--notes', $Notes) } else { @('--generate-notes') }
-Invoke-Checked "gh release" { gh release create "v$Version" "out\PadloomSetup.exe#PadloomSetup.exe (download this)" out\Padloom.exe out\Padloom.exe.sha256 --title "Padloom v$Version" @notesArg }
+Invoke-Checked "gh release" { gh release create "v$Version" "out\PadloomSetup.exe#PadloomSetup.exe (installer, download this)" "out\Padloom.exe#Padloom.exe (app only, no install)" --title "Padloom v$Version" @notesArg }
 Write-Host "Released v$Version ($hash)"

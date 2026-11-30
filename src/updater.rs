@@ -1,4 +1,4 @@
-//! Self-update from GitHub Releases. A release must carry `Padloom.exe` and `Padloom.exe.sha256`;
+//! Self-update from GitHub Releases. A release must carry `Padloom.exe`; it is verified against the SHA-256 GitHub publishes for it (or a `Padloom.exe.sha256` file on older releases);
 //! the download is refused unless its SHA-256 matches.
 
 use sha2::{Digest, Sha256};
@@ -78,8 +78,20 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
     let find = |name: &str| {
         assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string)
     };
-    let (Some(exe_url), Some(sha_url)) = (find(EXE_ASSET), find(SHA_ASSET)) else {
-        return Err(format!("Release {tag} is missing {EXE_ASSET} or {SHA_ASSET}"));
+    let Some(exe_url) = find(EXE_ASSET) else {
+        return Err(format!("Release {tag} is missing {EXE_ASSET}"));
+    };
+    // GitHub publishes a SHA-256 for every release file; older releases also had a .sha256 file.
+    let digest = assets
+        .iter()
+        .find(|a| a["name"].as_str() == Some(EXE_ASSET))
+        .and_then(|a| a["digest"].as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .and_then(parse_sha_file);
+    let sha_url = match (&digest, find(SHA_ASSET)) {
+        (Some(d), _) => format!("sha256:{d}"),
+        (None, Some(u)) => u,
+        (None, None) => return Err(format!("Release {tag} has no checksum for {EXE_ASSET}")),
     };
     Ok(Some(UpdateInfo {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
@@ -117,8 +129,13 @@ fn old_path(exe: &Path) -> PathBuf {
 /// renaming a running image) and removed on the next start.
 pub fn install(info: &UpdateInfo) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let sha_text = String::from_utf8(download(&info.sha_url, 4096)?).map_err(|_| "Checksum file is not text")?;
-    let expected = parse_sha_file(&sha_text).ok_or("Checksum file is malformed")?;
+    let expected = match info.sha_url.strip_prefix("sha256:") {
+        Some(hex) => parse_sha_file(hex).ok_or("Checksum from GitHub is malformed")?,
+        None => {
+            let sha_text = String::from_utf8(download(&info.sha_url, 4096)?).map_err(|_| "Checksum file is not text")?;
+            parse_sha_file(&sha_text).ok_or("Checksum file is malformed")?
+        }
+    };
     let data = download(&info.exe_url, MAX_DOWNLOAD)?;
     let actual = sha256_hex(&data);
     if actual != expected {
