@@ -115,6 +115,11 @@ impl App {
 
     pub fn new_snapshot(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, job: SnapshotJob) -> Self {
         let mut app = Self::build(cc, shared, false, Some(job));
+        if let Ok(v) = std::env::var("PADLOOM_SNAPSHOT_UPDATE") {
+            if let Ok(mut st) = app.update.lock() {
+                *st = UpdateState::Available(updater::UpdateInfo { version: v, exe_url: String::new(), sha_url: String::new(), page_url: "https://github.com/cbevss/padloom/releases".into() });
+            }
+        }
         if let Some(j) = &app.snapshot {
             app.page = j.page;
             app.selected = j.selected;
@@ -277,35 +282,10 @@ impl App {
                 }
             }
 
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let upd = self.update.lock().map(|s| s.clone()).unwrap_or_default();
-                let show_update = matches!(upd, UpdateState::Available(_) | UpdateState::Installing(_));
-                if show_update {
-                    card().stroke(Stroke::new(1.0_f32, ACCENT)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match &upd {
-                            UpdateState::Available(info) => {
-                                ui.label(RichText::new(format!("Version {} is available", info.version)).family(semibold()));
-                                ui.horizontal(|ui| {
-                                    if ui.add(primary_button("Update now")).clicked() {
-                                        self.start_install(info.clone());
-                                    }
-                                    if !info.page_url.is_empty() && ui.add(ghost_button("What's new")).clicked() {
-                                        platform::open_url(&info.page_url);
-                                    }
-                                });
-                            }
-                            UpdateState::Installing(msg) => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(RichText::new(msg).color(MUTED));
-                                });
-                            }
-                            _ => {}
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
+            // Footer: its own panel sized to its contents, laid out top-down. Everything in it must fit the
+            // sidebar's width; anything wider would stretch the whole column and clip the edge.
+            egui::TopBottomPanel::bottom("nav_footer").frame(egui::Frame::none()).show_separator_line(false).resizable(false).show_inside(ui, |ui| {
+                ui.set_max_width(ui.available_width());
                 card().inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -330,12 +310,45 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&status.effective_profile).size(12.0)).truncate());
                     });
                     if let Some(m) = &status.auto_matched {
-                        ui.label(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(TEAL));
+                        ui.add(egui::Label::new(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(TEAL)).truncate());
                     }
                     if let Some(e) = &status.error {
-                        ui.label(RichText::new(e).size(11.0).color(DANGER));
+                        ui.add(egui::Label::new(RichText::new(e).size(11.0).color(DANGER)).wrap());
                     }
                 });
+
+                let upd = self.update.lock().map(|s| s.clone()).unwrap_or_default();
+                if matches!(upd, UpdateState::Available(_) | UpdateState::Installing(_)) {
+                    ui.add_space(8.0);
+                    card().stroke(Stroke::new(1.0_f32, ACCENT)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        match &upd {
+                            // Stacked: two buttons side by side are wider than the sidebar.
+                            UpdateState::Available(info) => {
+                                ui.add(egui::Label::new(RichText::new(format!("Version {} is available", info.version)).family(semibold())).wrap());
+                                let w = ui.available_width();
+                                if ui.add_sized([w, 32.0], primary_button("Update now")).clicked() {
+                                    self.start_install(info.clone());
+                                }
+                                if !info.page_url.is_empty() {
+                                    ui.vertical_centered(|ui| {
+                                        let link = ui.add(egui::Label::new(RichText::new("What's new").size(12.0).color(MUTED)).sense(egui::Sense::click()));
+                                        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            platform::open_url(&info.page_url);
+                                        }
+                                    });
+                                }
+                            }
+                            UpdateState::Installing(msg) => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.add(egui::Label::new(RichText::new(msg).color(MUTED)).wrap());
+                                });
+                            }
+                            _ => {}
+                        }
+                    });
+                }
             });
         });
     }
