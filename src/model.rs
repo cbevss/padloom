@@ -533,6 +533,100 @@ pub struct Config {
     /// Raw button codes learned for buttons the controller library can't name (Touchpad, Misc1).
     pub extra_codes: BTreeMap<String, u32>,
     pub check_updates: bool,
+    pub overlay: OverlayCfg,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OverlayModel {
+    /// Follow the connected controller.
+    Auto,
+    DualSense,
+    DualShock4,
+    Xbox,
+    SwitchPro,
+}
+
+impl OverlayModel {
+    pub const ALL: [OverlayModel; 5] = [OverlayModel::Auto, OverlayModel::DualSense, OverlayModel::DualShock4, OverlayModel::Xbox, OverlayModel::SwitchPro];
+    pub fn label(self) -> &'static str {
+        match self {
+            OverlayModel::Auto => "Auto (connected controller)",
+            OverlayModel::DualSense => "DualSense (PS5)",
+            OverlayModel::DualShock4 => "DualShock 4 (PS4)",
+            OverlayModel::Xbox => "Xbox",
+            OverlayModel::SwitchPro => "Switch Pro",
+        }
+    }
+    pub fn kind(self, detected: ControllerKind) -> ControllerKind {
+        match self {
+            OverlayModel::Auto => detected,
+            OverlayModel::DualSense => ControllerKind::PlayStation,
+            OverlayModel::DualShock4 => ControllerKind::PlayStation4,
+            OverlayModel::Xbox => ControllerKind::Xbox,
+            OverlayModel::SwitchPro => ControllerKind::Nintendo,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OverlayBackground {
+    Transparent,
+    Dark,
+    /// Chroma-key green for OBS.
+    Green,
+    /// Chroma-key magenta for OBS.
+    Magenta,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GlowColour {
+    Violet,
+    Teal,
+    Red,
+    White,
+}
+
+impl GlowColour {
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            GlowColour::Violet => [0x7C, 0x6C, 0xFF],
+            GlowColour::Teal => [0x2E, 0xE6, 0xC5],
+            GlowColour::Red => [0xFF, 0x4D, 0x5E],
+            GlowColour::White => [0xFF, 0xFF, 0xFF],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct OverlayCfg {
+    pub enabled: bool,
+    pub model: OverlayModel,
+    pub opacity: f32,
+    pub background: OverlayBackground,
+    pub always_on_top: bool,
+    /// Locked overlays ignore the mouse entirely (clicks pass through to the game).
+    pub locked: bool,
+    pub move_sticks: bool,
+    pub glow: GlowColour,
+    /// Bumped by "Reset position" in the app; the overlay recentres when it changes.
+    pub reset_token: u32,
+}
+
+impl Default for OverlayCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: OverlayModel::Auto,
+            opacity: 1.0,
+            background: OverlayBackground::Transparent,
+            always_on_top: true,
+            locked: false,
+            move_sticks: true,
+            glow: GlowColour::Violet,
+            reset_token: 0,
+        }
+    }
 }
 
 impl Default for Config {
@@ -549,6 +643,7 @@ impl Default for Config {
             last_kind: ControllerKind::Xbox,
             extra_codes: BTreeMap::new(),
             check_updates: true,
+            overlay: OverlayCfg::default(),
         }
     }
 }

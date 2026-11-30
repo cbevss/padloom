@@ -21,6 +21,8 @@ pub struct PadStatus {
     pub kind: ControllerKind,
     /// Raw codes of pressed buttons the controller library has no name for (used by "Learn").
     pub extra_pressed: Vec<u32>,
+    /// Raw codes of every pressed button, named or not (used by Button setup).
+    pub raw_pressed: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -113,19 +115,41 @@ fn finite(v: f32) -> f32 {
     if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
 }
 
-fn read_pad(gp: &Gamepad<'_>, config: &Config, extra_pressed: &mut Vec<u32>) -> PadSnapshot {
+/// Drains pending events and returns the first connected controller's state (used by the overlay process).
+pub fn read_first_pad(gilrs: &mut Gilrs, config: &Config) -> Option<(PadSnapshot, ControllerKind)> {
+    while gilrs.next_event().is_some() {}
+    let id = gilrs.gamepads().map(|(id, _)| id).next()?;
+    let gp = gilrs.gamepad(id);
+    let (mut extra, mut raw) = (Vec::new(), Vec::new());
+    let snap = read_pad(&gp, config, &mut extra, &mut raw);
+    Some((snap, ControllerKind::detect(gp.vendor_id(), gp.product_id(), gp.name())))
+}
+
+/// Config key for a button's recorded raw code (from Button setup or Learn).
+pub fn code_key(b: Btn) -> String {
+    format!("{b:?}")
+}
+
+fn read_pad(gp: &Gamepad<'_>, config: &Config, extra_pressed: &mut Vec<u32>, raw_pressed: &mut Vec<u32>) -> PadSnapshot {
     let mut s = PadSnapshot::default();
     extra_pressed.clear();
+    raw_pressed.clear();
     for (code, data) in gp.state().buttons() {
-        if data.is_pressed() && is_unnamed(gp, code) {
-            extra_pressed.push(code.into_u32());
+        if data.is_pressed() {
+            raw_pressed.push(code.into_u32());
+            if is_unnamed(gp, code) {
+                extra_pressed.push(code.into_u32());
+            }
         }
     }
     extra_pressed.truncate(16);
+    raw_pressed.truncate(32);
     for (i, b) in Btn::ALL.into_iter().enumerate() {
-        s.buttons[i] = match gilrs_button(b) {
-            Some(gb) => gp.is_pressed(gb),
-            None => config.extra_codes.get(b.key()).is_some_and(|c| extra_pressed.contains(c)),
+        // A code recorded by Button setup wins over the library's own mapping.
+        s.buttons[i] = match (config.extra_codes.get(&code_key(b)), gilrs_button(b)) {
+            (Some(code), _) => raw_pressed.contains(code),
+            (None, Some(gb)) => gp.is_pressed(gb),
+            (None, None) => false,
         };
     }
     for (i, b) in [Button::LeftTrigger2, Button::RightTrigger2].into_iter().enumerate() {
@@ -239,7 +263,8 @@ fn run(shared: Arc<Shared>) {
         for id in connected {
             let gp = gilrs.gamepad(id);
             let mut extra_pressed = Vec::new();
-            let snap = read_pad(&gp, &config, &mut extra_pressed);
+            let mut raw_pressed = Vec::new();
+            let snap = read_pad(&gp, &config, &mut extra_pressed, &mut raw_pressed);
             let name = gp.name().to_string();
             let kind = ControllerKind::detect(gp.vendor_id(), gp.product_id(), &name);
             let rt = pads.entry(id).or_default();
@@ -248,7 +273,7 @@ fn run(shared: Arc<Shared>) {
                     rt.tick(&snap, p, now, dt, &mut mux);
                 }
             }
-            statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, extra_pressed });
+            statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, extra_pressed, raw_pressed });
         }
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);

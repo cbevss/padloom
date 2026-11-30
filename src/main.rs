@@ -8,6 +8,7 @@ mod mapping;
 mod model;
 mod output;
 mod platform;
+mod presets;
 mod recorder;
 mod storage;
 mod tray;
@@ -85,7 +86,7 @@ fn main() -> eframe::Result<()> {
             snap.sticks[0] = [0.6, 0.35];
             let kind = shared.config().last_kind;
             if let Ok(mut st) = shared.status.lock() {
-                st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, extra_pressed: Vec::new() }];
+                st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, extra_pressed: Vec::new(), raw_pressed: Vec::new() }];
             }
         }
         let viewport = egui::ViewportBuilder::default()
@@ -135,6 +136,11 @@ fn main() -> eframe::Result<()> {
             }
         };
         std::process::exit(code);
+    }
+
+    if let Some(i) = args.iter().position(|a| a == "--overlay") {
+        let parent = args.get(i + 1).and_then(|p| p.parse::<u32>().ok());
+        return ui::run_overlay(parent);
     }
 
     if args.iter().any(|a| a == "--uninstall") {

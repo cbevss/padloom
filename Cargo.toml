@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "padloom"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 description = "Padloom - map game controllers to keyboard and mouse"
 build = "build.rs"
@@ -15,7 +15,6 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "defa
 gilrs = "0.11"
 ico = "0.4"
 native-tls = "0.2"
-png = "0.17"
 raw-window-handle = "0.6"
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }

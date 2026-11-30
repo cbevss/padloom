@@ -133,6 +133,19 @@ pub fn keys_down() -> Vec<u16> {
     v
 }
 
+/// True while the process exists and hasn't exited.
+pub fn process_alive(pid: u32) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        CloseHandle(h);
+        alive
+    }
+}
+
 /// Waits (bounded) for a process to exit; used after a self-update so the new exe can take the lock.
 pub fn wait_for_pid(pid: u32, timeout_ms: u32) {
     unsafe {

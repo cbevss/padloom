@@ -1,8 +1,13 @@
 mod body;
 mod controller;
 mod editor;
+mod game_macros;
 mod macros;
+mod overlay;
+mod setup;
 mod theme;
+
+pub use overlay::run_overlay;
 
 use crate::engine::{Shared, Status};
 use crate::model::*;
@@ -21,6 +26,8 @@ enum Page {
     Controller,
     Profiles,
     Macros,
+    GameMacros,
+    Overlay,
     AutoSwitch,
     Settings,
 }
@@ -48,6 +55,9 @@ pub struct App {
     update: SharedUpdate,
     learning: Option<(Btn, Vec<u32>, Instant)>,
     mac: macros::MacroUi,
+    setup: Option<setup::SetupWizard>,
+    game_sel: usize,
+    overlay_proc: overlay::OverlayProc,
 }
 
 pub struct SnapshotJob {
@@ -55,6 +65,7 @@ pub struct SnapshotJob {
     page: Page,
     selected: Element,
     frame: u32,
+    setup: bool,
 }
 
 impl SnapshotJob {
@@ -64,11 +75,14 @@ impl SnapshotJob {
             "auto" => (Page::AutoSwitch, Element::Button(Btn::A)),
             "settings" => (Page::Settings, Element::Button(Btn::A)),
             "macros" => (Page::Macros, Element::Button(Btn::A)),
+            "games" => (Page::GameMacros, Element::Button(Btn::A)),
+            "overlay" => (Page::Overlay, Element::Button(Btn::A)),
+            "setup" => (Page::Controller, Element::Button(Btn::A)),
             "stick" => (Page::Controller, Element::Stick(Side::Left)),
             "trigger" => (Page::Controller, Element::Trigger(Side::Right)),
             _ => (Page::Controller, Element::Button(Btn::A)),
         };
-        Self { path, page, selected, frame: 0 }
+        Self { path, page, selected, frame: 0, setup: view == "setup" }
     }
 }
 
@@ -91,6 +105,10 @@ impl App {
         if let Some(j) = &app.snapshot {
             app.page = j.page;
             app.selected = j.selected;
+            if j.setup {
+                let kind = app.shared.config().last_kind;
+                app.setup = Some(setup::SetupWizard::new(kind, Vec::new()));
+            }
         }
         app
     }
@@ -125,6 +143,9 @@ impl App {
             update,
             learning: None,
             mac: macros::MacroUi::default(),
+            setup: None,
+            game_sel: 0,
+            overlay_proc: overlay::OverlayProc::default(),
             shared,
             hwnd,
             tray,
@@ -218,7 +239,7 @@ impl App {
                 });
             });
             ui.add_space(22.0);
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
+            for (page, label) in [(Page::Controller, "Controller"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
                 let hovered = resp.hovered();
@@ -508,6 +529,10 @@ impl App {
                         }
                     }
                 });
+                if ui.add(ghost_button("Set up buttons")).on_hover_text("Press each button once so Padloom reads every one, even ones Windows doesn't name").clicked() {
+                    let pressed = status.pads.get(self.selected_pad).map(|p| p.raw_pressed.clone()).unwrap_or_default();
+                    self.setup = Some(setup::SetupWizard::new(self.kind, pressed));
+                }
                 if status.pads.len() > 1 {
                     egui::ComboBox::from_id_salt("pad").selected_text(format!("Pad {}", self.selected_pad + 1)).show_ui(ui, |ui| {
                         for (i, p) in status.pads.iter().enumerate() {
@@ -524,9 +549,10 @@ impl App {
             }
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let target = self.setup_card(ui, status, cfg);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), &mut self.selected, self.kind);
+                    controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind);
                     let hint = if snap.is_some() { "Pick a button in the list below to map it. Pressed buttons light up here and in the list." } else { "Pick a button in the list below to map it. Connect a controller to see presses light up." };
                     ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(FAINT)));
                 });
@@ -544,7 +570,7 @@ impl App {
                         for (i, e) in elems.iter().enumerate() {
                             let summary = editor::element_summary(set, *e);
                             let sel = self.selected == *e;
-                            let live = snap.as_ref().map(|s| controller::element_active(set, s, *e)).unwrap_or(0.0) >= 1.0;
+                            let live = snap.as_ref().map(|s| controller::element_active(Some(set), s, *e)).unwrap_or(0.0) >= 1.0;
                             let glow = ui.ctx().animate_bool_with_time(egui::Id::new(("row-live", format!("{e:?}"))), live, 0.18);
                             let (rect, resp) = ui.allocate_exact_size(vec2(col_w, 30.0), egui::Sense::click());
                             let p = ui.painter();
@@ -960,11 +986,16 @@ impl eframe::App for App {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
+            Page::GameMacros => self.game_macros_page(ctx, &mut cfg),
+            Page::Overlay => self.overlay_page(ctx, &mut cfg, &status),
             Page::AutoSwitch => self.auto_page(ctx, &mut cfg, &status),
             Page::Settings => self.settings_page(ctx, &mut cfg),
         }
         self.toast_ui(ctx);
 
+        if !self.overlay_proc.supervise(cfg.overlay.enabled && self.snapshot.is_none()) {
+            cfg.overlay.enabled = false;
+        }
         if cfg != before {
             if let Err(e) = storage::save_config(&cfg) {
                 self.notify(format!("Could not save settings: {e}"), true);

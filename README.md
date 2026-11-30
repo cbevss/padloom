@@ -22,6 +22,9 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 |---|---|
 | Controller view | Draws the real controller you plugged in: Xbox, DualSense (PS5), DualShock 4 (PS4) or Switch Pro, with matching button names. Pressed inputs light up live |
 | Binding | Click a key field, then press any key or mouse button |
+| Button setup | Press each button once so every one registers, including the PS button, touchpad and mute |
+| Overlay | A floating, transparent, always-on-top controller overlay for streaming. Drag to move, drag edges to resize, and lock it to make it click-through. Pick the model, background (transparent, dark, green, magenta), press colour and opacity |
+| Game macros | Ready-made, non-competitive macros: Rocket League quick chat, GTA V Story Mode cheats, Skyrim and Minecraft commands, Stardew Valley animation cancel, Windows capture shortcuts |
 | Buttons | Each button maps to any number of keys, mouse buttons, wheel, mouse moves, typed text, programs, macros or set switches |
 | Behaviors | Toggle, turbo (1–30 per second), long press with a separate action list |
 | Triggers | Adjustable activation point, plus a second stage on full pull |
