@@ -2,7 +2,7 @@
 //! Runs independently of the window, so mapping keeps working while minimized to the tray.
 
 use crate::mapping::{Mux, PadRuntime, PadSnapshot};
-use crate::model::{Btn, Config, ControllerKind, Profile};
+use crate::model::{Btn, Config, ControllerKind, MacroDef, Profile};
 use gilrs::ev::AxisOrBtn;
 use crate::output::WinSink;
 use crate::platform;
@@ -19,6 +19,7 @@ pub struct PadStatus {
     pub snap: PadSnapshot,
     pub set: usize,
     pub kind: ControllerKind,
+    pub edge: bool,
     /// Raw codes of pressed buttons the controller library has no name for (used by "Learn").
     pub extra_pressed: Vec<u32>,
     /// Raw codes of every pressed button, named or not (used by Button setup).
@@ -116,13 +117,13 @@ fn finite(v: f32) -> f32 {
 }
 
 /// Drains pending events and returns the first connected controller's state (used by the overlay process).
-pub fn read_first_pad(gilrs: &mut Gilrs, config: &Config) -> Option<(PadSnapshot, ControllerKind)> {
+pub fn read_first_pad(gilrs: &mut Gilrs, config: &Config) -> Option<(PadSnapshot, ControllerKind, bool)> {
     while gilrs.next_event().is_some() {}
     let id = gilrs.gamepads().map(|(id, _)| id).next()?;
     let gp = gilrs.gamepad(id);
     let (mut extra, mut raw) = (Vec::new(), Vec::new());
     let snap = read_pad(&gp, config, &mut extra, &mut raw);
-    Some((snap, ControllerKind::detect(gp.vendor_id(), gp.product_id(), gp.name())))
+    Some((snap, ControllerKind::detect(gp.vendor_id(), gp.product_id(), gp.name()), ControllerKind::is_edge(gp.vendor_id(), gp.product_id(), gp.name())))
 }
 
 /// Config key for a button's recorded raw code (from Button setup or Learn).
@@ -188,6 +189,10 @@ fn run(shared: Arc<Shared>) {
     let mut recent: VecDeque<String> = VecDeque::new();
     let start = Instant::now();
     let mut last = Instant::now();
+    // Keyboard/mouse hotkeys for saved macros: previous key state, and macros currently playing.
+    let mut hot_prev: HashMap<String, bool> = HashMap::new();
+    let mut hot_enabled = true;
+    let mut fg_padloom = false;
 
     lock(&shared.status).running = true;
 
@@ -208,11 +213,14 @@ fn run(shared: Arc<Shared>) {
         let gen_now = shared.generation.load(Ordering::Relaxed);
         if gen_now != last_gen {
             config = shared.config();
+            crate::output::set_limits(config.macro_max_passes, config.macro_max_secs);
         }
 
         if now_i.duration_since(fg_check) >= Duration::from_millis(300) {
             fg_check = now_i;
             let fg = platform::foreground_exe();
+            // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
+            fg_padloom = fg.as_deref() == Some("padloom.exe");
             if let Some(exe) = &fg {
                 if recent.front() != Some(exe) {
                     recent.retain(|e| e != exe);
@@ -228,6 +236,27 @@ fn run(shared: Arc<Shared>) {
                         .iter()
                         .find(|r| r.exe.trim().eq_ignore_ascii_case(exe))
                         .map(|r| r.profile.clone());
+                }
+            }
+        }
+
+        if config.enabled != hot_enabled {
+            hot_enabled = config.enabled;
+            if !hot_enabled {
+                crate::output::cancel_all();
+            }
+        }
+        if config.enabled {
+            let hot: Vec<MacroDef> = lock(&shared.macros).iter().filter(|m| m.hotkey.is_some()).cloned().collect();
+            for m in hot {
+                let Some(vk) = m.hotkey else { continue };
+                let down = platform::key_is_down(vk);
+                // First sighting never fires, so a key already held when the hotkey is set doesn't trigger.
+                let was = hot_prev.insert(m.name.clone(), down).unwrap_or(down);
+                if down && !was && !fg_padloom {
+                    crate::output::trigger(m);
+                } else if !down && was {
+                    crate::output::release(&m.name);
                 }
             }
         }
@@ -267,13 +296,14 @@ fn run(shared: Arc<Shared>) {
             let snap = read_pad(&gp, &config, &mut extra_pressed, &mut raw_pressed);
             let name = gp.name().to_string();
             let kind = ControllerKind::detect(gp.vendor_id(), gp.product_id(), &name);
+            let edge = kind == ControllerKind::PlayStation && ControllerKind::is_edge(gp.vendor_id(), gp.product_id(), &name);
             let rt = pads.entry(id).or_default();
             if config.enabled {
                 if let Some(p) = &profile {
                     rt.tick(&snap, p, now, dt, &mut mux);
                 }
             }
-            statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, extra_pressed, raw_pressed });
+            statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);

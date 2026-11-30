@@ -8,6 +8,7 @@ mod keys;
 mod mapping;
 mod model;
 mod output;
+mod pictures;
 mod platform;
 mod presets;
 mod recorder;
@@ -25,6 +26,7 @@ pub const APP_NAME: &str = "Padloom";
 
 /// Saves everything, stops the engine (which releases every held key) and exits.
 pub fn shutdown_and_exit(shared: &Shared) -> ! {
+    output::cancel_all_and_wait(std::time::Duration::from_millis(300));
     let profiles: Vec<_> = shared.profiles.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
     for p in profiles {
         let _ = storage::save_profile(&p);
@@ -65,20 +67,21 @@ fn main() -> eframe::Result<()> {
             model::Profile::desktop_preset()
         };
         cfg.active_profile = p.name.clone();
+        cfg.last_edge = view.ends_with("-edge");
         cfg.last_kind = if view.ends_with("-ps4") {
             model::ControllerKind::PlayStation4
-        } else if view.ends_with("-ps") {
+        } else if view.ends_with("-ps") || cfg.last_edge {
             model::ControllerKind::PlayStation
         } else if view.ends_with("-nin") {
             model::ControllerKind::Nintendo
         } else {
             model::ControllerKind::Xbox
         };
-        let view = view.trim_end_matches("-ps4").trim_end_matches("-ps").trim_end_matches("-nin").to_string();
+        let view = view.trim_end_matches("-edge").trim_end_matches("-ps4").trim_end_matches("-ps").trim_end_matches("-nin").to_string();
         let mut fps = model::Profile::default();
         fps.name = "Shooter".into();
-        let demo = model::MacroDef { name: "Reload combo".into(), steps: vec![model::MacroStep::Tap { vk: 0x52 }, model::MacroStep::Wait { ms: 120 }, model::MacroStep::Down { vk: 0x10 }, model::MacroStep::Tap { vk: 0x31 }, model::MacroStep::Up { vk: 0x10 }, model::MacroStep::Text { text: "gg".into() }], repeat: 1 };
-        let shared = Shared::new(vec![p, fps], cfg, vec![demo, model::MacroDef { name: "Spam jump".into(), steps: vec![model::MacroStep::Tap { vk: 0x20 }, model::MacroStep::Wait { ms: 60 }], repeat: 5 }]);
+        let demo = model::MacroDef { name: "Reload combo".into(), steps: vec![model::MacroStep::Tap { vk: 0x52 }, model::MacroStep::Wait { ms: 120 }, model::MacroStep::Down { vk: 0x10 }, model::MacroStep::Tap { vk: 0x31 }, model::MacroStep::Up { vk: 0x10 }, model::MacroStep::Text { text: "gg".into() }], repeat: 1, hotkey: Some(0x75) };
+        let shared = Shared::new(vec![p, fps], cfg, vec![demo, model::MacroDef { name: "Spam jump".into(), steps: vec![model::MacroStep::Tap { vk: 0x20 }, model::MacroStep::Wait { ms: 60 }], repeat: 5, hotkey: None }]);
         if args.iter().any(|a| a == "--press") {
             // Simulated input: face-left button held, right trigger pulled, left stick tilted.
             let mut snap = mapping::PadSnapshot::default();
@@ -87,7 +90,7 @@ fn main() -> eframe::Result<()> {
             snap.sticks[0] = [0.6, 0.35];
             let kind = shared.config().last_kind;
             if let Ok(mut st) = shared.status.lock() {
-                st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, extra_pressed: Vec::new(), raw_pressed: Vec::new() }];
+                st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, edge: shared.config().last_edge, extra_pressed: Vec::new(), raw_pressed: Vec::new() }];
             }
         }
         let viewport = egui::ViewportBuilder::default()
@@ -142,6 +145,21 @@ fn main() -> eframe::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--overlay") {
         let parent = args.get(i + 1).and_then(|p| p.parse::<u32>().ok());
         return ui::run_overlay(parent);
+    }
+
+    // Dev/setup helper: --import-picture <model-slug> <image> [marks.json with {"Button(A)": [x, y, r], ...} in image pixels]
+    if let Some(i) = args.iter().position(|a| a == "--import-picture") {
+        let code = match import_picture_cli(args.get(i + 1).map(String::as_str), args.get(i + 2).map(String::as_str), args.get(i + 3).map(String::as_str)) {
+            Ok(msg) => {
+                println!("{msg}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+        std::process::exit(code);
     }
 
     if args.iter().any(|a| a == "--uninstall") {
@@ -200,4 +218,27 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
 
     eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, shared, start_hidden)))))
+}
+
+fn import_picture_cli(slug: Option<&str>, image: Option<&str>, marks: Option<&str>) -> Result<String, String> {
+    use pictures::{Mark, PictureModel};
+    let slug = slug.ok_or("usage: --import-picture <model> <image> [marks.json]")?;
+    let model = PictureModel::ALL.into_iter().find(|m| m.slug() == slug).ok_or_else(|| format!("unknown model {slug}; use one of dualsense, dualsense-edge, dualshock4, xbox, switch-pro"))?;
+    let bytes = std::fs::read(image.ok_or("missing image path")?).map_err(|e| e.to_string())?;
+    let im = pictures::process(&bytes, true)?;
+    let mut all = pictures::load();
+    pictures::store(&mut all, model, &im.rgba, false)?;
+    let mut n = 0;
+    if let Some(path) = marks {
+        let raw: std::collections::BTreeMap<String, [f32; 3]> = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let (cx, cy, cw, ch) = im.crop;
+        let entry = all.models.get_mut(&model).ok_or("picture missing after store")?;
+        for (k, [x, y, r]) in raw {
+            entry.marks.insert(k, Mark { x: (x - cx as f32) / cw as f32, y: (y - cy as f32) / ch as f32, r: r / cw as f32 });
+            n += 1;
+        }
+        entry.version += 1;
+        pictures::save(&all)?;
+    }
+    Ok(format!("{} picture saved ({}x{}, cropped at {:?}), {n} button spots", model.label(), im.rgba.width(), im.rgba.height(), im.crop))
 }

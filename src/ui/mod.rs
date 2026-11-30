@@ -4,6 +4,7 @@ mod editor;
 mod game_macros;
 mod macros;
 mod overlay;
+mod picture;
 mod setup;
 mod chrome;
 mod theme;
@@ -68,6 +69,9 @@ pub struct App {
     game_sel: usize,
     overlay_proc: overlay::OverlayProc,
     export_dlg: Option<transfer::ExportDialog>,
+    edge: bool,
+    mark: Option<picture::MarkWizard>,
+    pic_ui: picture::PicUi,
     import_checked: Option<Instant>,
 }
 
@@ -168,6 +172,9 @@ impl App {
             game_sel: 0,
             overlay_proc: overlay::OverlayProc::default(),
             export_dlg: None,
+            edge: false,
+            mark: None,
+            pic_ui: picture::PicUi::default(),
             import_checked: None,
             shared,
             hwnd,
@@ -540,7 +547,7 @@ impl App {
                 let target = self.setup_card(ui, status, cfg);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind);
+                    controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind, self.edge);
                     let hint = if snap.is_some() { "Pick a button in the list below to map it. Pressed buttons light up here and in the list." } else { "Pick a button in the list below to map it. Connect a controller to see presses light up." };
                     ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(FAINT)));
                 });
@@ -843,6 +850,55 @@ impl App {
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    section_title(ui, "Macros");
+                    let mut limit_passes = cfg.macro_max_passes > 0;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label("Limit repeats");
+                            ui.label(RichText::new("Most passes a repeated section makes before moving on").size(12.0).color(MUTED));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if toggle(ui, &mut limit_passes).changed() {
+                                cfg.macro_max_passes = if limit_passes { 10_000 } else { 0 };
+                            }
+                            if limit_passes {
+                                ui.add(egui::DragValue::new(&mut cfg.macro_max_passes).range(1..=1_000_000).suffix(" passes"));
+                            } else {
+                                ui.label(RichText::new("No limit").color(MUTED));
+                            }
+                        });
+                    });
+                    let mut limit_time = cfg.macro_max_secs > 0;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label("Limit run time");
+                            ui.label(RichText::new("A macro stops itself after this long").size(12.0).color(MUTED));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if toggle(ui, &mut limit_time).changed() {
+                                cfg.macro_max_secs = if limit_time { 600 } else { 0 };
+                            }
+                            if limit_time {
+                                let mut mins = (cfg.macro_max_secs as f32 / 60.0).max(0.1);
+                                if ui.add(egui::DragValue::new(&mut mins).range(0.1..=1440.0).speed(0.5).max_decimals(1).suffix(" min")).changed() {
+                                    cfg.macro_max_secs = ((mins * 60.0).round() as u32).max(6);
+                                }
+                            } else {
+                                ui.label(RichText::new("No limit").color(MUTED));
+                            }
+                        });
+                    });
+                    if cfg.macro_max_passes == 0 || cfg.macro_max_secs == 0 {
+                        ui.label(RichText::new("Without a limit, a repeating macro runs until you press its trigger again, click Stop all in Macros, or turn Mapping off. Held keys are always released when it stops.").size(12.0).color(FACE_Y));
+                    }
+                });
+                ui.add_space(12.0);
+                self.pictures_card(ui);
+                ui.add_space(12.0);
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     section_title(ui, "Updates");
                     let was = cfg.check_updates;
                     toggle_row(ui, "Check for updates automatically", "Looks for a new release on GitHub at start and every 6 hours", &mut cfg.check_updates);
@@ -989,8 +1045,12 @@ impl eframe::App for App {
             if p.kind != cfg.last_kind {
                 cfg.last_kind = p.kind;
             }
+            if p.edge != cfg.last_edge {
+                cfg.last_edge = p.edge;
+            }
         }
         self.kind = cfg.last_kind;
+        self.edge = cfg.last_edge && self.kind == ControllerKind::PlayStation;
 
         if let Some((b, base, started)) = self.learning.clone() {
             let pressed = live_pad.map(|p| p.extra_pressed.clone()).unwrap_or_default();
@@ -1017,6 +1077,7 @@ impl eframe::App for App {
             Page::Settings => self.settings_page(ctx, &mut cfg),
         }
         self.export_dialog_ui(ctx, &cfg, &status);
+        self.mark_wizard_ui(ctx);
         self.edge_resize(ctx);
         self.poll_pending_import(&mut cfg);
         self.toast_ui(ctx);

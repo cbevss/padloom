@@ -55,7 +55,7 @@ impl App {
                             let missing: Vec<&presets::PresetMacro> = g.macros.iter().filter(|m| !existing.contains(&format!("{} · {}", g.game, m.name))).collect();
                             if ui.add_enabled(!missing.is_empty(), primary_button("Add all")).clicked() {
                                 for m in missing {
-                                    add.push(MacroDef { name: format!("{} · {}", g.game, m.name), steps: m.steps.clone(), repeat: 1 });
+                                    add.push(MacroDef { name: format!("{} · {}", g.game, m.name), steps: m.steps.clone(), repeat: 1, hotkey: None });
                                 }
                             }
                         });
@@ -79,7 +79,7 @@ impl App {
                                 if added {
                                     ui.label(RichText::new("Added").color(TEAL));
                                 } else if ui.add(ghost_button("Add to my macros")).clicked() {
-                                    add.push(MacroDef { name: full.clone(), steps: m.steps.clone(), repeat: 1 });
+                                    add.push(MacroDef { name: full.clone(), steps: m.steps.clone(), repeat: 1, hotkey: None });
                                 }
                             });
                         });

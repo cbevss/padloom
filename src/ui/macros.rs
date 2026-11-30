@@ -17,6 +17,7 @@ fn kind_color(step: &MacroStep) -> Color32 {
         MacroStep::Wheel { .. } | MacroStep::Move { .. } => TEAL,
         MacroStep::Wait { .. } => FACE_Y,
         MacroStep::Text { .. } => Color32::from_rgb(0xE3, 0x9F, 0xD6),
+        MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd => Color32::from_rgb(0x8F, 0xD6, 0x6B),
     }
 }
 
@@ -40,11 +41,12 @@ pub struct MacroUi {
     pub test_at: Option<(Instant, MacroDef)>,
     pub name_edit: Option<(usize, String)>,
     pub dirty: Option<Instant>,
+    pub trigger_mode: Option<TriggerKind>,
 }
 
 impl Default for MacroUi {
     fn default() -> Self {
-        Self { selected: 0, recorder: None, test_at: None, name_edit: None, dirty: None }
+        Self { selected: 0, recorder: None, test_at: None, name_edit: None, dirty: None, trigger_mode: None }
     }
 }
 
@@ -281,6 +283,12 @@ impl App {
                                 }
                             }
                         }
+                        if output::running() > 0 {
+                            if ui.add(egui::Button::new(RichText::new("Stop all").color(DANGER))).on_hover_text("Stops every macro that is playing and releases what they hold").clicked() {
+                                output::cancel_all();
+                            }
+                            ctx.request_repaint_after(Duration::from_millis(250));
+                        }
                         if ui.add_enabled(!recording, egui::Button::new("Simplify")).on_hover_text("Turn quick press-release pairs into taps and drop tiny waits").clicked() {
                             lib[sel].steps = recorder::simplify(&lib[sel].steps, 20);
                         }
@@ -290,6 +298,8 @@ impl App {
                         });
                     });
                 });
+                ui.add_space(12.0);
+                self.trigger_card(ui, &mut lib[sel]);
                 ui.add_space(12.0);
 
                 // Steps.
@@ -303,7 +313,7 @@ impl App {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        let palette: [(&str, MacroStep); 10] = [
+                        let palette: [(&str, MacroStep); 12] = [
                             ("+ Tap key", MacroStep::Tap { vk: 0x20 }),
                             ("+ Hold key", MacroStep::Down { vk: 0x10 }),
                             ("+ Release key", MacroStep::Up { vk: 0x10 }),
@@ -314,6 +324,8 @@ impl App {
                             ("+ Move mouse", MacroStep::Move { dx: 50, dy: 0 }),
                             ("+ Wait", MacroStep::Wait { ms: 100 }),
                             ("+ Type text", MacroStep::Text { text: String::new() }),
+                            ("+ Repeat start", MacroStep::RepeatStart { times: 2 }),
+                            ("+ Repeat end", MacroStep::RepeatEnd),
                         ];
                         for (label, step) in palette {
                             let b = egui::Button::new(RichText::new(label).size(13.0).color(kind_color(&step))).fill(CARD_HI).stroke(Stroke::new(1.0_f32, BORDER)).rounding(Rounding::same(14.0));
@@ -436,5 +448,125 @@ impl App {
         if lib != before {
             self.store_macros(lib);
         }
+    }
+}
+
+/// Where a saved macro is triggered from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TriggerKind {
+    Controller,
+    Keyboard,
+}
+
+impl App {
+    /// Controller buttons in the profile being edited that play `name`, as (set index, element).
+    fn macro_uses(&self, name: &str) -> Vec<(usize, Element)> {
+        let mut out = Vec::new();
+        let plays = |b: &Binding| b.actions.iter().chain(&b.hold_actions).any(|a| matches!(a, Action::MacroRef { name: n } if n == name));
+        for (si, set) in self.edit.sets.iter().enumerate() {
+            for (btn, b) in &set.buttons {
+                if plays(b) {
+                    out.push((si, Element::Button(*btn)));
+                }
+            }
+            for side in [Side::Left, Side::Right] {
+                if plays(&set.triggers[side.idx()].binding) {
+                    out.push((si, Element::Trigger(side)));
+                }
+            }
+        }
+        out
+    }
+
+    fn trigger_card(&mut self, ui: &mut egui::Ui, m: &mut MacroDef) {
+        let uses = self.macro_uses(&m.name);
+        let mut mode = self.mac.trigger_mode.unwrap_or(if m.hotkey.is_some() && uses.is_empty() { TriggerKind::Keyboard } else { TriggerKind::Controller });
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, "Trigger");
+            if segmented(ui, &mut mode, &[(TriggerKind::Controller, "Controller button"), (TriggerKind::Keyboard, "Keyboard or mouse")]) {
+                self.mac.trigger_mode = Some(mode);
+            }
+            ui.add_space(4.0);
+            match mode {
+                TriggerKind::Controller => {
+                    ui.label(RichText::new(format!("Plays when you press the button in the {} profile. Picking a button replaces what it does now.", self.edit.name)).size(12.0).color(MUTED));
+                    let kind = self.kind;
+                    let set_name = |i: usize, s: &Set| if s.name.trim().is_empty() { format!("Set {}", i + 1) } else { s.name.clone() };
+                    let mut remove: Option<(usize, Element)> = None;
+                    for (si, e) in &uses {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(e.label(kind)).family(semibold()));
+                            ui.label(RichText::new(set_name(*si, &self.edit.sets[*si])).size(12.0).color(FAINT));
+                            if ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(DANGER)).frame(false)).clicked() {
+                                remove = Some((*si, *e));
+                            }
+                        });
+                    }
+                    let mut pick: Option<Element> = None;
+                    ui.horizontal(|ui| {
+                        let cur = self.edit_set.min(self.edit.sets.len() - 1);
+                        egui::ComboBox::from_id_salt(("macro-trigger", &m.name)).width(220.0).selected_text(if uses.is_empty() { "Choose a button…".to_string() } else { "Add another button…".to_string() }).show_ui(ui, |ui| {
+                            let mut elems: Vec<Element> = Btn::ALL.iter().filter(|b| **b != Btn::Touchpad || kind.has_touchpad()).map(|b| Element::Button(*b)).collect();
+                            elems.push(Element::Trigger(Side::Left));
+                            elems.push(Element::Trigger(Side::Right));
+                            for e in elems {
+                                if ui.selectable_label(false, e.label(kind)).clicked() {
+                                    pick = Some(e);
+                                }
+                            }
+                        });
+                        ui.label(RichText::new(format!("in {}", set_name(cur, &self.edit.sets[cur]))).color(MUTED));
+                    });
+                    let mut changed = false;
+                    if let Some((si, e)) = remove {
+                        let b = binding_mut(&mut self.edit.sets[si], e);
+                        b.actions.retain(|a| !matches!(a, Action::MacroRef { name: n } if *n == m.name));
+                        b.hold_actions.retain(|a| !matches!(a, Action::MacroRef { name: n } if *n == m.name));
+                        changed = true;
+                    }
+                    if let Some(e) = pick {
+                        let si = self.edit_set.min(self.edit.sets.len() - 1);
+                        let b = binding_mut(&mut self.edit.sets[si], e);
+                        *b = Binding { actions: vec![Action::MacroRef { name: m.name.clone() }], ..Default::default() };
+                        changed = true;
+                    }
+                    if changed {
+                        self.commit_profile();
+                    }
+                }
+                TriggerKind::Keyboard => {
+                    ui.label(RichText::new("Plays when you press this key, in any app, while Mapping is on. Left click can't be used.").size(12.0).color(MUTED));
+                    ui.horizontal(|ui| {
+                        let mut vk = m.hotkey.unwrap_or(0);
+                        let id = ui.id().with(("macro-hotkey", &m.name));
+                        if m.hotkey.is_some() || self.cap.active() {
+                            if super::editor::key_field(ui, &mut self.cap, &mut vk, id) {
+                                if vk == 0x01 {
+                                    self.notify("Left click would play the macro on every click. Pick another key or mouse button.", true);
+                                } else {
+                                    m.hotkey = Some(vk);
+                                }
+                            }
+                        }
+                        if m.hotkey.is_none() && !self.cap.active() && ui.add(primary_button("Set key")).clicked() {
+                            m.hotkey = Some(0x75); // F6 placeholder; the field below captures the real key
+                            self.cap.start(id);
+                        }
+                        if m.hotkey.is_some() && ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(DANGER)).frame(false)).clicked() {
+                            m.hotkey = None;
+                        }
+                    });
+                }
+            }
+        });
+    }
+}
+
+fn binding_mut(set: &mut Set, e: Element) -> &mut Binding {
+    match e {
+        Element::Button(b) => set.buttons.entry(b).or_default(),
+        Element::Trigger(s) => &mut set.triggers[s.idx()].binding,
+        Element::Stick(s) => &mut set.sticks[s.idx()].up,
     }
 }

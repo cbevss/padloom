@@ -57,6 +57,11 @@ impl ControllerKind {
         }
     }
 
+    /// DualSense Edge (Sony 054C:0DF2). It reports as a DualSense otherwise.
+    pub fn is_edge(vendor: Option<u16>, product: Option<u16>, name: &str) -> bool {
+        (vendor == Some(0x054C) && product == Some(0x0DF2)) || name.to_lowercase().contains("edge")
+    }
+
     pub fn is_playstation(self) -> bool {
         matches!(self, ControllerKind::PlayStation | ControllerKind::PlayStation4)
     }
@@ -256,27 +261,42 @@ pub struct MacroDef {
     pub steps: Vec<MacroStep>,
     /// How many times the steps play per trigger.
     pub repeat: u32,
+    /// Keyboard or mouse key that plays this macro from anywhere (when mapping is on).
+    pub hotkey: Option<u16>,
 }
 
 impl Default for MacroDef {
     fn default() -> Self {
-        Self { name: "New macro".into(), steps: Vec::new(), repeat: 1 }
+        Self { name: "New macro".into(), steps: Vec::new(), repeat: 1, hotkey: None }
     }
 }
 
 impl MacroDef {
-    /// Approximate play time in milliseconds (taps hold for 15 ms).
+    /// Approximate play time in milliseconds (taps hold for 15 ms). Hold-to-repeat sections count once.
     pub fn duration_ms(&self) -> u64 {
-        let one: u64 = self
-            .steps
-            .iter()
-            .map(|s| match s {
-                MacroStep::Wait { ms } => *ms as u64,
-                MacroStep::Tap { .. } => 15,
-                _ => 0,
-            })
-            .sum();
-        one * self.repeat.max(1) as u64
+        let mut stack: Vec<(u64, u64)> = vec![(0, 1)]; // (time so far, multiplier)
+        for s in &self.steps {
+            match s {
+                MacroStep::Wait { ms } => stack.last_mut().unwrap().0 += *ms as u64,
+                MacroStep::Tap { .. } => stack.last_mut().unwrap().0 += 15,
+                MacroStep::RepeatStart { times } => stack.push((0, if *times == REPEAT_UNTIL_STOPPED { 1 } else { (*times).max(1) as u64 })),
+                MacroStep::RepeatEnd if stack.len() > 1 => {
+                    let (t, n) = stack.pop().unwrap();
+                    stack.last_mut().unwrap().0 += t * n;
+                }
+                _ => {}
+            }
+        }
+        while stack.len() > 1 {
+            let (t, n) = stack.pop().unwrap();
+            stack.last_mut().unwrap().0 += t * n;
+        }
+        stack[0].0 * self.repeat.max(1) as u64
+    }
+
+    /// Whether any section repeats while the trigger is held.
+    pub fn repeats_while_held(&self) -> bool {
+        self.steps.iter().any(|s| matches!(s, MacroStep::RepeatStart { times: 0 }))
     }
 }
 
@@ -290,6 +310,9 @@ impl Action {
     }
 }
 
+/// `RepeatStart` value for a section that repeats until the macro is stopped.
+pub const REPEAT_UNTIL_STOPPED: u32 = u32::MAX;
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(tag = "type")]
 pub enum MacroStep {
@@ -300,6 +323,11 @@ pub enum MacroStep {
     Move { dx: i32, dy: i32 },
     Wait { ms: u32 },
     Text { text: String },
+    /// Start of a repeated section. `times`: 0 = while the trigger is held,
+    /// [`REPEAT_UNTIL_STOPPED`] = until the macro is stopped, otherwise that many passes.
+    RepeatStart { times: u32 },
+    /// End of the innermost repeated section.
+    RepeatEnd,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -531,6 +559,12 @@ pub struct Config {
     pub poll_hz: u32,
     /// Last controller family seen, so the diagram matches it when no controller is connected.
     pub last_kind: ControllerKind,
+    /// Last controller was a DualSense Edge.
+    pub last_edge: bool,
+    /// Most passes a repeated macro section makes; 0 = no limit.
+    pub macro_max_passes: u32,
+    /// Longest a macro run lasts, in seconds; 0 = no limit.
+    pub macro_max_secs: u32,
     /// Raw button codes learned for buttons the controller library can't name (Touchpad, Misc1).
     pub extra_codes: BTreeMap<String, u32>,
     pub check_updates: bool,
@@ -542,26 +576,37 @@ pub enum OverlayModel {
     /// Follow the connected controller.
     Auto,
     DualSense,
+    DualSenseEdge,
     DualShock4,
     Xbox,
     SwitchPro,
 }
 
 impl OverlayModel {
-    pub const ALL: [OverlayModel; 5] = [OverlayModel::Auto, OverlayModel::DualSense, OverlayModel::DualShock4, OverlayModel::Xbox, OverlayModel::SwitchPro];
+    pub const ALL: [OverlayModel; 6] = [OverlayModel::Auto, OverlayModel::DualSense, OverlayModel::DualSenseEdge, OverlayModel::DualShock4, OverlayModel::Xbox, OverlayModel::SwitchPro];
     pub fn label(self) -> &'static str {
         match self {
             OverlayModel::Auto => "Auto (connected controller)",
             OverlayModel::DualSense => "DualSense (PS5)",
+            OverlayModel::DualSenseEdge => "DualSense Edge",
             OverlayModel::DualShock4 => "DualShock 4 (PS4)",
             OverlayModel::Xbox => "Xbox",
             OverlayModel::SwitchPro => "Switch Pro",
         }
     }
+    /// Whether this choice shows the Edge (Auto follows the connected controller).
+    pub fn edge(self, detected_edge: bool) -> bool {
+        match self {
+            OverlayModel::Auto => detected_edge,
+            OverlayModel::DualSenseEdge => true,
+            _ => false,
+        }
+    }
+
     pub fn kind(self, detected: ControllerKind) -> ControllerKind {
         match self {
             OverlayModel::Auto => detected,
-            OverlayModel::DualSense => ControllerKind::PlayStation,
+            OverlayModel::DualSense | OverlayModel::DualSenseEdge => ControllerKind::PlayStation,
             OverlayModel::DualShock4 => ControllerKind::PlayStation4,
             OverlayModel::Xbox => ControllerKind::Xbox,
             OverlayModel::SwitchPro => ControllerKind::Nintendo,
@@ -643,6 +688,9 @@ impl Default for Config {
             launch_at_startup: false,
             poll_hz: 250,
             last_kind: ControllerKind::Xbox,
+            last_edge: false,
+            macro_max_passes: 10_000,
+            macro_max_secs: 600,
             extra_codes: BTreeMap::new(),
             check_updates: true,
             overlay: OverlayCfg::default(),

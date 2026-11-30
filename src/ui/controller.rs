@@ -337,16 +337,35 @@ impl Hit {
 }
 
 /// Glow on a pressed part. `pressed` 0..1 (partial for half-pulled triggers).
-fn light(p: &egui::Painter, hit: &Hit, pressed: f32, colour: Color32) {
-    if pressed <= 0.0 {
+/// Lights a pressed part: a fill inside its own outline only, no halo or ring.
+fn light(p: &egui::Painter, hit: &Hit, level: f32, colour: Color32) {
+    if level <= 0.0 {
         return;
     }
-    let pr = pressed.clamp(0.0, 1.0);
-    let ac = |a: f32| Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), (a * pr) as u8);
-    hit.fill(p, ac(150.0));
-    for (g, al) in [(1.5, 130.0), (4.0, 60.0), (8.0, 24.0)] {
-        hit.ring(p, g, Stroke::new(3.0_f32, ac(al)));
+    hit.fill(p, colour.gamma_multiply(0.85 * level.clamp(0.0, 1.0)));
+}
+
+/// Brightness of a pressed part: a quick bright flash on press that settles to a steady fill while
+/// held, then off on release. `active` is the press amount (0..1). Keyed per drawing slot.
+pub fn flash(ctx: &egui::Context, slot: &str, e: Element, active: f32) -> f32 {
+    const PEAK: f32 = 1.0;
+    const HELD: f32 = 0.55;
+    const FADE: f64 = 0.18;
+    let id = egui::Id::new(("flash", slot, e));
+    if active <= 0.0 {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        return 0.0;
     }
+    let now = ctx.input(|i| i.time);
+    let t0 = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+    let dt = now - t0;
+    let level = if dt >= FADE {
+        HELD
+    } else {
+        ctx.request_repaint();
+        HELD + (PEAK - HELD) * (1.0 - (dt / FADE) as f32)
+    };
+    level * active.clamp(0.0, 1.0).max(if active > 0.0 { 0.35 } else { 0.0 })
 }
 
 fn rotate(v: Vec2, quarter_turns: u8) -> Vec2 {
@@ -414,25 +433,30 @@ pub struct PaintOpts {
     pub glow: Color32,
     /// Texture cache slot ("main", "overlay").
     pub slot: &'static str,
+    /// DualSense Edge: uses the Edge picture when the user set one.
+    pub edge: bool,
 }
 
 impl Default for PaintOpts {
     fn default() -> Self {
-        Self { target: None, move_sticks: true, glow: ACCENT, slot: "main" }
+        Self { target: None, move_sticks: true, glow: ACCENT, slot: "main", edge: false }
     }
 }
 
 /// Main-window diagram: fills the available width.
-pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, target: Option<Element>, kind: ControllerKind) {
+pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, target: Option<Element>, kind: ControllerKind, edge: bool) {
     let avail = ui.available_width();
     let scale = (avail / DESIGN.x).clamp(0.55, 1.35);
     let (rect, _) = ui.allocate_exact_size(vec2(avail, DESIGN.y * scale), Sense::hover());
     let snap = snap.copied().unwrap_or_default();
-    paint(ui, rect, Some(set), &snap, kind, &PaintOpts { target, ..Default::default() });
+    paint(ui, rect, Some(set), &snap, kind, &PaintOpts { target, edge, ..Default::default() });
 }
 
 /// Draws the controller fitted into `rect`.
 pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, kind: ControllerKind, opts: &PaintOpts) {
+    if super::picture::paint(ui, rect, set, snap, crate::pictures::PictureModel::from_kind(kind, opts.edge), opts) {
+        return;
+    }
     let scale = (rect.width() / DESIGN.x).min(rect.height() / DESIGN.y).max(0.05);
     let size = DESIGN * scale;
     let origin = rect.center() - size / 2.0;
@@ -446,7 +470,8 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, k
     let rect_mm = |r: (f32, f32, f32, f32)| Rect::from_min_max(at(r.0, r.1), at(r.2, r.3));
     let mirror = |r: (f32, f32, f32, f32)| (fr.w_mm - r.2, r.1, fr.w_mm - r.0, r.3);
     let mut hits: Vec<(Element, Hit)> = Vec::new();
-    let glow = |painter: &egui::Painter, e: Element, h: &Hit| light(painter, h, element_active(set, snap, e), opts.glow);
+    let ctx = ui.ctx().clone();
+    let glow = |painter: &egui::Painter, e: Element, h: &Hit| light(painter, h, flash(&ctx, opts.slot, e, element_active(set, snap, e)), opts.glow);
 
     // Triggers, then bumpers, behind the top edge.
     let labels = trigger_labels(kind);
@@ -697,9 +722,8 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, k
         let h = Hit::Circle(c, well);
         glow(&painter, Element::Stick(side), &h);
         hits.push((Element::Stick(side), h));
-        if snap.buttons[click.index()] {
-            light(&painter, &Hit::Circle(cap_c, r * 0.74), 1.0, opts.glow);
-        }
+        let click_level = flash(&ctx, opts.slot, Element::Button(click), if snap.buttons[click.index()] { 1.0 } else { 0.0 });
+        light(&painter, &Hit::Circle(cap_c, r * 0.74), click_level, opts.glow);
     }
 
     // Button setup: a pulsing teal ring around the button being asked for.

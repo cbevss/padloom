@@ -189,6 +189,8 @@ pub fn step_kind(step: &MacroStep) -> &'static str {
         MacroStep::Move { .. } => "Move mouse",
         MacroStep::Wait { .. } => "Wait",
         MacroStep::Text { .. } => "Type text",
+        MacroStep::RepeatStart { .. } => "Repeat start",
+        MacroStep::RepeatEnd => "Repeat end",
     }
 }
 
@@ -201,7 +203,7 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
             MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => *vk,
             _ => 0x20,
         };
-        let opts: [MacroStep; 7] = [
+        let opts: [MacroStep; 9] = [
             MacroStep::Tap { vk },
             MacroStep::Down { vk },
             MacroStep::Up { vk },
@@ -209,6 +211,8 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
             MacroStep::Move { dx: 0, dy: 0 },
             MacroStep::Wait { ms: 50 },
             MacroStep::Text { text: String::new() },
+            MacroStep::RepeatStart { times: 2 },
+            MacroStep::RepeatEnd,
         ];
         for v in opts {
             let name = step_kind(&v);
@@ -230,6 +234,33 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
         }
         MacroStep::Wait { ms } => changed |= ui.add(egui::DragValue::new(ms).range(1..=60000).suffix(" ms").speed(5.0)).changed(),
         MacroStep::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).hint_text("Text to type").desired_width(160.0)).changed(),
+        MacroStep::RepeatStart { times } => {
+            // 0 = while held, REPEAT_UNTIL_STOPPED = until stopped, else a count.
+            let mut mode = match *times {
+                0 => 1,
+                REPEAT_UNTIL_STOPPED => 2,
+                _ => 0,
+            };
+            let labels = ["Times", "While held", "Until stopped"];
+            egui::ComboBox::from_id_salt(sid.with("rep")).width(130.0).selected_text(labels[mode]).show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut mode, 0, labels[0]).clicked();
+                changed |= ui.selectable_value(&mut mode, 1, labels[1]).on_hover_text("Repeats until you let go of the trigger").clicked();
+                changed |= ui.selectable_value(&mut mode, 2, labels[2]).on_hover_text("Repeats until you press the trigger again, click Stop all, or turn Mapping off").clicked();
+            });
+            match mode {
+                1 => *times = 0,
+                2 => *times = REPEAT_UNTIL_STOPPED,
+                _ => {
+                    if *times == 0 || *times == REPEAT_UNTIL_STOPPED {
+                        *times = 2;
+                    }
+                    changed |= ui.add(egui::DragValue::new(times).range(1..=100_000).prefix("× ")).changed();
+                }
+            }
+        }
+        MacroStep::RepeatEnd => {
+            ui.label(RichText::new("Goes back to the matching Repeat start").size(12.0).color(FAINT));
+        }
     }
     changed
 }

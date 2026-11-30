@@ -138,6 +138,10 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+pub fn key_is_down(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+}
+
 /// Snapshot of which virtual keys are physically down, for the "press a key" capture.
 pub fn keys_down() -> Vec<u16> {
     let mut v = Vec::new();
@@ -204,6 +208,10 @@ fn file_dialog(save: bool, owner: isize, default_name: &str, filter: &str, ext: 
 /// Opens either profile format.
 pub fn open_profile_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp)\0*.padloom;*.amgp\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0All files (*.*)\0*.*\0\0", "padloom")
+}
+
+pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Images (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All files (*.*)\0*.*\0\0", "png")
 }
 
 pub fn save_padloom_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {

@@ -110,18 +110,19 @@ impl eframe::App for OverlayApp {
             save_geometry(&self.geometry);
         }
 
-        let (snap, detected) = self
+        let (snap, detected, detected_edge) = self
             .gilrs
             .as_mut()
             .and_then(|g| engine::read_first_pad(g, &self.config))
-            .unwrap_or((PadSnapshot::default(), self.config.last_kind));
+            .unwrap_or((PadSnapshot::default(), self.config.last_kind, self.config.last_edge));
         let kind = o.model.kind(detected);
+        let edge = o.model.edge(detected_edge);
         let [r, g, b] = o.glow.rgb();
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(bg_colour(o.background))).show(ctx, |ui| {
             let rect = ui.max_rect();
             ui.set_opacity(o.opacity.clamp(0.1, 1.0));
-            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "overlay" });
+            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "overlay", edge });
 
             if !o.locked {
                 // Move by dragging anywhere; resize from an 8 px edge band.
@@ -179,6 +180,8 @@ pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
     });
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Padloom Overlay")
+        // Only the main window gets a taskbar button; OBS Window Capture still finds the overlay by title.
+        .with_taskbar(false)
         .with_decorations(false)
         .with_transparent(true)
         .with_resizable(true)
@@ -307,12 +310,13 @@ impl App {
                     let pad = status.pads.get(self.selected_pad).or(status.pads.first());
                     let snap = pad.map(|p| p.snap).unwrap_or_default();
                     let kind = o.model.kind(self.kind);
+                    let edge = o.model.edge(self.edge);
                     let w = ui.available_width().min(520.0);
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), w * 0.62), egui::Sense::hover());
                     let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * 0.62));
                     ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { Color32::from_rgb(0x12, 0x14, 0x1B) } else { bg_colour(o.background) });
                     let [r, g, b] = o.glow.rgb();
-                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "preview" });
+                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "preview", edge });
                 });
             });
         });

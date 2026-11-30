@@ -20,17 +20,18 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 
 | Area | What it does |
 |---|---|
-| Controller view | Draws the real controller you plugged in: Xbox, DualSense (PS5), DualShock 4 (PS4) or Switch Pro, with matching button names. Pressed inputs light up live |
+| Controller view | Draws the controller you plugged in: Xbox, DualSense (PS5), DualSense Edge, DualShock 4 (PS4) or Switch Pro, with matching button names. Pressed buttons flash inside their own outline |
+| Controller pictures | Use your own picture for any model, from a file or a link, with optional background removal. Mark the buttons once and presses light up on it, in the Controller tab and the overlay |
 | Binding | Click a key field, then press any key or mouse button |
 | Button setup | Press each button once so every one registers, including the PS button, touchpad and mute |
-| Overlay | A floating, transparent, always-on-top controller overlay for streaming. Drag to move, drag edges to resize, and lock it to make it click-through. Pick the model, background (transparent, dark, green, magenta), press colour and opacity |
+| Overlay | A floating, transparent, always-on-top controller overlay for streaming, with no taskbar button of its own. Drag to move, drag edges to resize, and lock it to make it click-through. Pick the model, background (transparent, dark, green, magenta), press colour and opacity |
 | Game macros | Ready-made, non-competitive macros: Rocket League quick chat, GTA V Story Mode cheats, Skyrim and Minecraft commands, Stardew Valley animation cancel, Windows capture shortcuts |
 | Buttons | Each button maps to any number of keys, mouse buttons, wheel, mouse moves, typed text, programs, macros or set switches |
 | Behaviors | Toggle, turbo (1–30 per second), long press with a separate action list |
 | Triggers | Adjustable activation point, plus a second stage on full pull |
 | Sticks | Keys (4-way or 8-way), mouse (5 curves, speed, acceleration), scroll, spring (absolute cursor) |
 | Sets | 8 per profile, switched by hold, toggle or switch; copy one set to another |
-| Macros tab | A library of named macros: a step builder with drag-to-reorder, mouse hold and release steps, live recording with timing, 3-second test playback, Simplify, a repeat count. Bind one with Add action, then Saved macro |
+| Macros tab | A library of named macros: a step builder with drag-to-reorder, mouse hold and release steps, repeat sections (a number of times, while held, or until stopped, nestable), live recording with timing, 3-second test playback, Simplify, a repeat count. Trigger a macro from a controller button or a keyboard/mouse key. Stop all, optional repeat and run-time limits, and held keys are always released when a macro stops |
 | Profile files | Export to `.padloom` (with the macros it uses, button setup and auto-switch rules, each optional) or AntiMicroX `.amgp`. Import takes either; double-click a `.padloom` file to import it |
 | Auto-switch | A per-app profile follows the foreground exe |
 | App | Custom title bar and scroll bars, tray icon, start in tray, minimize and close to tray, launch at sign-in, polling from 125 to 1000 Hz |
@@ -63,6 +64,7 @@ The script bumps the version, runs the tests, builds the app and then `PadloomSe
 | Flag | Effect |
 |---|---|
 | `--minimized` | Start in the tray (this launch only) |
+| `--import-picture <model> <image> [marks.json]` | Set a controller picture from the command line (models: dualsense, dualsense-edge, dualshock4, xbox, switch-pro) |
 | `--import <file>` | Import a `.padloom` or `.amgp` file, handing it to the running copy if there is one |
 | `--uninstall [--quiet]` | Remove an installed copy (what Apps & Features runs) |
 | `--check-update` | Print whether a newer release exists |

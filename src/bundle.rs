@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn round_trips_with_everything() {
         let p = profile_with_ref("Hello");
-        let lib = vec![MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x41 }], repeat: 1 }, MacroDef { name: "Unused".into(), ..Default::default() }];
+        let lib = vec![MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x41 }], repeat: 1, hotkey: None }, MacroDef { name: "Unused".into(), ..Default::default() }];
         let mut cfg = Config::default();
         cfg.extra_codes.insert("Mode".into(), 7);
         cfg.rules.push(AutoRule { exe: "game.exe".into(), profile: "Test".into() });
@@ -166,8 +166,8 @@ mod tests {
 
     #[test]
     fn conflicting_macro_is_renamed_and_rebound() {
-        let mut f = PadloomFile { profile: profile_with_ref("Hello"), macros: vec![MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x42 }], repeat: 1 }], ..Default::default() };
-        let mut lib = vec![MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x41 }], repeat: 1 }];
+        let mut f = PadloomFile { profile: profile_with_ref("Hello"), macros: vec![MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x42 }], repeat: 1, hotkey: None }], ..Default::default() };
+        let mut lib = vec![MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x41 }], repeat: 1, hotkey: None }];
         assert_eq!(merge_macros(&mut f, &mut lib), 1);
         assert_eq!(lib[1].name, "Hello (2)");
         assert_eq!(used_macro_names(&f.profile), vec!["Hello (2)".to_string()]);
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn identical_macro_is_reused() {
-        let m = MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x41 }], repeat: 1 };
+        let m = MacroDef { name: "Hello".into(), steps: vec![MacroStep::Tap { vk: 0x41 }], repeat: 1, hotkey: None };
         let mut f = PadloomFile { profile: profile_with_ref("Hello"), macros: vec![m.clone()], ..Default::default() };
         let mut lib = vec![m];
         assert_eq!(merge_macros(&mut f, &mut lib), 0);

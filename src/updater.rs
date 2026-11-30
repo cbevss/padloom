@@ -52,7 +52,7 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
 }
 
 /// Uses Windows' TLS stack (SChannel) so certificates trusted by the system store are honored.
-fn agent() -> Result<ureq::Agent, String> {
+pub(crate) fn agent() -> Result<ureq::Agent, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| format!("TLS setup failed: {e}"))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls))

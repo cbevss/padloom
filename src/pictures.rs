@@ -1,0 +1,566 @@
+//! User-supplied controller pictures. Each model (DualSense, Edge, DS4, Xbox, Switch) can use the
+//! built-in drawing or a picture the user imports from a file or a link. Pressed buttons light up
+//! where the user marked them on the picture. Stored in %APPDATA%\Padloom\pictures.
+
+use crate::model::{ControllerKind, Element};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+const MAX_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_SIDE: u32 = 2400;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub enum PictureModel {
+    DualSense,
+    DualSenseEdge,
+    DualShock4,
+    Xbox,
+    SwitchPro,
+}
+
+impl PictureModel {
+    pub const ALL: [PictureModel; 5] = [PictureModel::DualSense, PictureModel::DualSenseEdge, PictureModel::DualShock4, PictureModel::Xbox, PictureModel::SwitchPro];
+
+    pub fn from_kind(kind: ControllerKind, edge: bool) -> Self {
+        match kind {
+            ControllerKind::PlayStation if edge => PictureModel::DualSenseEdge,
+            ControllerKind::PlayStation => PictureModel::DualSense,
+            ControllerKind::PlayStation4 => PictureModel::DualShock4,
+            ControllerKind::Xbox => PictureModel::Xbox,
+            ControllerKind::Nintendo => PictureModel::SwitchPro,
+        }
+    }
+
+    /// Button layout and labels this picture uses.
+    pub fn kind(self) -> ControllerKind {
+        match self {
+            PictureModel::DualSense | PictureModel::DualSenseEdge => ControllerKind::PlayStation,
+            PictureModel::DualShock4 => ControllerKind::PlayStation4,
+            PictureModel::Xbox => ControllerKind::Xbox,
+            PictureModel::SwitchPro => ControllerKind::Nintendo,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            PictureModel::DualSense => "dualsense",
+            PictureModel::DualSenseEdge => "dualsense-edge",
+            PictureModel::DualShock4 => "dualshock4",
+            PictureModel::Xbox => "xbox",
+            PictureModel::SwitchPro => "switch-pro",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PictureModel::DualSense => "DualSense (PS5)",
+            PictureModel::DualSenseEdge => "DualSense Edge",
+            PictureModel::DualShock4 => "DualShock 4 (PS4)",
+            PictureModel::Xbox => "Xbox",
+            PictureModel::SwitchPro => "Switch Pro",
+        }
+    }
+}
+
+/// A marked spot on the picture, as fractions of the picture's width (x, r) and height (y).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Mark {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Picture {
+    /// File name inside the pictures folder.
+    pub file: String,
+    /// Element key (see [`element_key`]) to its spot on the picture.
+    pub marks: BTreeMap<String, Mark>,
+    /// Bumped on every change so cached textures reload.
+    pub version: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Pictures {
+    pub models: BTreeMap<PictureModel, Picture>,
+}
+
+pub fn element_key(e: Element) -> String {
+    format!("{e:?}")
+}
+
+pub fn dir() -> PathBuf {
+    crate::storage::root().join("pictures")
+}
+
+fn index_path() -> PathBuf {
+    dir().join("pictures.json")
+}
+
+pub fn load() -> Pictures {
+    std::fs::read_to_string(index_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save(p: &Pictures) -> Result<(), String> {
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
+    let tmp = index_path().with_extension("tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, index_path()).map_err(|e| e.to_string())
+}
+
+/// Modification stamp of the index, so other processes (the overlay) notice changes.
+pub fn stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(index_path()).and_then(|m| m.modified()).ok()
+}
+
+pub fn path_of(p: &Picture) -> PathBuf {
+    dir().join(&p.file)
+}
+
+/// Downloads an image from a link (http or https), refusing anything over 25 MB.
+pub fn download(url: &str) -> Result<Vec<u8>, String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Links must start with https:// or http://".into());
+    }
+    let resp = crate::updater::agent()?.get(url).call().map_err(|e| format!("Download failed: {e}"))?;
+    if let Some(len) = resp.header("Content-Length").and_then(|l| l.parse::<u64>().ok()) {
+        if len > MAX_BYTES {
+            return Err("That image is over 25 MB".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    resp.into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("Download failed: {e}"))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("That image is over 25 MB".into());
+    }
+    Ok(bytes)
+}
+
+pub struct Imported {
+    pub rgba: image::RgbaImage,
+    /// Where the kept area sat in the original image (x, y, width, height), after any downscale.
+    pub crop: (u32, u32, u32, u32),
+}
+
+/// Decodes PNG/JPEG/WebP bytes, optionally removes a solid background, and trims empty margins.
+pub fn process(bytes: &[u8], remove_background: bool) -> Result<Imported, String> {
+    let img = image::load_from_memory(bytes).map_err(|_| "That isn't a PNG, JPEG or WebP image".to_string())?;
+    let mut img = img.to_rgba8();
+    if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
+        let s = MAX_SIDE as f32 / img.width().max(img.height()) as f32;
+        img = image::imageops::resize(&img, (img.width() as f32 * s) as u32, (img.height() as f32 * s) as u32, image::imageops::FilterType::Lanczos3);
+    }
+    if img.width() < 16 || img.height() < 16 {
+        return Err("That image is too small".into());
+    }
+    if remove_background {
+        remove_solid_background(&mut img);
+    }
+    let crop = content_bounds(&img).ok_or("The picture is empty after removing the background. Try again with background removal off.")?;
+    let pad = 4;
+    let (x0, y0) = (crop.0.saturating_sub(pad), crop.1.saturating_sub(pad));
+    let (x1, y1) = ((crop.0 + crop.2 + pad).min(img.width()), (crop.1 + crop.3 + pad).min(img.height()));
+    let rgba = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
+    Ok(Imported { rgba, crop: (x0, y0, x1 - x0, y1 - y0) })
+}
+
+/// Saves a processed picture for `model`, replacing any earlier one. Marks are cleared unless kept.
+pub fn store(pics: &mut Pictures, model: PictureModel, img: &image::RgbaImage, keep_marks: bool) -> Result<(), String> {
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let file = format!("{}.png", model.slug());
+    img.save(dir().join(&file)).map_err(|e| format!("Could not save the picture: {e}"))?;
+    let entry = pics.models.entry(model).or_default();
+    entry.file = file;
+    entry.version += 1;
+    if !keep_marks {
+        entry.marks.clear();
+    }
+    save(pics)
+}
+
+pub fn remove(pics: &mut Pictures, model: PictureModel) -> Result<(), String> {
+    if let Some(p) = pics.models.remove(&model) {
+        let _ = std::fs::remove_file(path_of(&p));
+    }
+    save(pics)
+}
+
+fn close(a: &image::Rgba<u8>, b: [u8; 3], tol: i32) -> bool {
+    (a[0] as i32 - b[0] as i32).abs() <= tol && (a[1] as i32 - b[1] as i32).abs() <= tol && (a[2] as i32 - b[2] as i32).abs() <= tol
+}
+
+/// Flood-fills from the border through pixels matching the most common border colour and makes
+/// them transparent. Does nothing when the border isn't mostly one colour (photos, gradients) or
+/// the image already has transparency.
+pub fn remove_solid_background(img: &mut image::RgbaImage) {
+    let (w, h) = img.dimensions();
+    let mut border: Vec<(u32, u32)> = Vec::new();
+    for x in 0..w {
+        border.push((x, 0));
+        border.push((x, h - 1));
+    }
+    for y in 0..h {
+        border.push((0, y));
+        border.push((w - 1, y));
+    }
+    if border.iter().filter(|&&(x, y)| img.get_pixel(x, y)[3] < 250).count() * 2 > border.len() {
+        return; // already transparent around the edges
+    }
+    let mut counts: BTreeMap<[u8; 3], usize> = BTreeMap::new();
+    for &(x, y) in &border {
+        let p = img.get_pixel(x, y);
+        *counts.entry([p[0] & 0xFC, p[1] & 0xFC, p[2] & 0xFC]).or_default() += 1;
+    }
+    let Some((&key, &n)) = counts.iter().max_by_key(|(_, c)| **c) else { return };
+    if n * 10 < border.len() * 7 {
+        return; // border isn't a solid colour
+    }
+    // Average the exact border colour within that bucket.
+    let mut sum = [0u64; 3];
+    let mut cnt = 0u64;
+    for &(x, y) in &border {
+        let p = img.get_pixel(x, y);
+        if [p[0] & 0xFC, p[1] & 0xFC, p[2] & 0xFC] == key {
+            for i in 0..3 {
+                sum[i] += p[i] as u64;
+            }
+            cnt += 1;
+        }
+    }
+    let bg = [(sum[0] / cnt) as u8, (sum[1] / cnt) as u8, (sum[2] / cnt) as u8];
+    const TOL: i32 = 3;
+    let mut seen = vec![false; (w * h) as usize];
+    let mut stack: Vec<(u32, u32)> = border.into_iter().filter(|&(x, y)| close(img.get_pixel(x, y), bg, TOL)).collect();
+    while let Some((x, y)) = stack.pop() {
+        let i = (y * w + x) as usize;
+        if seen[i] || !close(img.get_pixel(x, y), bg, TOL) {
+            continue;
+        }
+        seen[i] = true;
+        if x > 0 {
+            stack.push((x - 1, y));
+        }
+        if x + 1 < w {
+            stack.push((x + 1, y));
+        }
+        if y > 0 {
+            stack.push((x, y - 1));
+        }
+        if y + 1 < h {
+            stack.push((x, y + 1));
+        }
+    }
+    // Clear the background, and soften the one-pixel rim next to it so edges aren't jagged.
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            if seen[i] {
+                img.get_pixel_mut(x, y)[3] = 0;
+                continue;
+            }
+            let near_bg = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|(dx, dy)| {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                nx >= 0 && ny >= 0 && (nx as u32) < w && (ny as u32) < h && seen[(ny as u32 * w + nx as u32) as usize]
+            });
+            if near_bg {
+                let p = img.get_pixel_mut(x, y);
+                // How far this pixel is from the background colour decides how opaque it stays.
+                let d = (0..3).map(|c| (p[c] as i32 - bg[c] as i32).abs()).max().unwrap_or(255);
+                p[3] = (p[3] as i32 * (d * 6).clamp(96, 255) / 255) as u8;
+            }
+        }
+    }
+}
+
+/// Bounding box (x, y, w, h) of pixels that aren't fully transparent.
+fn content_bounds(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p[3] > 8 {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    (x1 >= x0 && y1 >= y0 && x0 < w).then(|| (x0, y0, x1 - x0 + 1, y1 - y0 + 1))
+}
+
+/// Alpha mask of the button around (cx, cy): returns (x, y, width, height, alpha per pixel).
+/// Grows from pixels near the middle that match the button's main colour, up to 1.4 × the marked
+/// radius, then fills enclosed holes (printed symbols, dots). Falls back to the marked circle when
+/// the picture gives no clear shape there.
+pub fn button_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+    let (w, h) = img.dimensions();
+    let r = r.max(2.0);
+    let lim = r * 1.4;
+    let x0 = ((cx - lim).floor().max(0.0)) as u32;
+    let y0 = ((cy - lim).floor().max(0.0)) as u32;
+    let x1 = ((cx + lim).ceil() as u32).min(w.saturating_sub(1));
+    let y1 = ((cy + lim).ceil() as u32).min(h.saturating_sub(1));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let idx = |x: u32, y: u32| ((y - y0) * bw + (x - x0)) as usize;
+    let d2 = |x: u32, y: u32| (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+
+    // Main colour: median of opaque pixels within 0.6 r.
+    let mut chans: [Vec<u8>; 3] = Default::default();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let p = img.get_pixel(x, y);
+            if p[3] > 200 && d2(x, y) <= (r * 0.6).powi(2) {
+                for c in 0..3 {
+                    chans[c].push(p[c]);
+                }
+            }
+        }
+    }
+    if chans[0].is_empty() {
+        return None;
+    }
+    let mut med = [0u8; 3];
+    for c in 0..3 {
+        chans[c].sort_unstable();
+        med[c] = chans[c][chans[c].len() / 2];
+    }
+    // Tolerance from contrast: half the difference between the button colour and what surrounds
+    // the mark (a ring at 1.15-1.4 r), so low-contrast buttons on dark bodies don't spill over.
+    let mut ring: [Vec<u8>; 3] = Default::default();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let d = d2(x, y);
+            let p = img.get_pixel(x, y);
+            if p[3] > 200 && d >= (r * 1.15).powi(2) && d <= lim * lim {
+                for c in 0..3 {
+                    ring[c].push(p[c]);
+                }
+            }
+        }
+    }
+    let tol: i32 = if ring[0].is_empty() {
+        16
+    } else {
+        let mut diff = 0;
+        for c in 0..3 {
+            ring[c].sort_unstable();
+            diff = diff.max((ring[c][ring[c].len() / 2] as i32 - med[c] as i32).abs());
+        }
+        (diff / 2).clamp(4, 16)
+    };
+    let matches = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y);
+        p[3] > 120 && (0..3).all(|c| (p[c] as i32 - med[c] as i32).abs() <= tol) && d2(x, y) <= lim * lim
+    };
+
+    let mut inside = vec![false; (bw * bh) as usize];
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if d2(x, y) <= (r * 0.6).powi(2) && matches(x, y) {
+                stack.push((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = stack.pop() {
+        let i = idx(x, y);
+        if inside[i] || !matches(x, y) {
+            continue;
+        }
+        inside[i] = true;
+        if x > x0 {
+            stack.push((x - 1, y));
+        }
+        if x < x1 {
+            stack.push((x + 1, y));
+        }
+        if y > y0 {
+            stack.push((x, y - 1));
+        }
+        if y < y1 {
+            stack.push((x, y + 1));
+        }
+    }
+
+    // Fill holes: anything not reachable from the box edge without crossing the region.
+    let mut outside = vec![false; (bw * bh) as usize];
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    for x in x0..=x1 {
+        stack.push((x, y0));
+        stack.push((x, y1));
+    }
+    for y in y0..=y1 {
+        stack.push((x0, y));
+        stack.push((x1, y));
+    }
+    while let Some((x, y)) = stack.pop() {
+        let i = idx(x, y);
+        if outside[i] || inside[i] {
+            continue;
+        }
+        outside[i] = true;
+        if x > x0 {
+            stack.push((x - 1, y));
+        }
+        if x < x1 {
+            stack.push((x + 1, y));
+        }
+        if y > y0 {
+            stack.push((x, y - 1));
+        }
+        if y < y1 {
+            stack.push((x, y + 1));
+        }
+    }
+    let region: Vec<bool> = (0..inside.len()).map(|i| inside[i] || !outside[i]).collect();
+    let count = region.iter().filter(|v| **v).count() as f32;
+    let disc = std::f32::consts::PI * r * r;
+    let region = if count < disc * 0.2 || count > disc * 3.5 {
+        // No clear shape: use the marked circle, clipped to the picture.
+        let mut v = vec![false; region.len()];
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                v[idx(x, y)] = d2(x, y) <= r * r && img.get_pixel(x, y)[3] > 120;
+            }
+        }
+        v
+    } else {
+        region
+    };
+
+    // Soft one-pixel edge.
+    let mut alpha = vec![0u8; region.len()];
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let i = idx(x, y);
+            if !region[i] {
+                continue;
+            }
+            let edge = (x == x0 || x == x1 || y == y0 || y == y1)
+                || !region[idx(x - 1, y)]
+                || !region[idx(x + 1, y)]
+                || !region[idx(x, y - 1)]
+                || !region[idx(x, y + 1)];
+            alpha[i] = if edge { 150 } else { 255 };
+        }
+    }
+    Some((x0, y0, bw, bh, alpha))
+}
+
+/// The elements worth marking on a picture of this model, in walkthrough order.
+pub fn markable(model: PictureModel) -> Vec<Element> {
+    use crate::model::{Btn, Side};
+    let kind = model.kind();
+    let mut v = vec![
+        Element::Button(Btn::DUp),
+        Element::Button(Btn::DDown),
+        Element::Button(Btn::DLeft),
+        Element::Button(Btn::DRight),
+        Element::Button(Btn::Y),
+        Element::Button(Btn::B),
+        Element::Button(Btn::A),
+        Element::Button(Btn::X),
+        Element::Stick(Side::Left),
+        Element::Stick(Side::Right),
+        Element::Button(Btn::LB),
+        Element::Button(Btn::RB),
+        Element::Trigger(Side::Left),
+        Element::Trigger(Side::Right),
+        Element::Button(Btn::Back),
+        Element::Button(Btn::Start),
+        Element::Button(Btn::Guide),
+    ];
+    if kind.has_touchpad() {
+        v.push(Element::Button(Btn::Touchpad));
+    }
+    if kind != ControllerKind::PlayStation4 {
+        v.push(Element::Button(Btn::Misc1));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(img: &image::RgbaImage) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn removes_solid_background_and_trims() {
+        // Dark background with a grey "controller" block and a darker panel inside it touching nothing.
+        let mut img = image::RgbaImage::from_pixel(100, 60, image::Rgba([17, 17, 20, 255]));
+        for y in 10..50 {
+            for x in 20..80 {
+                img.put_pixel(x, y, image::Rgba([42, 43, 48, 255]));
+            }
+        }
+        for y in 20..40 {
+            for x in 40..60 {
+                img.put_pixel(x, y, image::Rgba([20, 21, 24, 255])); // close to the background, but enclosed
+            }
+        }
+        let out = process(&png(&img), true).unwrap();
+        assert_eq!(out.crop, (16, 6, 68, 48));
+        assert_eq!(out.rgba.get_pixel(0, 0)[3], 0, "background is transparent");
+        assert_eq!(out.rgba.get_pixel(34, 24)[3], 255, "enclosed dark panel is kept");
+        assert_eq!(out.rgba.get_pixel(10, 10)[3], 255, "body is kept");
+    }
+
+    #[test]
+    fn leaves_photos_alone() {
+        let mut img = image::RgbaImage::new(64, 64);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255]);
+        }
+        let out = process(&png(&img), true).unwrap();
+        assert!(out.rgba.pixels().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn mask_follows_the_button_and_fills_its_symbol() {
+        // Grey body, a lighter round button of radius 10 at (30, 30) with a dark "symbol" in the middle.
+        let mut img = image::RgbaImage::from_pixel(60, 60, image::Rgba([40, 40, 45, 255]));
+        for y in 0..60u32 {
+            for x in 0..60u32 {
+                let d = ((x as f32 - 30.0).powi(2) + (y as f32 - 30.0).powi(2)).sqrt();
+                if d <= 10.0 {
+                    img.put_pixel(x, y, image::Rgba([90, 90, 98, 255]));
+                }
+                if d <= 3.0 {
+                    img.put_pixel(x, y, image::Rgba([20, 20, 22, 255]));
+                }
+            }
+        }
+        // Marked a little off-centre and a little too big, as a user would.
+        let (x0, y0, bw, _bh, a) = button_mask(&img, 31.0, 29.0, 12.0).unwrap();
+        let at = |x: u32, y: u32| a[((y - y0) * bw + (x - x0)) as usize];
+        assert_eq!(at(30, 30), 255, "symbol hole is filled");
+        assert!(at(30, 22) > 0, "inside the button edge");
+        assert_eq!(at(30, 18), 0, "outside the button stays dark");
+        assert_eq!(at(42, 30), 0, "body next to the button stays dark");
+    }
+
+    #[test]
+    fn rejects_non_images() {
+        assert!(process(b"not an image", true).is_err());
+    }
+
+    #[test]
+    fn every_model_has_marks_for_its_buttons() {
+        assert!(markable(PictureModel::DualSense).contains(&Element::Button(crate::model::Btn::Touchpad)));
+        assert!(!markable(PictureModel::Xbox).contains(&Element::Button(crate::model::Btn::Touchpad)));
+        assert_eq!(PictureModel::from_kind(ControllerKind::PlayStation, true), PictureModel::DualSenseEdge);
+    }
+}

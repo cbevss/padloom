@@ -520,6 +520,11 @@ impl Writer<'_> {
                             MacroStep::Wheel { dir, .. } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
                             MacroStep::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
                             MacroStep::Move { .. } => self.warnings.push(format!("{ctx}: macro mouse moves can't be exported, skipped")),
+                            MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd => {
+                                if !self.warnings.iter().any(|w| w.starts_with(&format!("{ctx}: repeat"))) {
+                                    self.warnings.push(format!("{ctx}: repeat sections can't be exported; their steps are written once"));
+                                }
+                            }
                         }
                     }
                     self.warnings.push(format!("{ctx}: macro exported approximately"));

@@ -14,6 +14,8 @@ pub trait Sink {
     fn run(&mut self, command: &str);
     fn run_macro(&mut self, steps: &[MacroStep]);
     fn run_macro_ref(&mut self, name: &str);
+    /// The input that started a saved macro was released (ends hold-to-repeat sections).
+    fn release_macro_ref(&mut self, _name: &str) {}
 }
 
 /// Reference-counted output layer so two inputs mapped to the same key never release it early.
@@ -155,6 +157,7 @@ fn pulse_up<S: Sink>(actions: &[Action], ctx: &mut Ctx<S>) {
         match a {
             Action::Key { vk } => ctx.mux.release(*vk),
             Action::Wheel { dir } => ctx.mux.wheel_hold(*dir, false),
+            Action::MacroRef { name } => ctx.mux.sink.release_macro_ref(name),
             _ => {}
         }
     }
