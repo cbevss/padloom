@@ -30,10 +30,10 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 | Triggers | Adjustable activation point, plus a second stage on full pull |
 | Sticks | Keys (4-way or 8-way), mouse (5 curves, speed, acceleration), scroll, spring (absolute cursor) |
 | Sets | 8 per profile, switched by hold, toggle or switch; copy one set to another |
-| Macros tab | A library of named macros: a step builder with drag-to-reorder, live recording with timing, 3-second test playback, Simplify, a repeat count. Bind one with Add action, then Saved macro |
-| AntiMicroX files | Import and export `.amgp` layouts (game controller profiles) |
+| Macros tab | A library of named macros: a step builder with drag-to-reorder, mouse hold and release steps, live recording with timing, 3-second test playback, Simplify, a repeat count. Bind one with Add action, then Saved macro |
+| Profile files | Export to `.padloom` (with the macros it uses, button setup and auto-switch rules, each optional) or AntiMicroX `.amgp`. Import takes either; double-click a `.padloom` file to import it |
 | Auto-switch | A per-app profile follows the foreground exe |
-| App | Tray icon, close to tray, start minimized, launch at sign-in, polling from 125 to 1000 Hz |
+| App | Custom title bar and scroll bars, tray icon, start in tray, minimize and close to tray, launch at sign-in, polling from 125 to 1000 Hz |
 
 On PlayStation controllers, the touchpad click and the mute button aren't named by Windows. Select the button, click **Learn button** and press it once.
 
@@ -62,7 +62,8 @@ The script bumps the version, runs the tests, builds the app and then `PadloomSe
 
 | Flag | Effect |
 |---|---|
-| `--minimized` | Start in the tray |
+| `--minimized` | Start in the tray (this launch only) |
+| `--import <file>` | Import a `.padloom` or `.amgp` file, handing it to the running copy if there is one |
 | `--uninstall [--quiet]` | Remove an installed copy (what Apps & Features runs) |
 | `--check-update` | Print whether a newer release exists |
 | `--update-now [--no-relaunch]` | Download, verify and install the latest release without opening the window |

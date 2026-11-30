@@ -8,6 +8,11 @@ pub fn root() -> PathBuf {
     base.join("Padloom")
 }
 
+/// A profile file waiting to be imported (written by `--import`, picked up by the running window).
+pub fn pending_import_path() -> PathBuf {
+    root().join("pending_import.txt")
+}
+
 pub fn profiles_dir() -> PathBuf {
     root().join("profiles")
 }

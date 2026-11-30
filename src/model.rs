@@ -526,6 +526,7 @@ pub struct Config {
     pub rules: Vec<AutoRule>,
     pub start_minimized: bool,
     pub close_to_tray: bool,
+    pub minimize_to_tray: bool,
     pub launch_at_startup: bool,
     pub poll_hz: u32,
     /// Last controller family seen, so the diagram matches it when no controller is connected.
@@ -638,6 +639,7 @@ impl Default for Config {
             rules: Vec::new(),
             start_minimized: false,
             close_to_tray: true,
+            minimize_to_tray: false,
             launch_at_startup: false,
             poll_hz: 250,
             last_kind: ControllerKind::Xbox,

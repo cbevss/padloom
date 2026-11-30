@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod amgp;
+mod bundle;
 mod engine;
 mod icon;
 mod keys;
@@ -152,6 +153,13 @@ fn main() -> eframe::Result<()> {
     }
     updater::cleanup_old();
 
+    // Double-clicked .padloom file: hand it to the running copy (or this one) through a drop file.
+    let importing = args.iter().position(|a| a == "--import").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    if let Some(path) = &importing {
+        let _ = std::fs::create_dir_all(storage::root());
+        let _ = std::fs::write(storage::pending_import_path(), path.to_string_lossy().as_bytes());
+    }
+
     let Some(_instance) = platform::SingleInstance::acquire() else {
         platform::show_window(platform::find_main_window());
         return Ok(());
@@ -167,10 +175,12 @@ fn main() -> eframe::Result<()> {
     if !profiles.iter().any(|p| p.name == config.active_profile) {
         config.active_profile = profiles[0].name.clone();
     }
-    if args.iter().any(|a| a == "--minimized") {
-        config.start_minimized = true;
+    // --minimized (used by the sign-in entry) hides this launch only; it must not change the saved setting.
+    let start_hidden = importing.is_none() && (config.start_minimized || args.iter().any(|a| a == "--minimized"));
+    if config.launch_at_startup {
+        // Keep the sign-in entry pointing at this exe (it moves when an installer replaces an old download).
+        let _ = platform::set_launch_at_startup(true);
     }
-    let start_hidden = config.start_minimized;
     let shared = Shared::new(profiles, config, storage::load_macros());
     let _engine = engine::spawn(shared.clone());
     {
@@ -178,10 +188,12 @@ fn main() -> eframe::Result<()> {
         platform::listen_for_quit(move || shutdown_and_exit(&s));
     }
     platform::refresh_installed_version(updater::current_version());
+    platform::register_file_type();
 
     let icon_size = 64;
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
+        .with_decorations(false)
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([1040.0, 640.0])
         .with_icon(egui::IconData { rgba: icon::render(icon_size), width: icon_size, height: icon_size });

@@ -59,8 +59,23 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.interact_size = Vec2::new(36.0, 30.0);
     style.spacing.slider_width = 200.0;
     style.spacing.combo_width = 160.0;
-    style.spacing.scroll.bar_width = 6.0;
-    style.spacing.scroll.floating = true;
+    // Thin floating scroll bars: a faint 3 px line at rest that widens to an 8 px pill on hover.
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 8.0,
+        floating_width: 3.0,
+        floating_allocated_width: 0.0,
+        handle_min_length: 28.0,
+        bar_inner_margin: 4.0,
+        bar_outer_margin: 3.0,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.55,
+        dormant_handle_opacity: 0.16,
+        active_handle_opacity: 0.32,
+        interact_handle_opacity: 0.6,
+    };
 
     let v = &mut style.visuals;
     *v = egui::Visuals::dark();

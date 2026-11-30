@@ -5,14 +5,16 @@ mod game_macros;
 mod macros;
 mod overlay;
 mod setup;
+mod chrome;
 mod theme;
+mod transfer;
 
 pub use overlay::run_overlay;
 
 use crate::engine::{Shared, Status};
 use crate::model::*;
 use crate::updater::{self, SharedUpdate, UpdateState};
-use crate::{amgp, icon, platform, storage, tray};
+use crate::{icon, platform, storage, tray};
 use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2, vec2};
 use editor::Capture;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -32,6 +34,9 @@ enum Page {
     Settings,
 }
 
+/// Width of the navigation column; the title bar matches it.
+const SIDEBAR_W: f32 = 224.0;
+
 pub struct App {
     shared: Arc<Shared>,
     hwnd: Arc<AtomicIsize>,
@@ -47,6 +52,10 @@ pub struct App {
     dirty_since: Option<Instant>,
     first_frame: bool,
     start_hidden: bool,
+    /// Until this instant, keep the window hidden at startup (eframe re-shows it after the first paint).
+    hide_until: Option<Instant>,
+    tray_retry: Option<Instant>,
+    tray_tries: u32,
     new_name: String,
     rename: Option<(String, String)>,
     toast: Option<(String, Instant, bool)>,
@@ -58,6 +67,8 @@ pub struct App {
     setup: Option<setup::SetupWizard>,
     game_sel: usize,
     overlay_proc: overlay::OverlayProc,
+    export_dlg: Option<transfer::ExportDialog>,
+    import_checked: Option<Instant>,
 }
 
 pub struct SnapshotJob {
@@ -66,6 +77,7 @@ pub struct SnapshotJob {
     selected: Element,
     frame: u32,
     setup: bool,
+    export: bool,
 }
 
 impl SnapshotJob {
@@ -78,11 +90,12 @@ impl SnapshotJob {
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
+            "export" => (Page::Profiles, Element::Button(Btn::A)),
             "stick" => (Page::Controller, Element::Stick(Side::Left)),
             "trigger" => (Page::Controller, Element::Trigger(Side::Right)),
             _ => (Page::Controller, Element::Button(Btn::A)),
         };
-        Self { path, page, selected, frame: 0, setup: view == "setup" }
+        Self { path, page, selected, frame: 0, setup: view == "setup", export: view == "export" }
     }
 }
 
@@ -108,6 +121,9 @@ impl App {
             if j.setup {
                 let kind = app.shared.config().last_kind;
                 app.setup = Some(setup::SetupWizard::new(kind, Vec::new()));
+            }
+            if j.export {
+                app.export_dlg = Some(transfer::ExportDialog::new(&app.edit.name.clone()));
             }
         }
         app
@@ -146,6 +162,8 @@ impl App {
             setup: None,
             game_sel: 0,
             overlay_proc: overlay::OverlayProc::default(),
+            export_dlg: None,
+            import_checked: None,
             shared,
             hwnd,
             tray,
@@ -160,6 +178,9 @@ impl App {
             dirty_since: None,
             first_frame: true,
             start_hidden,
+            hide_until: None,
+            tray_retry: None,
+            tray_tries: 0,
             new_name: String::new(),
             rename: None,
             toast: None,
@@ -229,7 +250,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::SidePanel::left("nav").exact_width(224.0).resizable(false).frame(egui::Frame::none().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(14.0, 18.0))).show(ctx, |ui| {
+        egui::SidePanel::left("nav").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::none().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(14.0, 18.0))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(34.0)));
                 ui.vertical(|ui| {
@@ -334,52 +355,6 @@ impl App {
                 }
             }
         });
-    }
-
-    fn import_amgp(&mut self, cfg: &mut Config) {
-        let Some(path) = platform::open_amgp_dialog(self.hwnd.load(Ordering::Relaxed)) else { return };
-        let text = match std::fs::read(&path) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) => return self.notify(format!("Can't read {}: {e}", path.display()), true),
-        };
-        let names = self.profile_names();
-        let base = amgp::profile_name_from_path(&path);
-        match amgp::import(&text, &unique_name(&names, &base)) {
-            Ok(r) => {
-                let name = match &r.controller_name {
-                    Some(c) => {
-                        self.notify(format!("Importing layout made for {c}"), false);
-                        r.profile.name.clone()
-                    }
-                    None => r.profile.name.clone(),
-                };
-                if let Err(e) = storage::save_profile(&r.profile) {
-                    return self.notify(format!("Could not save: {e}"), true);
-                }
-                self.shared.put_profile(r.profile);
-                self.switch_profile(cfg, &name);
-                if r.warnings.is_empty() {
-                    self.notify(format!("Imported {name}"), false);
-                } else {
-                    self.notify(format!("Imported {name} with {} note(s): {}", r.warnings.len(), r.warnings.join("; ")), false);
-                }
-            }
-            Err(e) => self.notify(e, true),
-        }
-    }
-
-    fn export_amgp(&mut self, name: &str, status: &Status) {
-        let prof = if name == self.edit.name { Some(self.edit.clone()) } else { self.shared.profiles.lock().ok().and_then(|m| m.get(name).map(|p| (**p).clone())) };
-        let Some(prof) = prof else { return };
-        let default = format!("{name}.gamecontroller.amgp");
-        let Some(path) = platform::save_amgp_dialog(self.hwnd.load(Ordering::Relaxed), &default) else { return };
-        let lib = self.shared.macros.lock().map(|m| m.clone()).unwrap_or_default();
-        let ex = amgp::export(&prof, status.pads.first().map(|p| p.name.as_str()), &lib);
-        match std::fs::write(&path, ex.xml) {
-            Ok(()) if ex.warnings.is_empty() => self.notify(format!("Exported {}", path.display()), false),
-            Ok(()) => self.notify(format!("Exported with {} note(s): {}", ex.warnings.len(), ex.warnings.join("; ")), false),
-            Err(e) => self.notify(format!("Could not write file: {e}"), true),
-        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui, title: &str, cfg: &mut Config) {
@@ -606,7 +581,7 @@ impl App {
         }
     }
 
-    fn profiles_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
+    fn profiles_page(&mut self, ctx: &egui::Context, cfg: &mut Config, _status: &Status) {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Profiles", cfg);
             let names = self.profile_names();
@@ -637,12 +612,12 @@ impl App {
                             let _ = std::fs::create_dir_all(&dir);
                             platform::open_folder(&dir);
                         }
-                        if ui.button("Import .amgp").on_hover_text("Import an AntiMicroX layout").clicked() {
-                            self.import_amgp(cfg);
+                        if ui.add(ghost_button("Import")).on_hover_text("Import a .padloom or AntiMicroX .amgp profile").clicked() {
+                            self.import_dialog(cfg);
                         }
                     });
                 });
-                ui.label(RichText::new("Import and export use AntiMicroX's .amgp format, so layouts move between both apps.").size(12.0).color(FAINT));
+                ui.label(RichText::new("Export as .padloom to keep everything, or as .amgp to open the layout in AntiMicroX. Import takes either.").size(12.0).color(FAINT));
             });
             ui.add_space(12.0);
 
@@ -682,8 +657,8 @@ impl App {
                                 if names.len() > 1 && ui.add(egui::Button::new(RichText::new("Delete").color(DANGER)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))).clicked() {
                                     self.delete_profile(cfg, name);
                                 }
-                                if ui.add(ghost_button("Export")).on_hover_text("Save as an AntiMicroX .amgp file").clicked() {
-                                    self.export_amgp(name, status);
+                                if ui.add(ghost_button("Export")).on_hover_text("Save this profile to a file").clicked() {
+                                    self.export_dlg = Some(transfer::ExportDialog::new(name));
                                 }
                                 if ui.add(ghost_button("Duplicate")).clicked() {
                                     let src = if active { Some(self.edit.clone()) } else { self.shared.profiles.lock().ok().and_then(|m| m.get(name).map(|p| (**p).clone())) };
@@ -821,14 +796,15 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "App");
                     let before = cfg.launch_at_startup;
-                    toggle_row(ui, "Launch at sign-in", "Starts minimized to the tray", &mut cfg.launch_at_startup);
+                    toggle_row(ui, "Launch at sign-in", "Starts with Windows, straight into the tray", &mut cfg.launch_at_startup);
                     if before != cfg.launch_at_startup {
                         if let Err(e) = platform::set_launch_at_startup(cfg.launch_at_startup) {
                             cfg.launch_at_startup = before;
                             self.notify(e, true);
                         }
                     }
-                    toggle_row(ui, "Start minimized", "Open straight to the tray", &mut cfg.start_minimized);
+                    toggle_row(ui, "Start in tray", "Opening Padloom puts it in the tray instead of showing the window", &mut cfg.start_minimized);
+                    toggle_row(ui, "Minimize to tray", "The minimize button hides Padloom to the tray instead of the taskbar", &mut cfg.minimize_to_tray);
                     toggle_row(ui, "Close to tray", "The close button hides the window and mapping keeps running", &mut cfg.close_to_tray);
                     if let Some(e) = &self.tray_error {
                         ui.label(RichText::new(format!("Tray icon unavailable: {e}")).size(12.0).color(DANGER));
@@ -928,13 +904,48 @@ impl eframe::App for App {
         }
         if self.first_frame {
             self.first_frame = false;
-            if self.start_hidden && self.tray.is_some() {
+            platform::style_window(self.hwnd.load(Ordering::Relaxed), [0x34, 0x39, 0x4C]);
+            if self.start_hidden {
+                self.hide_until = Some(Instant::now() + Duration::from_millis(1500));
+            }
+        }
+        // At sign-in the taskbar may not exist yet, so tray creation can fail: retry for about a minute.
+        if self.tray.is_none() && self.snapshot.is_none() && self.tray_tries < 30 && self.tray_retry.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.tray_tries += 1;
+            self.tray_retry = Some(Instant::now());
+            match tray::create(self.shared.clone(), self.hwnd.clone(), ctx.clone()) {
+                Ok(t) => {
+                    self.tray = Some(t);
+                    self.tray_error = None;
+                    if self.start_hidden && self.tray_tries > 1 {
+                        self.hide_until = Some(Instant::now() + Duration::from_millis(800));
+                    }
+                }
+                Err(e) => self.tray_error = Some(e),
+            }
+        }
+        if let Some(until) = self.hide_until {
+            if self.tray.is_none() && self.tray_tries >= 30 {
+                // No tray icon to come back from: never leave the window unreachable.
+                self.hide_until = None;
+            } else if Instant::now() >= until {
+                self.hide_until = None;
+            } else if self.tray.is_some() {
                 platform::hide_window(self.hwnd.load(Ordering::Relaxed));
+                ctx.request_repaint_after(Duration::from_millis(16));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
 
         let mut cfg = self.shared.config();
         let before = cfg.clone();
+
+        if cfg.minimize_to_tray && self.tray.is_some() && ctx.input(|i| i.viewport().minimized) == Some(true) {
+            self.flush_save(true);
+            self.flush_macros(true);
+            platform::hide_window(self.hwnd.load(Ordering::Relaxed));
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) {
             if cfg.close_to_tray && self.tray.is_some() {
@@ -981,6 +992,7 @@ impl eframe::App for App {
             }
         }
 
+        self.title_bar(ctx);
         self.sidebar(ctx, &mut cfg, &status);
         match self.page {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
@@ -991,6 +1003,9 @@ impl eframe::App for App {
             Page::AutoSwitch => self.auto_page(ctx, &mut cfg, &status),
             Page::Settings => self.settings_page(ctx, &mut cfg),
         }
+        self.export_dialog_ui(ctx, &cfg, &status);
+        self.edge_resize(ctx);
+        self.poll_pending_import(&mut cfg);
         self.toast_ui(ctx);
 
         if !self.overlay_proc.supervise(cfg.overlay.enabled && self.snapshot.is_none()) {

@@ -303,11 +303,13 @@ impl App {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        let palette: [(&str, MacroStep); 8] = [
+                        let palette: [(&str, MacroStep); 10] = [
                             ("+ Tap key", MacroStep::Tap { vk: 0x20 }),
                             ("+ Hold key", MacroStep::Down { vk: 0x10 }),
                             ("+ Release key", MacroStep::Up { vk: 0x10 }),
                             ("+ Click", MacroStep::Tap { vk: 0x01 }),
+                            ("+ Mouse hold", MacroStep::Down { vk: 0x01 }),
+                            ("+ Mouse release", MacroStep::Up { vk: 0x01 }),
                             ("+ Scroll", MacroStep::Wheel { dir: WheelDir::Down, notches: 1 }),
                             ("+ Move mouse", MacroStep::Move { dx: 50, dy: 0 }),
                             ("+ Wait", MacroStep::Wait { ms: 100 }),

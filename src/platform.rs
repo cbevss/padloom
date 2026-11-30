@@ -72,7 +72,9 @@ impl SingleInstance {
     /// Returns None when another instance already owns the mutex.
     pub fn acquire() -> Option<Self> {
         unsafe {
-            let name = wide("Local\\PadloomSingleInstance");
+            // PADLOOM_TEST_INSTANCE lets a dev build run beside the installed copy.
+            let suffix = std::env::var("PADLOOM_TEST_INSTANCE").unwrap_or_default();
+            let name = wide(&format!("Local\\PadloomSingleInstance{suffix}"));
             let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
             if h.is_null() {
                 return Some(Self(h));
@@ -109,6 +111,24 @@ pub fn show_window(hwnd: isize) {
             ShowWindow(h, SW_RESTORE);
         }
         SetForegroundWindow(h);
+    }
+}
+
+/// Rounded Windows 11 corners, a border in the app's colour and the system shadow for the frameless window.
+pub fn style_window(hwnd: isize, border_rgb: [u8; 3]) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    use windows_sys::Win32::UI::Controls::MARGINS;
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let h = hwnd as HWND;
+        let corner = DWMWCP_ROUND;
+        DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const _ as *const _, std::mem::size_of_val(&corner) as u32);
+        let colour: u32 = border_rgb[0] as u32 | (border_rgb[1] as u32) << 8 | (border_rgb[2] as u32) << 16;
+        DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &colour as *const _ as *const _, 4);
+        let m = MARGINS { cxLeftWidth: 1, cxRightWidth: 1, cyTopHeight: 1, cyBottomHeight: 1 };
+        DwmExtendFrameIntoClientArea(h, &m);
     }
 }
 
@@ -157,16 +177,14 @@ pub fn wait_for_pid(pid: u32, timeout_ms: u32) {
     }
 }
 
-const AMGP_FILTER: &str = "AntiMicroX profile (*.amgp)\0*.amgp\0All files (*.*)\0*.*\0\0";
-
-fn file_dialog(save: bool, owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
+fn file_dialog(save: bool, owner: isize, default_name: &str, filter: &str, ext: &str) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let filter: Vec<u16> = AMGP_FILTER.encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
     let mut buf = [0u16; 1024];
     for (i, c) in default_name.encode_utf16().take(buf.len() - 1).enumerate() {
         buf[i] = c;
     }
-    let ext = wide("amgp");
+    let ext = wide(ext);
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner as HWND;
@@ -183,12 +201,78 @@ fn file_dialog(save: bool, owner: isize, default_name: &str) -> Option<std::path
     Some(std::path::PathBuf::from(OsString::from_wide(&buf[..len])))
 }
 
-pub fn open_amgp_dialog(owner: isize) -> Option<std::path::PathBuf> {
-    file_dialog(false, owner, "")
+/// Opens either profile format.
+pub fn open_profile_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp)\0*.padloom;*.amgp\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0All files (*.*)\0*.*\0\0", "padloom")
+}
+
+pub fn save_padloom_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
+    file_dialog(true, owner, default_name, "Padloom profile (*.padloom)\0*.padloom\0\0", "padloom")
 }
 
 pub fn save_amgp_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
-    file_dialog(true, owner, default_name)
+    file_dialog(true, owner, default_name, "AntiMicroX profile (*.amgp)\0*.amgp\0\0", "amgp")
+}
+
+fn set_reg_string(root: HKEY, path: &str, name: Option<&str>, value: &str) -> bool {
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        let p = wide(path);
+        if RegCreateKeyExW(root, p.as_ptr(), 0, std::ptr::null(), 0, KEY_SET_VALUE, std::ptr::null(), &mut key, std::ptr::null_mut()) != ERROR_SUCCESS {
+            return false;
+        }
+        let n = name.map(wide);
+        let v = wide(value);
+        let rc = RegSetValueExW(key, n.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32);
+        RegCloseKey(key);
+        rc == ERROR_SUCCESS
+    }
+}
+
+fn read_reg_string(root: HKEY, path: &str) -> Option<String> {
+    unsafe {
+        let p = wide(path);
+        let mut buf = [0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        if RegGetValueW(root, p.as_ptr(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size) != ERROR_SUCCESS {
+            return None;
+        }
+        let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+const FILE_CLASS: &str = "Padloom.Profile";
+
+/// Makes double-clicking a .padloom file open it in this (installed) copy. Per user, no admin needed.
+pub fn register_file_type() {
+    if !is_installed_copy() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.display().to_string();
+    let classes = "Software\\Classes";
+    let command = format!("\"{exe}\" --import \"%1\"");
+    if read_reg_string(HKEY_CURRENT_USER, &format!("{classes}\\{FILE_CLASS}\\shell\\open\\command")).as_deref() == Some(command.as_str()) {
+        return;
+    }
+    let ok = set_reg_string(HKEY_CURRENT_USER, &format!("{classes}\\.padloom"), None, FILE_CLASS)
+        & set_reg_string(HKEY_CURRENT_USER, &format!("{classes}\\{FILE_CLASS}"), None, "Padloom profile")
+        & set_reg_string(HKEY_CURRENT_USER, &format!("{classes}\\{FILE_CLASS}\\DefaultIcon"), None, &format!("\"{exe}\",0"))
+        & set_reg_string(HKEY_CURRENT_USER, &format!("{classes}\\{FILE_CLASS}\\shell\\open\\command"), None, &command);
+    if ok {
+        unsafe { windows_sys::Win32::UI::Shell::SHChangeNotify(windows_sys::Win32::UI::Shell::SHCNE_ASSOCCHANGED as i32, 0, std::ptr::null(), std::ptr::null()) };
+    }
+}
+
+fn unregister_file_type() {
+    unsafe {
+        for k in ["Software\\Classes\\.padloom", "Software\\Classes\\Padloom.Profile"] {
+            let k = wide(k);
+            RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr());
+        }
+        windows_sys::Win32::UI::Shell::SHChangeNotify(windows_sys::Win32::UI::Shell::SHCNE_ASSOCCHANGED as i32, 0, std::ptr::null(), std::ptr::null());
+    }
 }
 
 pub fn open_url(url: &str) {
@@ -288,6 +372,7 @@ pub fn uninstall(quiet: bool) -> i32 {
         }
     }
     let _ = set_launch_at_startup(false);
+    unregister_file_type();
     unsafe {
         let k = wide(UNINSTALL_KEY);
         RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr());
