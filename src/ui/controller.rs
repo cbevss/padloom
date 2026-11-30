@@ -716,16 +716,14 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, k
         let [sx, sy] = if opts.move_sticks { snap.sticks[side.idx()] } else { [0.0, 0.0] };
         let travel = mm((lay.stick_well - lay.stick_cap).max(0.6) + 0.8);
         let cap_c = c + vec2(sx, -sy) * travel;
-        let r = mm(lay.stick_cap);
+        // Sticks never glow: tilting moves the cap, clicking pushes it in slightly.
+        let pushed = snap.buttons[click.index()];
+        let r = mm(lay.stick_cap) * if pushed { 0.9 } else { 1.0 };
         painter.circle_filled(cap_c + vec2(0.0, mm(0.6)), r, Color32::from_black_alpha(90));
         painter.circle_filled(cap_c, r, pal.cap);
         painter.circle_filled(cap_c, r * 0.74, pal.cap_inner);
         painter.circle_stroke(cap_c - vec2(0.0, 0.7), r - 1.0, Stroke::new(1.0_f32, Color32::from_white_alpha(18)));
-        let h = Hit::Circle(c, well);
-        glow(&painter, Element::Stick(side), &h);
-        hits.push((Element::Stick(side), h));
-        let click_level = flash(&ctx, opts.slot, Element::Button(click), if snap.buttons[click.index()] { 1.0 } else { 0.0 });
-        light(&painter, &Hit::Circle(cap_c, r * 0.74), click_level, opts.glow);
+        hits.push((Element::Stick(side), Hit::Circle(c, well)));
     }
 
     // Button setup: a pulsing teal ring around the button being asked for.

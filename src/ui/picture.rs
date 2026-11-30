@@ -78,6 +78,68 @@ fn pixels(ctx: &egui::Context, model: PictureModel, pic: &Picture) -> Option<Arc
     px
 }
 
+/// The stick cap as its own image (a disc of the marked size, taken from the picture), the area it
+/// covers (fractions of the picture), and the colour around it, used to fill the gap when it moves.
+fn stick_sprite(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &Mark) -> Option<(Rect, egui::TextureHandle, Color32)> {
+    let id = egui::Id::new(("picture_stick", model, pic.version, key.to_string()));
+    if let Some(v) = ctx.data(|d| d.get_temp::<Option<(Rect, egui::TextureHandle, Color32)>>(id)) {
+        return v;
+    }
+    let made = pixels(ctx, model, pic).and_then(|img| {
+        let (w, h) = img.dimensions();
+        let (cx, cy, r) = (m.x * w as f32, m.y * h as f32, (m.r * w as f32).max(3.0));
+        let x0 = (cx - r).floor().max(0.0) as u32;
+        let y0 = (cy - r).floor().max(0.0) as u32;
+        let x1 = ((cx + r).ceil() as u32).min(w - 1);
+        let y1 = ((cy + r).ceil() as u32).min(h - 1);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+        let mut rgba = Vec::with_capacity((bw * bh * 4) as usize);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let px = img.get_pixel(x, y);
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let a = (r + 0.5 - d).clamp(0.0, 1.0);
+                rgba.extend_from_slice(&[px[0], px[1], px[2], (px[3] as f32 * a) as u8]);
+            }
+        }
+        // Colour just outside the cap (the stick well / body), by median.
+        let mut ch: [Vec<u8>; 3] = Default::default();
+        let outer = r * 1.3;
+        let (ox0, oy0) = ((cx - outer).max(0.0) as u32, (cy - outer).max(0.0) as u32);
+        let (ox1, oy1) = (((cx + outer) as u32).min(w - 1), ((cy + outer) as u32).min(h - 1));
+        for y in oy0..=oy1 {
+            for x in ox0..=ox1 {
+                let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                let px = img.get_pixel(x, y);
+                if d >= r * 1.04 && d <= outer && px[3] > 200 {
+                    for c in 0..3 {
+                        ch[c].push(px[c]);
+                    }
+                }
+            }
+        }
+        let fill = if ch[0].is_empty() {
+            Color32::from_rgb(20, 21, 24)
+        } else {
+            let med = |v: &mut Vec<u8>| {
+                v.sort_unstable();
+                v[v.len() / 2]
+            };
+            let (r_, g_, b_) = (med(&mut ch[0]), med(&mut ch[1]), med(&mut ch[2]));
+            Color32::from_rgb(r_, g_, b_)
+        };
+        let ci = egui::ColorImage::from_rgba_unmultiplied([bw as usize, bh as usize], &rgba);
+        let tex = ctx.load_texture(format!("stick-{}-{key}-{}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR);
+        let area = Rect::from_min_size(Pos2::new(x0 as f32 / w as f32, y0 as f32 / h as f32), vec2(bw as f32 / w as f32, bh as f32 / h as f32));
+        Some((area, tex, fill))
+    });
+    ctx.data_mut(|d| d.insert_temp(id, made.clone()));
+    made
+}
+
 /// The shape of the button under a mark, as a white mask texture plus the area it covers
 /// (fractions of the picture). Grown from the colour at the middle of the mark, stopping at the
 /// button's outline; holes such as printed symbols are filled in.
@@ -114,13 +176,31 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
         let (c, r) = spot(img, m);
         let a = element_active(set, snap, e);
         if let Element::Stick(s) = e {
-            if opts.move_sticks {
-                let [sx, sy] = snap.sticks[s.idx()];
-                if sx.abs() > 0.05 || sy.abs() > 0.05 {
-                    let dot = c + vec2(sx, -sy) * r * 0.55;
-                    p.circle_filled(dot, (r * 0.28).max(3.0), opts.glow.gamma_multiply(0.85));
+            // Sticks never glow. Tilting moves the cap; clicking (L3/R3) pushes it in slightly.
+            let [sx, sy] = if opts.move_sticks { snap.sticks[s.idx()] } else { [0.0, 0.0] };
+            let click = if s == Side::Left { Btn::LStick } else { Btn::RStick };
+            let pushed = snap.buttons[click.index()];
+            if sx.abs() > 0.02 || sy.abs() > 0.02 || pushed {
+                if let Some((area, sprite, fill)) = stick_sprite(ui.ctx(), model, pic, &pictures::element_key(e), m) {
+                    // Cover the cap where it sits in the picture with the colour around it, then draw it moved.
+                    p.circle_filled(c, r * 1.08, fill);
+                    let scale = if pushed { 0.9 } else { 1.0 };
+                    let size = vec2(area.width() * img.width(), area.height() * img.height()) * scale;
+                    let centre = c + vec2(sx, -sy) * r * 0.32;
+                    p.circle_filled(centre + vec2(0.0, r * 0.06), size.x * 0.5, Color32::from_black_alpha(70));
+                    p.image(sprite.id(), Rect::from_center_size(centre, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
             }
+            if opts.target == Some(e) {
+                let t = ui.input(|i| i.time) as f32;
+                let pulse = 0.5 + 0.5 * (t * 4.0).sin();
+                p.circle_stroke(c, r + 3.0 + pulse * 3.0, Stroke::new(2.0_f32, TEAL));
+                ui.ctx().request_repaint();
+            }
+            continue;
+        }
+        if matches!(e, Element::Button(Btn::LStick) | Element::Button(Btn::RStick)) {
+            continue;
         }
         let level = super::controller::flash(ui.ctx(), opts.slot, e, a);
         if level > 0.0 {
