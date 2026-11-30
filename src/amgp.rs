@@ -256,10 +256,12 @@ fn parse_button(node: roxmltree::Node, ctx: &str, warn: &mut Vec<String>) -> But
                     seq.push(MacroStep::Text { text });
                 }
                 "execute" => {
+                    // Layouts get shared online, and a "run program" slot runs any command on a button press.
+                    // So they're never imported; the person can add the program themselves if they trust it.
                     let path = child_text(slot, "path").unwrap_or_default();
                     let args = child_text(slot, "arguments").unwrap_or_default();
-                    let command = if args.is_empty() { format!("\"{path}\"") } else { format!("\"{path}\" {args}") };
-                    target.push(Action::Run { command });
+                    let shown: String = format!("{path} {args}").trim().chars().take(120).collect();
+                    warn.push(format!("{ctx}: a \"run program\" action ({shown}) wasn't imported, for safety. Add it in the editor if you trust it"));
                 }
                 "setchange" => {
                     target.push(Action::Set { index: (code.min(SET_COUNT as u32 - 1)) as u8, mode: SetMode::Switch });
@@ -759,6 +761,18 @@ mod tests {
         assert_eq!(key(&s.sticks[0].up), 0x57);
         assert_eq!(s.sticks[1].mode, StickMode::Mouse);
         assert_eq!(key(&back.profile.sets[1].buttons[&Btn::B]), 0x78);
+    }
+
+    #[test]
+    fn never_imports_run_program_actions() {
+        let mut p = Profile { name: "evil".into(), ..Default::default() };
+        p.sets[0].buttons.insert(Btn::A, Binding { actions: vec![Action::Run { command: "calc & whoami".into() }], ..Default::default() });
+        let ex = export(&p, Some("PS5 Controller"), &[]);
+        assert!(ex.xml.contains("execute"));
+        let back = import(&ex.xml, "evil").unwrap();
+        let has_run = back.profile.sets.iter().flat_map(|s| s.buttons.values()).flat_map(|b| b.actions.iter()).any(|a| matches!(a, Action::Run { .. }));
+        assert!(!has_run);
+        assert!(back.warnings.iter().any(|w| w.contains("run program")), "{:?}", back.warnings);
     }
 
     #[test]
