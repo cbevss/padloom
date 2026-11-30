@@ -80,6 +80,8 @@ pub struct Picture {
     pub marks: BTreeMap<String, Mark>,
     /// Bumped on every change so cached textures reload.
     pub version: u32,
+    /// Same picture with its plain background made transparent (same size), for the overlay.
+    pub cutout_file: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -121,6 +123,14 @@ pub fn path_of(p: &Picture) -> PathBuf {
     dir().join(&p.file)
 }
 
+/// The file to show: the background-removed copy when asked for and available, else the original.
+pub fn display_path(p: &Picture, cutout: bool) -> PathBuf {
+    match (&p.cutout_file, cutout) {
+        (Some(f), true) => dir().join(f),
+        _ => path_of(p),
+    }
+}
+
 /// Downloads an image from a link (http or https), refusing anything over 25 MB.
 pub fn download(url: &str) -> Result<Vec<u8>, String> {
     let url = url.trim();
@@ -143,40 +153,75 @@ pub fn download(url: &str) -> Result<Vec<u8>, String> {
 }
 
 pub struct Imported {
-    pub rgba: image::RgbaImage,
-    /// Where the kept area sat in the original image (x, y, width, height), after any downscale.
-    pub crop: (u32, u32, u32, u32),
+    /// The picture as imported (only resized if it was over 2400 px).
+    pub original: image::RgbaImage,
+    /// The original file's bytes and extension, kept untouched when no resize was needed.
+    pub raw: Option<(Vec<u8>, &'static str)>,
+    /// A same-size copy with the plain background made transparent, when it has one.
+    pub cutout: Option<image::RgbaImage>,
 }
 
-/// Decodes PNG/JPEG/WebP bytes, optionally removes a solid background, and trims empty margins.
-pub fn process(bytes: &[u8], remove_background: bool) -> Result<Imported, String> {
+/// Decodes PNG/JPEG/WebP bytes. The picture itself is never altered; when it sits on a plain
+/// backdrop, a separate same-size copy with that backdrop removed is made for the overlay.
+pub fn process(bytes: &[u8]) -> Result<Imported, String> {
+    let format = image::guess_format(bytes).ok();
     let img = image::load_from_memory(bytes).map_err(|_| "That isn't a PNG, JPEG or WebP image".to_string())?;
     let mut img = img.to_rgba8();
+    let mut resized = false;
     if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
         let s = MAX_SIDE as f32 / img.width().max(img.height()) as f32;
         img = image::imageops::resize(&img, (img.width() as f32 * s) as u32, (img.height() as f32 * s) as u32, image::imageops::FilterType::Lanczos3);
+        resized = true;
     }
     if img.width() < 16 || img.height() < 16 {
         return Err("That image is too small".into());
     }
-    if remove_background {
-        remove_solid_background(&mut img);
-    }
-    let crop = content_bounds(&img).ok_or("The picture is empty after removing the background. Try again with background removal off.")?;
-    let pad = 4;
-    let (x0, y0) = (crop.0.saturating_sub(pad), crop.1.saturating_sub(pad));
-    let (x1, y1) = ((crop.0 + crop.2 + pad).min(img.width()), (crop.1 + crop.3 + pad).min(img.height()));
-    let rgba = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
-    Ok(Imported { rgba, crop: (x0, y0, x1 - x0, y1 - y0) })
+    let ext = match format {
+        Some(image::ImageFormat::Png) => Some("png"),
+        Some(image::ImageFormat::Jpeg) => Some("jpg"),
+        Some(image::ImageFormat::WebP) => Some("webp"),
+        _ => None,
+    };
+    let raw = if resized { None } else { ext.map(|e| (bytes.to_vec(), e)) };
+    let mut cut = img.clone();
+    let cutout = remove_solid_background(&mut cut).then_some(cut);
+    Ok(Imported { original: img, raw, cutout })
 }
 
-/// Saves a processed picture for `model`, replacing any earlier one. Marks are cleared unless kept.
-pub fn store(pics: &mut Pictures, model: PictureModel, img: &image::RgbaImage, keep_marks: bool) -> Result<(), String> {
+/// Saves a picture for `model`, replacing any earlier one. Marks are cleared unless kept.
+pub fn store(pics: &mut Pictures, model: PictureModel, im: &Imported, keep_marks: bool) -> Result<(), String> {
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let file = format!("{}.png", model.slug());
-    img.save(dir().join(&file)).map_err(|e| format!("Could not save the picture: {e}"))?;
+    let old = pics.models.get(&model).cloned();
+    let file = match &im.raw {
+        Some((bytes, ext)) => {
+            let f = format!("{}.{ext}", model.slug());
+            std::fs::write(dir().join(&f), bytes).map_err(|e| format!("Could not save the picture: {e}"))?;
+            f
+        }
+        None => {
+            let f = format!("{}.png", model.slug());
+            im.original.save(dir().join(&f)).map_err(|e| format!("Could not save the picture: {e}"))?;
+            f
+        }
+    };
+    let cutout_file = match &im.cutout {
+        Some(c) => {
+            let f = format!("{}-cutout.png", model.slug());
+            c.save(dir().join(&f)).map_err(|e| format!("Could not save the picture: {e}"))?;
+            Some(f)
+        }
+        None => None,
+    };
+    if let Some(o) = &old {
+        for f in std::iter::once(&o.file).chain(o.cutout_file.iter()) {
+            if *f != file && Some(f) != cutout_file.as_ref() {
+                let _ = std::fs::remove_file(dir().join(f));
+            }
+        }
+    }
     let entry = pics.models.entry(model).or_default();
     entry.file = file;
+    entry.cutout_file = cutout_file;
     entry.version += 1;
     if !keep_marks {
         entry.marks.clear();
@@ -187,6 +232,9 @@ pub fn store(pics: &mut Pictures, model: PictureModel, img: &image::RgbaImage, k
 pub fn remove(pics: &mut Pictures, model: PictureModel) -> Result<(), String> {
     if let Some(p) = pics.models.remove(&model) {
         let _ = std::fs::remove_file(path_of(&p));
+        if let Some(c) = &p.cutout_file {
+            let _ = std::fs::remove_file(dir().join(c));
+        }
     }
     save(pics)
 }
@@ -196,9 +244,9 @@ fn close(a: &image::Rgba<u8>, b: [u8; 3], tol: i32) -> bool {
 }
 
 /// Flood-fills from the border through pixels matching the most common border colour and makes
-/// them transparent. Does nothing when the border isn't mostly one colour (photos, gradients) or
-/// the image already has transparency.
-pub fn remove_solid_background(img: &mut image::RgbaImage) {
+/// them transparent. Does nothing (returns false) when the border isn't mostly one colour
+/// (photos, gradients) or the image already has transparency.
+pub fn remove_solid_background(img: &mut image::RgbaImage) -> bool {
     let (w, h) = img.dimensions();
     let mut border: Vec<(u32, u32)> = Vec::new();
     for x in 0..w {
@@ -210,16 +258,16 @@ pub fn remove_solid_background(img: &mut image::RgbaImage) {
         border.push((w - 1, y));
     }
     if border.iter().filter(|&&(x, y)| img.get_pixel(x, y)[3] < 250).count() * 2 > border.len() {
-        return; // already transparent around the edges
+        return false; // already transparent around the edges
     }
     let mut counts: BTreeMap<[u8; 3], usize> = BTreeMap::new();
     for &(x, y) in &border {
         let p = img.get_pixel(x, y);
         *counts.entry([p[0] & 0xFC, p[1] & 0xFC, p[2] & 0xFC]).or_default() += 1;
     }
-    let Some((&key, &n)) = counts.iter().max_by_key(|(_, c)| **c) else { return };
+    let Some((&key, &n)) = counts.iter().max_by_key(|(_, c)| **c) else { return false };
     if n * 10 < border.len() * 7 {
-        return; // border isn't a solid colour
+        return false; // border isn't a solid colour
     }
     // Average the exact border colour within that bucket.
     let mut sum = [0u64; 3];
@@ -276,21 +324,7 @@ pub fn remove_solid_background(img: &mut image::RgbaImage) {
             }
         }
     }
-}
-
-/// Bounding box (x, y, w, h) of pixels that aren't fully transparent.
-fn content_bounds(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
-    let (w, h) = img.dimensions();
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for (x, y, p) in img.enumerate_pixels() {
-        if p[3] > 8 {
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
-        }
-    }
-    (x1 >= x0 && y1 >= y0 && x0 < w).then(|| (x0, y0, x1 - x0 + 1, y1 - y0 + 1))
+    true
 }
 
 /// Alpha mask of the button around (cx, cy): returns (x, y, width, height, alpha per pixel).
@@ -498,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn removes_solid_background_and_trims() {
+    fn keeps_the_original_and_makes_a_same_size_cutout() {
         // Dark background with a grey "controller" block and a darker panel inside it touching nothing.
         let mut img = image::RgbaImage::from_pixel(100, 60, image::Rgba([17, 17, 20, 255]));
         for y in 10..50 {
@@ -511,11 +545,15 @@ mod tests {
                 img.put_pixel(x, y, image::Rgba([20, 21, 24, 255])); // close to the background, but enclosed
             }
         }
-        let out = process(&png(&img), true).unwrap();
-        assert_eq!(out.crop, (16, 6, 68, 48));
-        assert_eq!(out.rgba.get_pixel(0, 0)[3], 0, "background is transparent");
-        assert_eq!(out.rgba.get_pixel(34, 24)[3], 255, "enclosed dark panel is kept");
-        assert_eq!(out.rgba.get_pixel(10, 10)[3], 255, "body is kept");
+        let bytes = png(&img);
+        let out = process(&bytes).unwrap();
+        assert_eq!(out.raw.as_ref().map(|r| r.0.as_slice()), Some(bytes.as_slice()), "original bytes kept untouched");
+        assert_eq!(out.original, img);
+        let cut = out.cutout.expect("plain background gives a cutout");
+        assert_eq!(cut.dimensions(), (100, 60), "same size, so button spots fit both");
+        assert_eq!(cut.get_pixel(0, 0)[3], 0, "background is transparent");
+        assert_eq!(cut.get_pixel(50, 30)[3], 255, "enclosed dark panel is kept");
+        assert_eq!(cut.get_pixel(30, 20)[3], 255, "body is kept");
     }
 
     #[test]
@@ -524,8 +562,8 @@ mod tests {
         for (x, y, p) in img.enumerate_pixels_mut() {
             *p = image::Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255]);
         }
-        let out = process(&png(&img), true).unwrap();
-        assert!(out.rgba.pixels().all(|p| p[3] == 255));
+        let out = process(&png(&img)).unwrap();
+        assert!(out.cutout.is_none(), "no plain background, no cutout");
     }
 
     #[test]
@@ -554,7 +592,7 @@ mod tests {
 
     #[test]
     fn rejects_non_images() {
-        assert!(process(b"not an image", true).is_err());
+        assert!(process(b"not an image").is_err());
     }
 
     #[test]

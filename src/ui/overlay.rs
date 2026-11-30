@@ -55,6 +55,9 @@ struct OverlayApp {
     geometry_changed: Option<Instant>,
     applied: Option<(bool, bool)>,
     parent: Option<u32>,
+    /// Focus state last frame, and whether the window was already focused when the current press began.
+    was_focused: bool,
+    press_was_focused: bool,
 }
 
 impl OverlayApp {
@@ -122,9 +125,16 @@ impl eframe::App for OverlayApp {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(bg_colour(o.background))).show(ctx, |ui| {
             let rect = ui.max_rect();
             ui.set_opacity(o.opacity.clamp(0.1, 1.0));
-            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "overlay", edge });
+            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "overlay", edge, cutout: o.remove_picture_bg });
 
-            if !o.locked {
+            // Only a focused overlay moves: the first click selects it, then drag to move or resize.
+            // A stray click while playing never shifts it.
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.press_was_focused = self.was_focused;
+            }
+            self.was_focused = focused;
+            if !o.locked && focused {
                 // Move by dragging anywhere; resize from an 8 px edge band.
                 let resp = ui.interact(rect, ui.id().with("drag"), egui::Sense::click_and_drag());
                 let edge = 8.0;
@@ -154,7 +164,7 @@ impl eframe::App for OverlayApp {
                 } else if resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
-                if resp.drag_started() {
+                if resp.drag_started() && self.press_was_focused {
                     match dir {
                         Some(d) => ctx.send_viewport_cmd(ViewportCommand::BeginResize(d)),
                         None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
@@ -207,6 +217,8 @@ pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
                 geometry_changed: None,
                 applied: None,
                 parent,
+                was_focused: false,
+                press_was_focused: false,
             }))
         }),
     )
@@ -274,7 +286,7 @@ impl App {
                     section_title(ui, "Window");
                     toggle_row(ui, "Always on top", "Stays above games in borderless or windowed mode. No window can draw over exclusive fullscreen.", &mut o.always_on_top);
                     toggle_row(ui, "Lock in place", "Locked overlays let clicks pass through to the game. Unlock to move or resize.", &mut o.locked);
-                    ui.label(RichText::new("When unlocked: drag the overlay to move it anywhere on screen, and drag an edge or corner to resize it.").size(12.0).color(MUTED));
+                    ui.label(RichText::new("When unlocked: click the overlay once to select it, then drag it anywhere on screen or drag an edge or corner to resize. Clicks on it while it isn't selected never move it.").size(12.0).color(MUTED));
                     if ui.add(ghost_button("Reset position and size")).clicked() {
                         o.reset_token = o.reset_token.wrapping_add(1);
                     }
@@ -302,6 +314,7 @@ impl App {
                         });
                     });
                     toggle_row(ui, "Move sticks", "Thumbstick caps follow your sticks", &mut o.move_sticks);
+                    toggle_row(ui, "Remove picture background", "With your own controller picture, show only the controller, not the backdrop it came on", &mut o.remove_picture_bg);
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -316,7 +329,7 @@ impl App {
                     let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * 0.62));
                     ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { Color32::from_rgb(0x12, 0x14, 0x1B) } else { bg_colour(o.background) });
                     let [r, g, b] = o.glow.rgb();
-                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "preview", edge });
+                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "preview", edge, cutout: o.remove_picture_bg });
                 });
             });
         });

@@ -435,11 +435,13 @@ pub struct PaintOpts {
     pub slot: &'static str,
     /// DualSense Edge: uses the Edge picture when the user set one.
     pub edge: bool,
+    /// Use the background-removed copy of a user picture (overlay).
+    pub cutout: bool,
 }
 
 impl Default for PaintOpts {
     fn default() -> Self {
-        Self { target: None, move_sticks: true, glow: ACCENT, slot: "main", edge: false }
+        Self { target: None, move_sticks: true, glow: ACCENT, slot: "main", edge: false, cutout: false }
     }
 }
 

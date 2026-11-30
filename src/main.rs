@@ -225,20 +225,27 @@ fn import_picture_cli(slug: Option<&str>, image: Option<&str>, marks: Option<&st
     let slug = slug.ok_or("usage: --import-picture <model> <image> [marks.json]")?;
     let model = PictureModel::ALL.into_iter().find(|m| m.slug() == slug).ok_or_else(|| format!("unknown model {slug}; use one of dualsense, dualsense-edge, dualshock4, xbox, switch-pro"))?;
     let bytes = std::fs::read(image.ok_or("missing image path")?).map_err(|e| e.to_string())?;
-    let im = pictures::process(&bytes, true)?;
+    let im = pictures::process(&bytes)?;
     let mut all = pictures::load();
-    pictures::store(&mut all, model, &im.rgba, false)?;
+    pictures::store(&mut all, model, &im, false)?;
     let mut n = 0;
     if let Some(path) = marks {
         let raw: std::collections::BTreeMap<String, [f32; 3]> = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let (cx, cy, cw, ch) = im.crop;
+        let (w, h) = im.original.dimensions();
         let entry = all.models.get_mut(&model).ok_or("picture missing after store")?;
         for (k, [x, y, r]) in raw {
-            entry.marks.insert(k, Mark { x: (x - cx as f32) / cw as f32, y: (y - cy as f32) / ch as f32, r: r / cw as f32 });
+            entry.marks.insert(k, Mark { x: x / w as f32, y: y / h as f32, r: r / w as f32 });
             n += 1;
         }
         entry.version += 1;
         pictures::save(&all)?;
     }
-    Ok(format!("{} picture saved ({}x{}, cropped at {:?}), {n} button spots", model.label(), im.rgba.width(), im.rgba.height(), im.crop))
+    Ok(format!(
+        "{} picture saved ({}x{}, original kept {}, overlay cut-out {}), {n} button spots",
+        model.label(),
+        im.original.width(),
+        im.original.height(),
+        if im.raw.is_some() { "byte for byte" } else { "resized" },
+        if im.cutout.is_some() { "made" } else { "not needed" }
+    ))
 }

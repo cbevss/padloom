@@ -655,6 +655,8 @@ pub struct OverlayCfg {
     pub locked: bool,
     pub move_sticks: bool,
     pub glow: GlowColour,
+    /// Show your own controller picture without its plain backdrop.
+    pub remove_picture_bg: bool,
     /// Bumped by "Reset position" in the app; the overlay recentres when it changes.
     pub reset_token: u32,
 }
@@ -669,6 +671,7 @@ impl Default for OverlayCfg {
             always_on_top: true,
             locked: false,
             move_sticks: true,
+            remove_picture_bg: true,
             glow: GlowColour::Violet,
             reset_token: 0,
         }

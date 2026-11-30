@@ -42,15 +42,16 @@ pub fn invalidate(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Cache>(egui::Id::new("pictures_cache")));
 }
 
-fn texture(ctx: &egui::Context, model: PictureModel, pic: &Picture) -> Option<egui::TextureHandle> {
-    let id = egui::Id::new(("picture_tex", model, pic.version, pic.file.clone()));
+fn texture(ctx: &egui::Context, model: PictureModel, pic: &Picture, cutout: bool) -> Option<egui::TextureHandle> {
+    let cutout = cutout && pic.cutout_file.is_some();
+    let id = egui::Id::new(("picture_tex", model, pic.version, pic.file.clone(), cutout));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
         return t;
     }
-    let tex = image::open(pictures::path_of(pic)).ok().map(|img| {
+    let tex = image::open(pictures::display_path(pic, cutout)).ok().map(|img| {
         let img = img.to_rgba8();
         let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-        ctx.load_texture(format!("picture-{}-{}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR)
+        ctx.load_texture(format!("picture-{}-{}-{cutout}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR)
     });
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     tex
@@ -104,7 +105,7 @@ fn mask(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &
 pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, model: PictureModel, opts: &PaintOpts) -> bool {
     let pics = cached(ui.ctx());
     let Some(pic) = pics.models.get(&model) else { return false };
-    let Some(tex) = texture(ui.ctx(), model, pic) else { return false };
+    let Some(tex) = texture(ui.ctx(), model, pic, opts.cutout) else { return false };
     let img = fit(rect, tex.size_vec2());
     let p = ui.painter_at(rect.expand(24.0));
     p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -166,9 +167,7 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, "Controller pictures");
-            ui.label(RichText::new("Use your own picture for any controller, in the Controller tab and the overlay. Import a PNG, JPEG or WebP from a file or a link, then mark the buttons so presses light up.").size(12.0).color(MUTED));
-            ui.add_space(4.0);
-            toggle_row(ui, "Remove solid background", "Makes a plain backdrop around the controller transparent when importing", &mut self.pic_ui.remove_bg);
+            ui.label(RichText::new("Use your own picture for any controller, in the Controller tab and the overlay. Import a PNG, JPEG or WebP from a file or a link, then mark the buttons so presses light up. Your picture is kept exactly as it is; if it has a plain backdrop, the overlay can show it without one (Overlay tab).").size(12.0).color(MUTED));
             ui.add_space(6.0);
             for model in PictureModel::ALL {
                 let pic = pics.models.get(&model);
@@ -177,7 +176,7 @@ impl App {
                     // Thumbnail
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::hover());
                     ui.painter().rect_filled(r, Rounding::same(6.0), CARD_HI);
-                    if let Some(tex) = pic.and_then(|p| texture(ui.ctx(), model, p)) {
+                    if let Some(tex) = pic.and_then(|p| texture(ui.ctx(), model, p, false)) {
                         ui.painter().image(tex.id(), fit(r.shrink(3.0), tex.size_vec2()), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     }
                     ui.vertical(|ui| {
@@ -242,9 +241,9 @@ impl App {
     }
 
     fn import_picture(&mut self, ctx: &egui::Context, model: PictureModel, bytes: &[u8]) {
-        let result = pictures::process(bytes, self.pic_ui.remove_bg).and_then(|im| {
+        let result = pictures::process(bytes).and_then(|im| {
             let mut all = pictures::load();
-            pictures::store(&mut all, model, &im.rgba, false)
+            pictures::store(&mut all, model, &im, false)
         });
         invalidate(ctx);
         match result {
@@ -291,7 +290,7 @@ impl App {
         let Some(mut w) = self.mark.take() else { return };
         let pics = cached(ctx);
         let Some(pic) = pics.models.get(&w.model).cloned() else { return };
-        let Some(tex) = texture(ctx, w.model, &pic) else { return };
+        let Some(tex) = texture(ctx, w.model, &pic, false) else { return };
         let kind = w.model.kind();
         let mut close = false;
         let mut save = false;
@@ -397,7 +396,6 @@ impl App {
 
 /// Settings-card state.
 pub struct PicUi {
-    pub remove_bg: bool,
     pub link_for: Option<PictureModel>,
     pub link: String,
     pub busy: bool,
@@ -406,6 +404,6 @@ pub struct PicUi {
 
 impl Default for PicUi {
     fn default() -> Self {
-        Self { remove_bg: true, link_for: None, link: String::new(), busy: false, download: Arc::default() }
+        Self { link_for: None, link: String::new(), busy: false, download: Arc::default() }
     }
 }
