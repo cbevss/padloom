@@ -84,11 +84,57 @@ const TILDE: u16 = 0xC0;
 const ENTER: u16 = 0x0D;
 const T_KEY: u16 = 0x54;
 
+const RIGHT_MOUSE: u16 = 0x02;
+const W_KEY: u16 = 0x57;
+const S_KEY: u16 = 0x53;
+const E_KEY: u16 = 0x45;
+
+fn hold(vk: u16) -> MacroStep {
+    MacroStep::Down { vk }
+}
+
+fn release(vk: u16) -> MacroStep {
+    MacroStep::Up { vk }
+}
+
+/// Rocket League Horse Dash for offline Free Play testing. Expects Right Mouse = Jump, W = Pitch Down,
+/// S = Pitch Up, E = Air Roll Right. One step per action so every timing stays editable.
+fn rl_horse_dash() -> Vec<MacroStep> {
+    vec![
+        // Opening (runs once).
+        hold(RIGHT_MOUSE),
+        wait(100), // initial jump hold
+        release(RIGHT_MOUSE),
+        hold(W_KEY),
+        wait(50), // initial pitch
+        release(W_KEY),
+        hold(E_KEY),
+        wait(50), // initial air roll
+        release(E_KEY),
+        wait(1000), // delay before the first dash
+        // S/W dash block (steps 11-24), twice.
+        MacroStep::RepeatStart { times: 2 },
+        hold(S_KEY),
+        hold(RIGHT_MOUSE),
+        wait(64), // jump with S
+        release(S_KEY),
+        release(RIGHT_MOUSE),
+        wait(64), // gap before the W dash
+        hold(W_KEY),
+        hold(RIGHT_MOUSE),
+        wait(64), // jump with W
+        release(W_KEY),
+        release(RIGHT_MOUSE),
+        wait(74), // step 23: gap before the next S dash (64 ms + 10 ms loop pause)
+        MacroStep::RepeatEnd,
+    ]
+}
+
 pub fn library() -> Vec<GamePreset> {
     vec![
         GamePreset {
             game: "Rocket League",
-            note: "Quick chat only. Uses the default keyboard quick chat (category 1-4, then message 1-4); check the order in your game's Quick Chat settings. Mechanics like flips aren't included because automating them helps in online matches.",
+            note: "Quick chat uses the default keyboard quick chat (category 1-4, then message 1-4); check the order in your game's Quick Chat settings. Horse Dash is for offline Free Play testing only; don't use automated mechanics in online matches.",
             macros: vec![
                 PresetMacro { name: "Nice shot!", description: "Compliments → Nice shot!", steps: rl_chat(2, 1) },
                 PresetMacro { name: "Great pass!", description: "Compliments → Great pass!", steps: rl_chat(2, 2) },
@@ -98,6 +144,11 @@ pub fn library() -> Vec<GamePreset> {
                 PresetMacro { name: "Need boost!", description: "Information → Need boost!", steps: rl_chat(1, 2) },
                 PresetMacro { name: "Sorry!", description: "Apologies → Sorry!", steps: rl_chat(4, 4) },
                 PresetMacro { name: "Close one!", description: "Reactions → Close one!", steps: rl_chat(3, 4) },
+                PresetMacro {
+                    name: "Horse Dash",
+                    description: "For offline Free Play testing. Expects Right Mouse = Jump, W = Pitch Down, S = Pitch Up, E = Air Roll Right. Jump, pitch and air roll once, wait 1 s, then two S/W dashes (64 ms jump holds). Experimental timings, not a guaranteed setup: if the chain breaks, try adjusting step 23 (Wait 74 ms, the gap before the next S dash) first.",
+                    steps: rl_horse_dash(),
+                },
             ],
         },
         GamePreset {
@@ -193,6 +244,96 @@ mod tests {
                 }
                 assert!(held.is_empty(), "{} / {} leaves keys held", g.game, m.name);
             }
+        }
+    }
+
+    use crate::mapping::Sink;
+    use crate::model::WheelDir;
+    use crate::output::{Control, run_steps};
+
+    /// Records key and mouse-button events; optionally cancels after N presses.
+    #[derive(Default)]
+    struct Rec {
+        events: Vec<(u16, bool)>,
+        cancel_after: Option<(usize, Control)>,
+    }
+    impl Sink for Rec {
+        fn key(&mut self, vk: u16, down: bool) {
+            self.events.push((vk, down));
+            if let Some((n, ctl)) = &self.cancel_after {
+                if self.events.iter().filter(|e| e.1).count() >= *n {
+                    ctl.cancel();
+                }
+            }
+        }
+        fn wheel(&mut self, _: WheelDir, _: i32) {}
+        fn mouse_move(&mut self, _: i32, _: i32) {}
+        fn mouse_abs(&mut self, _: f32, _: f32) {}
+        fn text(&mut self, _: &str) {}
+        fn run(&mut self, _: &str) {}
+        fn run_macro(&mut self, _: &[MacroStep]) {}
+        fn run_macro_ref(&mut self, _: &str) {}
+    }
+
+    fn nothing_held(events: &[(u16, bool)]) -> bool {
+        let mut held: Vec<u16> = Vec::new();
+        for (vk, down) in events {
+            if *down {
+                held.push(*vk);
+            } else {
+                held.retain(|v| v != vk);
+            }
+        }
+        held.is_empty()
+    }
+
+    fn horse_dash() -> PresetMacro {
+        library()
+            .into_iter()
+            .find(|g| g.game == "Rocket League")
+            .and_then(|g| g.macros.into_iter().find(|m| m.name == "Horse Dash"))
+            .expect("Horse Dash preset under Rocket League")
+    }
+
+    #[test]
+    fn horse_dash_steps_in_order() {
+        use MacroStep::*;
+        let (rmb, w, s, e) = (RIGHT_MOUSE, W_KEY, S_KEY, E_KEY);
+        let expected = vec![
+            Down { vk: rmb }, Wait { ms: 100 }, Up { vk: rmb },
+            Down { vk: w }, Wait { ms: 50 }, Up { vk: w },
+            Down { vk: e }, Wait { ms: 50 }, Up { vk: e },
+            Wait { ms: 1000 },
+            RepeatStart { times: 2 },
+            Down { vk: s }, Down { vk: rmb }, Wait { ms: 64 }, Up { vk: s }, Up { vk: rmb }, Wait { ms: 64 },
+            Down { vk: w }, Down { vk: rmb }, Wait { ms: 64 }, Up { vk: w }, Up { vk: rmb }, Wait { ms: 74 },
+            RepeatEnd,
+        ];
+        assert_eq!(horse_dash().steps, expected);
+    }
+
+    #[test]
+    fn horse_dash_opening_once_block_twice_nothing_held() {
+        let m = horse_dash();
+        let mut r = Rec::default();
+        run_steps(&m.steps, &mut r, &Control::new(false));
+        let presses: Vec<u16> = r.events.iter().filter(|e| e.1).map(|e| e.0).collect();
+        let opening = [RIGHT_MOUSE, W_KEY, E_KEY];
+        let block = [S_KEY, RIGHT_MOUSE, W_KEY, RIGHT_MOUSE];
+        let expected: Vec<u16> = opening.iter().chain(block.iter()).chain(block.iter()).copied().collect();
+        assert_eq!(presses, expected, "opening once, then the S/W block exactly twice");
+        assert!(nothing_held(&r.events), "every key and mouse button released after completion");
+    }
+
+    #[test]
+    fn horse_dash_cancel_at_any_press_releases_everything() {
+        let m = horse_dash();
+        let total = m.steps.iter().filter(|s| matches!(s, MacroStep::Down { .. })).count() + 4; // block runs twice
+        for n in 1..=total {
+            let ctl = Control::new(true);
+            let mut r = Rec { cancel_after: Some((n, ctl.clone())), ..Default::default() };
+            run_steps(&m.steps, &mut r, &ctl);
+            assert!(nothing_held(&r.events), "cancel after press {n} left something held: {:?}", r.events);
         }
     }
 }
