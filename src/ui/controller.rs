@@ -52,7 +52,7 @@ pub struct PaintOpts {
 
 impl Default for PaintOpts {
     fn default() -> Self {
-        Self { target: None, move_sticks: true, glow: ACCENT, slot: "main", edge: false, cutout: false }
+        Self { target: None, move_sticks: true, glow: pal().glow, slot: "main", edge: false, cutout: false }
     }
 }
 

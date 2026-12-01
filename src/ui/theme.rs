@@ -1,19 +1,181 @@
+use crate::model::{AccentColour, InputGlow, ThemeMode};
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle, Vec2};
+use std::sync::RwLock;
 
-pub const BG: Color32 = Color32::from_rgb(0x0F, 0x11, 0x17);
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x13, 0x15, 0x1D);
-pub const CARD: Color32 = Color32::from_rgb(0x18, 0x1B, 0x25);
-pub const CARD_HI: Color32 = Color32::from_rgb(0x1F, 0x23, 0x30);
-pub const BORDER: Color32 = Color32::from_rgb(0x27, 0x2B, 0x39);
-pub const TEXT: Color32 = Color32::from_rgb(0xE7, 0xE9, 0xF0);
-pub const MUTED: Color32 = Color32::from_rgb(0x8B, 0x91, 0xA5);
-pub const FAINT: Color32 = Color32::from_rgb(0x5A, 0x60, 0x74);
-pub const ACCENT: Color32 = Color32::from_rgb(0x7C, 0x6C, 0xFF);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x3A, 0x33, 0x7A);
-pub const TEAL: Color32 = Color32::from_rgb(0x2E, 0xE6, 0xC5);
-pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x6C);
+/// Every colour the app draws with. Swapped at runtime by [`sync`] when the theme settings change.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Palette {
+    pub light: bool,
+    pub bg: Color32,
+    pub sidebar: Color32,
+    pub card: Color32,
+    pub card_hi: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub faint: Color32,
+    pub accent: Color32,
+    pub accent_dim: Color32,
+    /// Text drawn on an accent fill (primary buttons).
+    pub on_accent: Color32,
+    pub teal: Color32,
+    pub danger: Color32,
+    pub face_y: Color32,
+    /// Colour pressed inputs light up in.
+    pub glow: Color32,
+    pub hover: Color32,
+    pub hover_stroke: Color32,
+    /// Sunken areas: segmented controls, stick pads, previews.
+    pub inset: Color32,
+    /// List rows inside cards.
+    pub row: Color32,
+    /// Deepest background (text fields, picture marking area).
+    pub extreme: Color32,
+    pub toggle_off: Color32,
+    /// Key field while waiting for a key press.
+    pub capture: Color32,
+    /// Unselected mapping rows.
+    pub chip: Color32,
+    /// Raised small surfaces (update banner).
+    pub raised: Color32,
+}
 
-pub const FACE_Y: Color32 = Color32::from_rgb(0xFF, 0xC8, 0x45);
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+impl Palette {
+    /// The original look (Default theme, violet accent).
+    pub const DEFAULT: Palette = Palette {
+        light: false,
+        bg: rgb(0x0F, 0x11, 0x17),
+        sidebar: rgb(0x13, 0x15, 0x1D),
+        card: rgb(0x18, 0x1B, 0x25),
+        card_hi: rgb(0x1F, 0x23, 0x30),
+        border: rgb(0x27, 0x2B, 0x39),
+        text: rgb(0xE7, 0xE9, 0xF0),
+        muted: rgb(0x8B, 0x91, 0xA5),
+        faint: rgb(0x5A, 0x60, 0x74),
+        accent: rgb(0x7C, 0x6C, 0xFF),
+        accent_dim: rgb(0x3A, 0x33, 0x7A),
+        on_accent: Color32::WHITE,
+        teal: rgb(0x2E, 0xE6, 0xC5),
+        danger: rgb(0xFF, 0x5C, 0x6C),
+        face_y: rgb(0xFF, 0xC8, 0x45),
+        glow: rgb(0x7C, 0x6C, 0xFF),
+        hover: rgb(0x2A, 0x2F, 0x40),
+        hover_stroke: rgb(0x3A, 0x40, 0x55),
+        inset: rgb(0x12, 0x14, 0x1B),
+        row: rgb(0x14, 0x17, 0x20),
+        extreme: rgb(0x0C, 0x0E, 0x13),
+        toggle_off: rgb(0x33, 0x38, 0x4A),
+        capture: rgb(0x15, 0x2B, 0x2A),
+        chip: rgb(0x1B, 0x1E, 0x29),
+        raised: rgb(0x22, 0x26, 0x34),
+    };
+
+    /// Neutral near-black greys, no blue tint.
+    const DARK: Palette = Palette {
+        light: false,
+        bg: rgb(0x0B, 0x0B, 0x0C),
+        sidebar: rgb(0x10, 0x10, 0x11),
+        card: rgb(0x16, 0x16, 0x18),
+        card_hi: rgb(0x1E, 0x1E, 0x21),
+        border: rgb(0x2A, 0x2A, 0x2E),
+        text: rgb(0xEC, 0xEC, 0xEE),
+        muted: rgb(0x9A, 0x9A, 0xA1),
+        faint: rgb(0x64, 0x64, 0x6B),
+        hover: rgb(0x2A, 0x2A, 0x2F),
+        hover_stroke: rgb(0x3C, 0x3C, 0x42),
+        inset: rgb(0x0F, 0x0F, 0x11),
+        row: rgb(0x12, 0x12, 0x14),
+        extreme: rgb(0x07, 0x07, 0x08),
+        toggle_off: rgb(0x38, 0x38, 0x3E),
+        capture: rgb(0x13, 0x27, 0x24),
+        chip: rgb(0x19, 0x19, 0x1C),
+        raised: rgb(0x23, 0x23, 0x27),
+        ..Palette::DEFAULT
+    };
+
+    const LIGHT: Palette = Palette {
+        light: true,
+        bg: rgb(0xF4, 0xF5, 0xF8),
+        sidebar: rgb(0xEC, 0xEE, 0xF3),
+        card: rgb(0xFF, 0xFF, 0xFF),
+        card_hi: rgb(0xF0, 0xF1, 0xF6),
+        border: rgb(0xDC, 0xDF, 0xE7),
+        text: rgb(0x1B, 0x1E, 0x27),
+        muted: rgb(0x5E, 0x64, 0x75),
+        faint: rgb(0x8E, 0x94, 0xA4),
+        teal: rgb(0x0E, 0x9F, 0x86),
+        danger: rgb(0xD9, 0x34, 0x45),
+        face_y: rgb(0xA8, 0x6B, 0x00),
+        hover: rgb(0xE6, 0xE8, 0xEF),
+        hover_stroke: rgb(0xC9, 0xCD, 0xD8),
+        inset: rgb(0xEB, 0xED, 0xF2),
+        row: rgb(0xF2, 0xF3, 0xF7),
+        extreme: rgb(0xE9, 0xEB, 0xF0),
+        toggle_off: rgb(0xC5, 0xC9, 0xD4),
+        capture: rgb(0xDD, 0xF4, 0xEF),
+        chip: rgb(0xF2, 0xF3, 0xF7),
+        raised: rgb(0xE8, 0xEA, 0xF0),
+        ..Palette::DEFAULT
+    };
+
+    pub fn build(mode: ThemeMode, accent: AccentColour, glow: InputGlow) -> Palette {
+        let mut p = match mode {
+            ThemeMode::Default => Palette::DEFAULT,
+            ThemeMode::Dark => Palette::DARK,
+            ThemeMode::Light => Palette::LIGHT,
+        };
+        let [r, g, b] = accent.rgb(p.light);
+        p.accent = rgb(r, g, b);
+        p.accent_dim = if mode == ThemeMode::Default && accent == AccentColour::Violet {
+            Palette::DEFAULT.accent_dim
+        } else if p.light {
+            lerp_color(p.card, p.accent, 0.18)
+        } else {
+            lerp_color(p.bg, p.accent, 0.4)
+        };
+        p.on_accent = if luminance(p.accent) > 0.45 { rgb(0x10, 0x12, 0x18) } else { Color32::WHITE };
+        p.glow = match glow {
+            InputGlow::MatchAccent => p.accent,
+            InputGlow::Colour(c) => {
+                let [r, g, b] = c.rgb(false);
+                rgb(r, g, b)
+            }
+            InputGlow::White => Color32::WHITE,
+        };
+        p
+    }
+}
+
+/// Relative luminance (0 = black, 1 = white).
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+static PALETTE: RwLock<Palette> = RwLock::new(Palette::DEFAULT);
+
+/// The current palette.
+pub fn pal() -> Palette {
+    *PALETTE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Switches to the palette for these settings and restyles egui if anything changed.
+pub fn sync(ctx: &egui::Context, mode: ThemeMode, accent: AccentColour, glow: InputGlow) {
+    let next = Palette::build(mode, accent, glow);
+    if next == pal() {
+        return;
+    }
+    *PALETTE.write().unwrap_or_else(|e| e.into_inner()) = next;
+    apply_style(ctx);
+    ctx.request_repaint();
+}
 
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
@@ -40,11 +202,17 @@ fn load_system_fonts(fonts: &mut FontDefinitions) {
     fonts.families.insert(semibold(), fam);
 }
 
+/// Fonts and style. Called once per window at start.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     load_system_fonts(&mut fonts);
     ctx.set_fonts(fonts);
+    apply_style(ctx);
+}
 
+/// Spacing and colours from the current palette.
+fn apply_style(ctx: &egui::Context) {
+    let p = pal();
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
         (TextStyle::Heading, FontId::new(22.0, semibold())),
@@ -78,45 +246,45 @@ pub fn apply(ctx: &egui::Context) {
     };
 
     let v = &mut style.visuals;
-    *v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.extreme_bg_color = Color32::from_rgb(0x0C, 0x0E, 0x13);
-    v.faint_bg_color = CARD;
-    v.override_text_color = Some(TEXT);
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = ACCENT_DIM;
-    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    *v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = p.bg;
+    v.window_fill = p.card;
+    v.extreme_bg_color = p.extreme;
+    v.faint_bg_color = p.card;
+    v.override_text_color = Some(p.text);
+    v.hyperlink_color = p.accent;
+    v.selection.bg_fill = p.accent_dim;
+    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
     v.window_rounding = Rounding::same(12.0);
     v.menu_rounding = Rounding::same(10.0);
-    v.window_stroke = Stroke::new(1.0_f32, BORDER);
-    v.popup_shadow = egui::Shadow { offset: Vec2::new(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(120) };
+    v.window_stroke = Stroke::new(1.0_f32, p.border);
+    v.popup_shadow = egui::Shadow { offset: Vec2::new(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(if p.light { 40 } else { 120 }) };
     v.window_shadow = v.popup_shadow;
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
 
     let r = Rounding::same(8.0);
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = CARD;
-    w.noninteractive.weak_bg_fill = CARD;
-    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.noninteractive.bg_fill = p.card;
+    w.noninteractive.weak_bg_fill = p.card;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     w.noninteractive.rounding = r;
-    w.inactive.bg_fill = CARD_HI;
-    w.inactive.weak_bg_fill = CARD_HI;
-    w.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.inactive.bg_fill = p.card_hi;
+    w.inactive.weak_bg_fill = p.card_hi;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
     w.inactive.rounding = r;
-    w.hovered.bg_fill = Color32::from_rgb(0x2A, 0x2F, 0x40);
-    w.hovered.weak_bg_fill = Color32::from_rgb(0x2A, 0x2F, 0x40);
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x3A, 0x40, 0x55));
-    w.hovered.fg_stroke = Stroke::new(1.5_f32, TEXT);
+    w.hovered.bg_fill = p.hover;
+    w.hovered.weak_bg_fill = p.hover;
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.hover_stroke);
+    w.hovered.fg_stroke = Stroke::new(1.5_f32, p.text);
     w.hovered.rounding = r;
     w.hovered.expansion = 0.0;
-    w.active.bg_fill = ACCENT_DIM;
-    w.active.weak_bg_fill = ACCENT_DIM;
-    w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    w.active.fg_stroke = Stroke::new(1.5_f32, TEXT);
+    w.active.bg_fill = p.accent_dim;
+    w.active.weak_bg_fill = p.accent_dim;
+    w.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    w.active.fg_stroke = Stroke::new(1.5_f32, p.text);
     w.active.rounding = r;
     w.active.expansion = 0.0;
     w.open = w.active;
@@ -124,15 +292,16 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn card() -> egui::Frame {
+    let p = pal();
     egui::Frame::none()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(p.card)
+        .stroke(Stroke::new(1.0_f32, p.border))
         .rounding(Rounding::same(12.0))
         .inner_margin(egui::Margin::same(16.0))
 }
 
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text.to_uppercase()).size(11.0).color(FAINT).family(semibold()));
+    ui.label(egui::RichText::new(text.to_uppercase()).size(11.0).color(pal().faint).family(semibold()));
 }
 
 /// iOS-style switch.
@@ -144,7 +313,8 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let bg = lerp_color(Color32::from_rgb(0x33, 0x38, 0x4A), ACCENT, t);
+    let pl = pal();
+    let bg = lerp_color(pl.toggle_off, pl.accent, t);
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(11.0), bg);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
@@ -159,7 +329,7 @@ pub fn toggle_row(ui: &mut egui::Ui, label: &str, hint: &str, on: &mut bool) -> 
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(label);
             if !hint.is_empty() {
-                ui.label(egui::RichText::new(hint).size(12.0).color(MUTED));
+                ui.label(egui::RichText::new(hint).size(12.0).color(pal().muted));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -177,15 +347,16 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 /// Pill-style segmented control. Returns true when the selection changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
-    egui::Frame::none().fill(Color32::from_rgb(0x12, 0x14, 0x1B)).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
+    let p = pal();
+    egui::Frame::none().fill(p.inset).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (v, label) in options {
                 let sel = *value == *v;
-                let text = egui::RichText::new(*label).size(13.0).color(if sel { TEXT } else { MUTED });
+                let text = egui::RichText::new(*label).size(13.0).color(if sel { p.text } else { p.muted });
                 let btn = egui::Button::new(text)
-                    .fill(if sel { ACCENT_DIM } else { Color32::TRANSPARENT })
-                    .stroke(if sel { Stroke::new(1.0_f32, ACCENT) } else { Stroke::NONE })
+                    .fill(if sel { p.accent_dim } else { Color32::TRANSPARENT })
+                    .stroke(if sel { Stroke::new(1.0_f32, p.accent) } else { Stroke::NONE })
                     .rounding(Rounding::same(7.0))
                     .min_size(Vec2::new(0.0, 26.0));
                 if ui.add(btn).clicked() && !sel {
@@ -198,13 +369,81 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
     changed
 }
 
+/// Row of round colour swatches with a ring around the selected one. Returns true when it changed.
+pub fn swatches<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, Option<Color32>, &str)]) -> bool {
+    let mut changed = false;
+    let p = pal();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (v, colour, name) in options {
+            let sel = *value == *v;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+            let painter = ui.painter();
+            let c = rect.center();
+            if sel {
+                painter.circle_stroke(c, 13.0, Stroke::new(2.0_f32, p.text));
+            } else if resp.hovered() {
+                painter.circle_stroke(c, 13.0, Stroke::new(1.0_f32, p.hover_stroke));
+            }
+            match colour {
+                Some(col) => {
+                    painter.circle_filled(c, 9.5, *col);
+                    if col.r() > 0xF0 && col.g() > 0xF0 && col.b() > 0xF0 {
+                        painter.circle_stroke(c, 9.5, Stroke::new(1.0_f32, p.border));
+                    }
+                }
+                None => {
+                    // "Match accent": half accent, half outline.
+                    painter.circle_filled(c, 9.5, p.accent);
+                    painter.circle_stroke(c, 9.5, Stroke::new(1.5_f32, p.card));
+                    painter.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::new(11.0, semibold()), p.on_accent);
+                }
+            }
+            if resp.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
+                *value = *v;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).color(Color32::WHITE).family(semibold()))
-        .fill(ACCENT)
+    let p = pal();
+    egui::Button::new(egui::RichText::new(text.to_string()).color(p.on_accent).family(semibold()))
+        .fill(p.accent)
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(8.0))
 }
 
 pub fn ghost_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).color(MUTED)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))
+    let p = pal();
+    egui::Button::new(egui::RichText::new(text.to_string()).color(p.muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, p.border))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_theme_keeps_the_original_colours() {
+        let p = Palette::build(ThemeMode::Default, AccentColour::Violet, InputGlow::MatchAccent);
+        assert_eq!(p, Palette::DEFAULT);
+        assert_eq!(p.accent, rgb(0x7C, 0x6C, 0xFF));
+        assert_eq!(p.accent_dim, rgb(0x3A, 0x33, 0x7A));
+        assert_eq!(p.bg, rgb(0x0F, 0x11, 0x17));
+        assert_eq!(p.on_accent, Color32::WHITE);
+    }
+
+    #[test]
+    fn accent_and_glow_follow_settings() {
+        let p = Palette::build(ThemeMode::Light, AccentColour::Green, InputGlow::Colour(AccentColour::Red));
+        assert!(p.light);
+        assert_eq!(p.accent, rgb(0x1E, 0x9E, 0x5E));
+        assert_eq!(p.glow, rgb(0xFF, 0x4D, 0x6A));
+        let p = Palette::build(ThemeMode::Dark, AccentColour::Amber, InputGlow::MatchAccent);
+        assert_eq!(p.glow, p.accent);
+        assert_ne!(p.on_accent, Color32::WHITE, "dark text on a bright accent");
+        assert_eq!(Palette::build(ThemeMode::Dark, AccentColour::Blue, InputGlow::White).glow, Color32::WHITE);
+    }
 }

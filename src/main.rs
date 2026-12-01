@@ -60,6 +60,19 @@ fn main() -> eframe::Result<()> {
         let path = args.get(i + 1).cloned().unwrap_or_else(|| "padloom-ui.png".into());
         let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
         let mut cfg = model::Config::default();
+        // PADLOOM_SNAPSHOT_THEME=mode,accent[,glow], e.g. "Light,Green" or "Dark,Blue,White" (names as in Settings).
+        if let Ok(t) = std::env::var("PADLOOM_SNAPSHOT_THEME") {
+            let mut parts = t.split(',').map(str::trim);
+            if let Some(m) = parts.next().and_then(|s| model::ThemeMode::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(s))) {
+                cfg.theme = m;
+            }
+            if let Some(a) = parts.next().and_then(|s| model::AccentColour::ALL.into_iter().find(|a| a.label().eq_ignore_ascii_case(s))) {
+                cfg.accent = a;
+            }
+            if let Some(g) = parts.next().and_then(|s| model::InputGlow::all().into_iter().find(|g| g.label().eq_ignore_ascii_case(s))) {
+                cfg.input_glow = g;
+            }
+        }
         let p = if let Some(file) = args.get(i + 3).filter(|a| !a.starts_with("--")) {
             let xml = std::fs::read_to_string(file).expect("read amgp");
             amgp::import(&xml, &amgp::profile_name_from_path(std::path::Path::new(file))).expect("import amgp").profile

@@ -95,11 +95,11 @@ impl App {
             }
         }
 
-        card().stroke(egui::Stroke::new(1.0_f32, TEAL)).show(ui, |ui| {
+        card().stroke(egui::Stroke::new(1.0_f32, pal().teal)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Button setup").size(16.0).family(semibold()));
-                ui.label(RichText::new(format!("{} of {}", (w.idx + 1).min(w.steps.len()), w.steps.len())).color(MUTED));
+                ui.label(RichText::new(format!("{} of {}", (w.idx + 1).min(w.steps.len()), w.steps.len())).color(pal().muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(ghost_button("Cancel")).clicked() {
                         close = true;
@@ -107,25 +107,25 @@ impl App {
                 });
             });
             if pad.is_none() {
-                ui.label(RichText::new("Connect your controller to set up its buttons.").color(MUTED));
+                ui.label(RichText::new("Connect your controller to set up its buttons.").color(pal().muted));
                 return;
             }
             if w.idx < w.steps.len() {
                 let btn = w.steps[w.idx];
                 target = Some(Element::Button(btn));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Press").size(20.0).color(MUTED));
-                    ui.label(RichText::new(kind.label(btn)).size(20.0).family(semibold()).color(TEAL));
+                    ui.label(RichText::new("Press").size(20.0).color(pal().muted));
+                    ui.label(RichText::new(kind.label(btn)).size(20.0).family(semibold()).color(pal().teal));
                     let h = hint(kind, btn);
                     if !h.is_empty() {
-                        ui.label(RichText::new(format!("({h})")).color(FAINT));
+                        ui.label(RichText::new(format!("({h})")).color(pal().faint));
                     }
                 });
                 if w.waiting_release {
-                    ui.label(RichText::new("Got it. Let go of the button.").size(12.0).color(MUTED));
+                    ui.label(RichText::new("Got it. Let go of the button.").size(12.0).color(pal().muted));
                 }
                 if let Some(msg) = &w.warn {
-                    ui.label(RichText::new(msg).size(12.0).color(DANGER));
+                    ui.label(RichText::new(msg).size(12.0).color(pal().danger));
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Skip").on_hover_text("Keep the default for this button").clicked() {
@@ -145,7 +145,7 @@ impl App {
                 let skipped: Vec<&str> = w.steps.iter().filter(|b| !w.captured.contains_key(b)).map(|b| kind.label(*b)).collect();
                 ui.label(RichText::new(format!("Recorded {} of {} buttons.", w.captured.len(), w.steps.len())).size(16.0).family(semibold()));
                 if !skipped.is_empty() {
-                    ui.label(RichText::new(format!("Skipped (kept as they were): {}", skipped.join(", "))).size(12.0).color(MUTED));
+                    ui.label(RichText::new(format!("Skipped (kept as they were): {}", skipped.join(", "))).size(12.0).color(pal().muted));
                 }
                 ui.horizontal(|ui| {
                     if ui.add(primary_button("Save")).clicked() {

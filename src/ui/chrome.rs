@@ -20,10 +20,10 @@ impl App {
     pub(super) fn title_bar(&mut self, ctx: &egui::Context) {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        egui::TopBottomPanel::top("title_bar").exact_height(TITLE_H).frame(egui::Frame::none().fill(BG)).show_separator_line(false).show(ctx, |ui| {
+        egui::TopBottomPanel::top("title_bar").exact_height(TITLE_H).frame(egui::Frame::none().fill(pal().bg)).show_separator_line(false).show(ctx, |ui| {
             let rect = ui.max_rect();
             // The strip over the sidebar keeps the sidebar's colour so the two read as one column.
-            ui.painter().rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + super::SIDEBAR_W, rect.bottom())), 0.0, SIDEBAR);
+            ui.painter().rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + super::SIDEBAR_W, rect.bottom())), 0.0, pal().sidebar);
 
             let drag = ui.interact(rect, ui.id().with("drag"), Sense::click_and_drag());
             if drag.double_clicked() {
@@ -42,13 +42,13 @@ impl App {
                 let bg = match (b, hot, pressed) {
                     (WinBtn::Close, true, false) => Color32::from_rgb(0xE8, 0x3B, 0x4C),
                     (WinBtn::Close, true, true) => Color32::from_rgb(0xC4, 0x2B, 0x3B),
-                    (_, true, false) => CARD_HI,
-                    (_, true, true) => BORDER,
+                    (_, true, false) => pal().card_hi,
+                    (_, true, true) => pal().border,
                     _ => Color32::TRANSPARENT,
                 };
                 let p = ui.painter();
                 p.rect_filled(r, 0.0, bg);
-                let fg = if hot { TEXT } else if focused { MUTED } else { FAINT };
+                let fg = if hot { pal().text } else if focused { pal().muted } else { pal().faint };
                 let s = Stroke::new(1.0_f32, fg);
                 let c = r.center();
                 match b {

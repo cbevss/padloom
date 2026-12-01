@@ -248,7 +248,7 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
             if opts.target == Some(e) {
                 let t = ui.input(|i| i.time) as f32;
                 let pulse = 0.5 + 0.5 * (t * 4.0).sin();
-                p.circle_stroke(c, r + 3.0 + pulse * 3.0, Stroke::new(2.0_f32, TEAL));
+                p.circle_stroke(c, r + 3.0 + pulse * 3.0, Stroke::new(2.0_f32, pal().teal));
                 ui.ctx().request_repaint();
             }
             continue;
@@ -272,7 +272,7 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
         if opts.target == Some(e) {
             let t = ui.input(|i| i.time) as f32;
             let pulse = 0.5 + 0.5 * (t * 4.0).sin();
-            p.circle_stroke(c, r + 3.0 + pulse * 3.0, Stroke::new(2.0_f32, TEAL));
+            p.circle_stroke(c, r + 3.0 + pulse * 3.0, Stroke::new(2.0_f32, pal().teal));
             ui.ctx().request_repaint();
         }
     }
@@ -302,10 +302,10 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, "Controller pictures");
-            ui.label(RichText::new("Use your own picture for any controller, in the Controller tab and the overlay. Import a PNG, JPEG or WebP from a file or a link, then mark the buttons so presses light up. Your picture is kept exactly as it is; if it has a plain backdrop, the overlay can show it without one (Overlay tab).").size(12.0).color(MUTED));
+            ui.label(RichText::new("Use your own picture for any controller, in the Controller tab and the overlay. Import a PNG, JPEG or WebP from a file or a link, then mark the buttons so presses light up. Your picture is kept exactly as it is; if it has a plain backdrop, the overlay can show it without one (Overlay tab).").size(12.0).color(pal().muted));
             ui.add_space(6.0);
             if let Some(e) = index_error(ui.ctx()) {
-                ui.add(egui::Label::new(RichText::new(format!("Pictures couldn't be read: {e}")).size(12.0).color(DANGER)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("Pictures couldn't be read: {e}")).size(12.0).color(pal().danger)).wrap());
             }
             for model in PictureModel::ALL {
                 let pic = pics.models.get(&model);
@@ -313,7 +313,7 @@ impl App {
                 ui.horizontal(|ui| {
                     // Thumbnail
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::hover());
-                    ui.painter().rect_filled(r, Rounding::same(6.0), CARD_HI);
+                    ui.painter().rect_filled(r, Rounding::same(6.0), pal().card_hi);
                     let default_pic = pictures::bundled(model);
                     if let Some(tex) = texture(ui.ctx(), model, pic.unwrap_or(&default_pic), false) {
                         ui.painter().image(tex.id(), fit(r.shrink(3.0), tex.size_vec2()), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -329,14 +329,14 @@ impl App {
                                 if done == 0 { "Your picture · buttons not marked yet".to_string() } else { format!("Your picture · {done} of {total} buttons marked") }
                             }
                         };
-                        ui.label(RichText::new(status).size(12.0).color(if pic.is_some() { TEAL } else { FAINT }));
+                        ui.label(RichText::new(status).size(12.0).color(if pic.is_some() { pal().teal } else { pal().faint }));
                         if let Some(e) = pic.and_then(|p| texture_error(ui.ctx(), model, p)) {
-                            ui.add(egui::Label::new(RichText::new(e).size(11.0).color(DANGER)).wrap());
+                            ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pic.is_some() {
-                            if ui.add(egui::Button::new(RichText::new("Use default").color(DANGER)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Use default").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
                                 let mut all = (*pics).clone();
                                 match pictures::remove(&mut all, model) {
                                     Ok(()) => self.notify(format!("{} uses the default picture again", model.label()), false),
@@ -373,7 +373,7 @@ impl App {
                     if self.pic_ui.busy {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Downloading…").size(12.0).color(MUTED));
+                            ui.label(RichText::new("Downloading…").size(12.0).color(pal().muted));
                         });
                     }
                 }
@@ -443,7 +443,7 @@ impl App {
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
         });
         egui::Area::new(egui::Id::new("mark_dialog")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-            egui::Frame::none().fill(CARD).stroke(Stroke::new(1.0_f32, BORDER)).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(20.0)).show(ui, |ui| {
+            egui::Frame::none().fill(pal().card).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(20.0)).show(ui, |ui| {
                 let max = (screen.size() - vec2(120.0, 150.0)).max(vec2(320.0, 240.0));
                 let width = max.x.min(900.0);
                 ui.set_width(width);
@@ -451,28 +451,28 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("Mark buttons · {}", w.model.label())).size(17.0).family(semibold()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} / {}", (w.step + 1).min(w.steps.len()), w.steps.len())).color(MUTED));
+                        ui.label(RichText::new(format!("{} / {}", (w.step + 1).min(w.steps.len()), w.steps.len())).color(pal().muted));
                     });
                 });
                 let current = w.steps.get(w.step).copied();
                 let outlined = current == Some(Element::Button(Btn::Touchpad));
                 ui.label(match current {
-                    Some(e) if outlined => RichText::new(format!("Click the 4 corners of the {} ({} of 4)", e.label(kind), w.corners.len() + 1)).color(ACCENT).family(semibold()),
-                    Some(e) => RichText::new(format!("Click the middle of {} on the picture", e.label(kind))).color(ACCENT).family(semibold()),
-                    None => RichText::new("All done. Save to use these spots.").color(TEAL).family(semibold()),
+                    Some(e) if outlined => RichText::new(format!("Click the 4 corners of the {} ({} of 4)", e.label(kind), w.corners.len() + 1)).color(pal().accent).family(semibold()),
+                    Some(e) => RichText::new(format!("Click the middle of {} on the picture", e.label(kind))).color(pal().accent).family(semibold()),
+                    None => RichText::new("All done. Save to use these spots.").color(pal().teal).family(semibold()),
                 });
 
                 let area_h = (max.y - 140.0).min(width * tex.size_vec2().y / tex.size_vec2().x).max(200.0);
                 let (area, resp) = ui.allocate_exact_size(vec2(width, area_h), Sense::click());
                 let p = ui.painter_at(area);
-                p.rect_filled(area, Rounding::same(10.0), Color32::from_rgb(0x0C, 0x0E, 0x13));
+                p.rect_filled(area, Rounding::same(10.0), pal().extreme);
                 let img = fit(area.shrink(10.0), tex.size_vec2());
                 p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 let to_screen = |q: [f32; 2]| img.min + vec2(q[0] * img.width(), q[1] * img.height());
                 for (i, e) in w.steps.iter().enumerate() {
                     if let Some(m) = w.marks.get(&pictures::element_key(*e)) {
                         let is_cur = i == w.step;
-                        let stroke = Stroke::new(if is_cur { 2.5_f32 } else { 1.5_f32 }, if is_cur { ACCENT } else { TEAL.gamma_multiply(0.7) });
+                        let stroke = Stroke::new(if is_cur { 2.5_f32 } else { 1.5_f32 }, if is_cur { pal().accent } else { pal().teal.gamma_multiply(0.7) });
                         match &m.poly {
                             Some(poly) => {
                                 p.add(egui::Shape::closed_line(poly.iter().map(|q| to_screen(*q)).collect(), stroke));
@@ -485,15 +485,15 @@ impl App {
                     }
                 }
                 for q in &w.corners {
-                    p.circle_filled(to_screen(*q), 4.0, ACCENT);
+                    p.circle_filled(to_screen(*q), 4.0, pal().accent);
                 }
                 if w.corners.len() > 1 {
-                    p.add(egui::Shape::line(w.corners.iter().map(|q| to_screen(*q)).collect(), Stroke::new(1.5_f32, ACCENT)));
+                    p.add(egui::Shape::line(w.corners.iter().map(|q| to_screen(*q)).collect(), Stroke::new(1.5_f32, pal().accent)));
                 }
                 if let (Some(e), Some(hover)) = (current, resp.hover_pos()) {
                     if img.contains(hover) {
                         if !outlined {
-                            p.circle_stroke(hover, (w.size * img.width()).max(3.0), Stroke::new(1.5_f32, ACCENT.gamma_multiply(0.8)));
+                            p.circle_stroke(hover, (w.size * img.width()).max(3.0), Stroke::new(1.5_f32, pal().accent.gamma_multiply(0.8)));
                         }
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                         if resp.clicked() {
@@ -517,7 +517,7 @@ impl App {
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Glow size").color(MUTED));
+                    ui.label(RichText::new("Glow size").color(pal().muted));
                     let r = ui.add(egui::Slider::new(&mut w.size, 0.01..=0.12).show_value(false));
                     if r.changed() {
                         if let Some(e) = w.steps.get(w.step.min(w.steps.len().saturating_sub(1))) {

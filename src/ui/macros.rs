@@ -13,9 +13,9 @@ const TEST_DELAY: Duration = Duration::from_secs(3);
 
 fn kind_color(step: &MacroStep) -> Color32 {
     match step {
-        MacroStep::Tap { .. } | MacroStep::Down { .. } | MacroStep::Up { .. } => ACCENT,
-        MacroStep::Wheel { .. } | MacroStep::Move { .. } => TEAL,
-        MacroStep::Wait { .. } => FACE_Y,
+        MacroStep::Tap { .. } | MacroStep::Down { .. } | MacroStep::Up { .. } => pal().accent,
+        MacroStep::Wheel { .. } | MacroStep::Move { .. } => pal().teal,
+        MacroStep::Wait { .. } => pal().face_y,
         MacroStep::Text { .. } => Color32::from_rgb(0xE3, 0x9F, 0xD6),
         MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd => Color32::from_rgb(0x8F, 0xD6, 0x6B),
     }
@@ -161,7 +161,7 @@ impl App {
             self.mac.selected = lib.len().saturating_sub(1);
         }
 
-        egui::SidePanel::left("macro_list").exact_width(250.0).resizable(false).frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 26.0, right: 8.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
+        egui::SidePanel::left("macro_list").exact_width(250.0).resizable(false).frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 26.0, right: 8.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Macros");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -175,20 +175,20 @@ impl App {
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if lib.is_empty() {
-                    ui.label(RichText::new("No macros yet.").color(FAINT));
+                    ui.label(RichText::new("No macros yet.").color(pal().faint));
                 }
                 for (i, m) in lib.iter().enumerate() {
                     let sel = i == self.mac.selected;
                     let resp = egui::Frame::none()
-                        .fill(if sel { CARD_HI } else { CARD })
-                        .stroke(Stroke::new(1.0_f32, if sel { ACCENT } else { BORDER }))
+                        .fill(if sel { pal().card_hi } else { pal().card })
+                        .stroke(Stroke::new(1.0_f32, if sel { pal().accent } else { pal().border }))
                         .rounding(Rounding::same(10.0))
                         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add(egui::Label::new(RichText::new(&m.name).family(semibold())).truncate());
                             let rep = if m.repeat > 1 { format!(" · ×{}", m.repeat) } else { String::new() };
-                            ui.label(RichText::new(format!("{} steps · {}{rep}", m.steps.len(), fmt_duration(m.duration_ms()))).size(12.0).color(MUTED));
+                            ui.label(RichText::new(format!("{} steps · {}{rep}", m.steps.len(), fmt_duration(m.duration_ms()))).size(12.0).color(pal().muted));
                         })
                         .response
                         .interact(egui::Sense::click());
@@ -201,7 +201,7 @@ impl App {
             });
         });
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 12.0, right: 26.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 12.0, right: 26.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
             self.header(ui, "", cfg);
             if lib.is_empty() {
                 card().show(ui, |ui| {
@@ -209,7 +209,7 @@ impl App {
                     ui.vertical_centered(|ui| {
                         ui.add_space(30.0);
                         ui.label(RichText::new("Build your first macro").size(18.0).family(semibold()));
-                        ui.label(RichText::new("Chain key presses, clicks, scrolls, waits and text, or record them live. Then bind the macro to any button.").color(MUTED));
+                        ui.label(RichText::new("Chain key presses, clicks, scrolls, waits and text, or record them live. Then bind the macro to any button.").color(pal().muted));
                         ui.add_space(10.0);
                         if ui.add(primary_button("Create a macro")).clicked() {
                             lib.push(MacroDef::default());
@@ -245,7 +245,7 @@ impl App {
                             rename = Some((current, new));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new("Delete").color(DANGER)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
                                 delete = true;
                             }
                             if ui.add(ghost_button("Duplicate")).clicked() {
@@ -258,7 +258,7 @@ impl App {
                         let recording = self.mac.recorder.is_some();
                         if recording {
                             let (secs, n) = self.mac.recorder.as_ref().map(|r| (r.started.elapsed().as_secs_f32(), r.event_count())).unwrap_or_default();
-                            let b = egui::Button::new(RichText::new(format!("Stop recording  {secs:.1}s · {n} events")).color(Color32::WHITE).family(semibold())).fill(DANGER).rounding(Rounding::same(8.0));
+                            let b = egui::Button::new(RichText::new(format!("Stop recording  {secs:.1}s · {n} events")).color(Color32::WHITE).family(semibold())).fill(pal().danger).rounding(Rounding::same(8.0));
                             if ui.add(b).clicked() {
                                 if let Some(r) = self.mac.recorder.take() {
                                     let steps = r.finish();
@@ -284,7 +284,7 @@ impl App {
                             }
                         }
                         if output::running() > 0 {
-                            if ui.add(egui::Button::new(RichText::new("Stop all").color(DANGER))).on_hover_text("Stops every macro that is playing and releases what they hold").clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Stop all").color(pal().danger))).on_hover_text("Stops every macro that is playing and releases what they hold").clicked() {
                                 output::cancel_all();
                             }
                             ctx.request_repaint_after(Duration::from_millis(250));
@@ -294,7 +294,7 @@ impl App {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(egui::DragValue::new(&mut lib[sel].repeat).range(1..=100).prefix("× "));
-                            ui.label(RichText::new("Repeat").color(MUTED));
+                            ui.label(RichText::new("Repeat").color(pal().muted));
                         });
                     });
                 });
@@ -308,7 +308,7 @@ impl App {
                     ui.horizontal(|ui| {
                         section_title(ui, "Steps");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("Total ≈ {}", fmt_duration(lib[sel].duration_ms()))).size(12.0).color(FAINT));
+                            ui.label(RichText::new(format!("Total ≈ {}", fmt_duration(lib[sel].duration_ms()))).size(12.0).color(pal().faint));
                         });
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -328,7 +328,7 @@ impl App {
                             ("+ Repeat end", MacroStep::RepeatEnd),
                         ];
                         for (label, step) in palette {
-                            let b = egui::Button::new(RichText::new(label).size(13.0).color(kind_color(&step))).fill(CARD_HI).stroke(Stroke::new(1.0_f32, BORDER)).rounding(Rounding::same(14.0));
+                            let b = egui::Button::new(RichText::new(label).size(13.0).color(kind_color(&step))).fill(pal().card_hi).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(14.0));
                             if ui.add(b).clicked() {
                                 lib[sel].steps.push(step);
                             }
@@ -336,7 +336,7 @@ impl App {
                     });
                     ui.add_space(6.0);
                     if lib[sel].steps.is_empty() {
-                        ui.label(RichText::new("Add steps from the bar above, or press Record and do it yourself.").color(FAINT));
+                        ui.label(RichText::new("Add steps from the bar above, or press Record and do it yourself.").color(pal().faint));
                     }
                     let mut remove = None;
                     let mut copy = None;
@@ -344,25 +344,25 @@ impl App {
                     let n = lib[sel].steps.len();
                     for i in 0..n {
                         let sid = egui::Id::new(("mstep", sel, i));
-                        let row = egui::Frame::none().fill(Color32::from_rgb(0x14, 0x17, 0x20)).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
+                        let row = egui::Frame::none().fill(pal().row).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.dnd_drag_source(sid.with("drag"), i, |ui| {
-                                    ui.label(RichText::new("≡").size(16.0).color(FAINT));
+                                    ui.label(RichText::new("≡").size(16.0).color(pal().faint));
                                 })
                                 .response
                                 .on_hover_text("Drag to reorder")
                                 .on_hover_cursor(egui::CursorIcon::Grab);
-                                ui.label(RichText::new(format!("{:>2}", i + 1)).monospace().size(12.0).color(FAINT));
+                                ui.label(RichText::new(format!("{:>2}", i + 1)).monospace().size(12.0).color(pal().faint));
                                 let step = &mut lib[sel].steps[i];
                                 let (rect, _) = ui.allocate_exact_size(vec2(4.0, 22.0), egui::Sense::hover());
                                 ui.painter().rect_filled(rect, Rounding::same(2.0), kind_color(step));
                                 step_fields(ui, &mut self.cap, step, sid);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.add(egui::Button::new(RichText::new("×").color(MUTED)).frame(false)).on_hover_text("Remove").clicked() {
+                                    if ui.add(egui::Button::new(RichText::new("×").color(pal().muted)).frame(false)).on_hover_text("Remove").clicked() {
                                         remove = Some(i);
                                     }
-                                    if ui.add(egui::Button::new(RichText::new("Copy").size(12.0).color(MUTED)).frame(false)).on_hover_text("Duplicate step").clicked() {
+                                    if ui.add(egui::Button::new(RichText::new("Copy").size(12.0).color(pal().muted)).frame(false)).on_hover_text("Duplicate step").clicked() {
                                         copy = Some(i);
                                     }
                                 });
@@ -372,7 +372,7 @@ impl App {
                         if let Some(from) = resp.dnd_hover_payload::<usize>() {
                             if *from != i {
                                 let y = if *from < i { resp.rect.bottom() + 2.0 } else { resp.rect.top() - 2.0 };
-                                ui.painter().hline(resp.rect.x_range(), y, Stroke::new(2.0_f32, ACCENT));
+                                ui.painter().hline(resp.rect.x_range(), y, Stroke::new(2.0_f32, pal().accent));
                             }
                         }
                         if let Some(from) = resp.dnd_release_payload::<usize>() {
@@ -408,7 +408,7 @@ impl App {
                         };
                         if !held.is_empty() {
                             let names: Vec<String> = held.iter().map(|v| crate::keys::name(*v)).collect();
-                            ui.label(RichText::new(format!("{} stays held until the macro ends, then Padloom releases it.", names.join(", "))).size(12.0).color(FAINT));
+                            ui.label(RichText::new(format!("{} stays held until the macro ends, then Padloom releases it.", names.join(", "))).size(12.0).color(pal().faint));
                         }
                     }
                 });
@@ -417,12 +417,12 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Use it");
-                    ui.label(RichText::new("In the Controller tab, pick a button, then Add action → Saved macro.").color(MUTED));
+                    ui.label(RichText::new("In the Controller tab, pick a button, then Add action → Saved macro.").color(pal().muted));
                     let used = self.macro_usage(&lib[sel].name);
                     if used.is_empty() {
-                        ui.label(RichText::new(format!("Not bound in {} yet.", self.edit.name)).size(12.0).color(FAINT));
+                        ui.label(RichText::new(format!("Not bound in {} yet.", self.edit.name)).size(12.0).color(pal().faint));
                     } else {
-                        ui.label(RichText::new(format!("Bound in {}: {}", self.edit.name, used.join(", "))).size(12.0).color(TEAL));
+                        ui.label(RichText::new(format!("Bound in {}: {}", self.edit.name, used.join(", "))).size(12.0).color(pal().teal));
                     }
                 });
             });
@@ -490,15 +490,15 @@ impl App {
             ui.add_space(4.0);
             match mode {
                 TriggerKind::Controller => {
-                    ui.label(RichText::new(format!("Plays when you press the button in the {} profile. Picking a button replaces what it does now.", self.edit.name)).size(12.0).color(MUTED));
+                    ui.label(RichText::new(format!("Plays when you press the button in the {} profile. Picking a button replaces what it does now.", self.edit.name)).size(12.0).color(pal().muted));
                     let kind = self.kind;
                     let set_name = |i: usize, s: &Set| if s.name.trim().is_empty() { format!("Set {}", i + 1) } else { s.name.clone() };
                     let mut remove: Option<(usize, Element)> = None;
                     for (si, e) in &uses {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(e.label(kind)).family(semibold()));
-                            ui.label(RichText::new(set_name(*si, &self.edit.sets[*si])).size(12.0).color(FAINT));
-                            if ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(DANGER)).frame(false)).clicked() {
+                            ui.label(RichText::new(set_name(*si, &self.edit.sets[*si])).size(12.0).color(pal().faint));
+                            if ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(pal().danger)).frame(false)).clicked() {
                                 remove = Some((*si, *e));
                             }
                         });
@@ -516,7 +516,7 @@ impl App {
                                 }
                             }
                         });
-                        ui.label(RichText::new(format!("in {}", set_name(cur, &self.edit.sets[cur]))).color(MUTED));
+                        ui.label(RichText::new(format!("in {}", set_name(cur, &self.edit.sets[cur]))).color(pal().muted));
                     });
                     let mut changed = false;
                     if let Some((si, e)) = remove {
@@ -536,7 +536,7 @@ impl App {
                     }
                 }
                 TriggerKind::Keyboard => {
-                    ui.label(RichText::new("Plays when you press this key, in any app, while Mapping is on. Left click can't be used.").size(12.0).color(MUTED));
+                    ui.label(RichText::new("Plays when you press this key, in any app, while Mapping is on. Left click can't be used.").size(12.0).color(pal().muted));
                     ui.horizontal(|ui| {
                         let mut vk = m.hotkey.unwrap_or(0);
                         let id = ui.id().with(("macro-hotkey", &m.name));
@@ -553,7 +553,7 @@ impl App {
                             m.hotkey = Some(0x75); // F6 placeholder; the field below captures the real key
                             self.cap.start(id);
                         }
-                        if m.hotkey.is_some() && ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(DANGER)).frame(false)).clicked() {
+                        if m.hotkey.is_some() && ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(pal().danger)).frame(false)).clicked() {
                             m.hotkey = None;
                         }
                     });
