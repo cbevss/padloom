@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "padloom"
-version = "1.9.1"
+version = "1.10.0"
 edition = "2024"
 description = "Padloom - map game controllers to keyboard and mouse"
 build = "build.rs"
