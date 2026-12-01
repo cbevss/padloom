@@ -88,6 +88,16 @@ fn main() -> eframe::Result<()> {
             snap.buttons[model::Btn::X.index()] = true;
             snap.triggers[1] = 0.8;
             snap.sticks[0] = [0.6, 0.35];
+            if args.iter().any(|a| a == "--press-all") {
+                // Every button except stick clicks, both triggers fully pulled, sticks centred.
+                for b in model::Btn::ALL {
+                    if !matches!(b, model::Btn::LStick | model::Btn::RStick) {
+                        snap.buttons[b.index()] = true;
+                    }
+                }
+                snap.triggers = [1.0, 1.0];
+                snap.sticks[0] = [0.0, 0.0];
+            }
             if args.iter().any(|a| a == "--press-touchpad") {
                 snap.buttons[model::Btn::Touchpad.index()] = true;
             }

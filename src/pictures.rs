@@ -557,6 +557,56 @@ pub fn polygon_mask(pts: &[[f32; 2]], w: u32, h: u32) -> Option<(u32, u32, u32, 
     Some((minx, miny, bw, bh, alpha))
 }
 
+/// Built-in pictures: bev's four controller images, with their button spots. Switch Pro uses the
+/// Xbox picture (same button positions).
+const BUNDLED_MARKS: &str = include_str!("../assets/controllers/marks.json");
+
+pub fn bundled_bytes(model: PictureModel) -> &'static [u8] {
+    match model {
+        PictureModel::DualSense => include_bytes!("../assets/controllers/dualsense.png"),
+        PictureModel::DualSenseEdge => include_bytes!("../assets/controllers/dualsense-edge.png"),
+        PictureModel::DualShock4 => include_bytes!("../assets/controllers/dualshock4.png"),
+        PictureModel::Xbox | PictureModel::SwitchPro => include_bytes!("../assets/controllers/xbox.png"),
+    }
+}
+
+fn bundled_slug(model: PictureModel) -> &'static str {
+    match model {
+        PictureModel::SwitchPro => "xbox",
+        m => m.slug(),
+    }
+}
+
+const BUNDLED_PREFIX: &str = "bundled:";
+
+/// The built-in picture for a model, as a `Picture` whose file points inside the app.
+pub fn bundled(model: PictureModel) -> Picture {
+    let all: BTreeMap<String, BTreeMap<String, Mark>> = serde_json::from_str(BUNDLED_MARKS).unwrap_or_default();
+    Picture {
+        file: format!("{BUNDLED_PREFIX}{}", bundled_slug(model)),
+        marks: all.get(bundled_slug(model)).cloned().unwrap_or_default(),
+        version: 0,
+        cutout_file: Some(format!("{BUNDLED_PREFIX}{}-cutout", bundled_slug(model))),
+    }
+}
+
+pub fn is_bundled(p: &Picture) -> bool {
+    p.file.starts_with(BUNDLED_PREFIX)
+}
+
+/// Decodes a picture (bundled or the user's), optionally the background-removed copy.
+pub fn load_rgba(p: &Picture, model: PictureModel, cutout: bool) -> Result<image::RgbaImage, String> {
+    if is_bundled(p) {
+        let mut img = image::load_from_memory(bundled_bytes(model)).map_err(|e| format!("Built-in picture is damaged: {e}"))?.to_rgba8();
+        if cutout {
+            remove_solid_background(&mut img);
+        }
+        return Ok(img);
+    }
+    let path = display_path(p, cutout);
+    image::open(&path).map(|i| i.to_rgba8()).map_err(|e| format!("Can't load {}: {e}", path.display()))
+}
+
 /// The elements worth marking on a picture of this model, in walkthrough order.
 pub fn markable(model: PictureModel) -> Vec<Element> {
     use crate::model::{Btn, Side};
@@ -681,6 +731,21 @@ mod tests {
         assert_eq!(at(30, 20), 255);
         assert_eq!(at(12, 28), 0, "outside the slanted side");
         assert_eq!((x0, y0), (10, 10));
+    }
+
+    #[test]
+    fn every_model_has_a_built_in_picture_with_spots() {
+        for m in PictureModel::ALL {
+            let p = bundled(m);
+            let img = load_rgba(&p, m, false).expect("decodes");
+            assert!(img.width() > 600 && img.height() > 400);
+            for e in markable(m) {
+                assert!(p.marks.contains_key(&element_key(e)), "{} is missing {}", m.label(), element_key(e));
+            }
+            let cut = load_rgba(&p, m, true).unwrap();
+            assert_eq!(cut.dimensions(), img.dimensions());
+            assert_eq!(cut.get_pixel(0, 0)[3], 0, "overlay copy has no backdrop");
+        }
     }
 
     #[test]

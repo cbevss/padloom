@@ -74,15 +74,12 @@ fn texture(ctx: &egui::Context, model: PictureModel, pic: &Picture, cutout: bool
             return slot.tex;
         }
     }
-    let path = pictures::display_path(pic, cutout);
-    let (tex, error) = match image::open(&path) {
+    let (tex, error) = match pictures::load_rgba(pic, model, cutout) {
         Ok(img) => {
-            let img = img.to_rgba8();
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             (Some(ctx.load_texture(format!("picture-{}-{}-{cutout}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR)), None)
         }
-        Err(e) => {
-            let msg = format!("Can't load {}: {e}", path.display());
+        Err(msg) => {
             pictures::log(&msg);
             (None, Some(msg))
         }
@@ -113,7 +110,7 @@ fn pixels(ctx: &egui::Context, model: PictureModel, pic: &Picture) -> Option<Arc
     if let Some(p) = ctx.data(|d| d.get_temp::<Option<Arc<image::RgbaImage>>>(id)) {
         return p;
     }
-    let px = image::open(pictures::path_of(pic)).ok().map(|i| Arc::new(i.to_rgba8()));
+    let px = pictures::load_rgba(pic, model, false).ok().map(Arc::new);
     ctx.data_mut(|d| d.insert_temp(id, px.clone()));
     px
 }
@@ -209,12 +206,22 @@ fn mask(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &
     made
 }
 
-/// Draws the user's picture for this controller, if there is one. Returns false to fall back to
-/// the built-in drawing.
-pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, model: PictureModel, opts: &PaintOpts) -> bool {
+/// Draws the controller: the user's own picture for this model if they set one (and it loads),
+/// otherwise the built-in picture.
+pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, model: PictureModel, opts: &PaintOpts) {
     let pics = cached(ui.ctx());
-    let Some(pic) = pics.models.get(&model) else { return false };
-    let Some(tex) = texture(ui.ctx(), model, pic, opts.cutout) else { return false };
+    let own = pics.models.get(&model).and_then(|p| texture(ui.ctx(), model, p, opts.cutout).map(|t| (p.clone(), t)));
+    let (pic, tex) = match own {
+        Some(v) => v,
+        None => {
+            let p = pictures::bundled(model);
+            match texture(ui.ctx(), model, &p, opts.cutout) {
+                Some(t) => (p, t),
+                None => return,
+            }
+        }
+    };
+    let pic = &pic;
     let img = fit(rect, tex.size_vec2());
     let p = ui.painter_at(rect.expand(24.0));
     p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -269,7 +276,6 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
             ui.ctx().request_repaint();
         }
     }
-    true
 }
 
 /// Mark buttons walkthrough state.
@@ -308,14 +314,15 @@ impl App {
                     // Thumbnail
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::hover());
                     ui.painter().rect_filled(r, Rounding::same(6.0), CARD_HI);
-                    if let Some(tex) = pic.and_then(|p| texture(ui.ctx(), model, p, false)) {
+                    let default_pic = pictures::bundled(model);
+                    if let Some(tex) = texture(ui.ctx(), model, pic.unwrap_or(&default_pic), false) {
                         ui.painter().image(tex.id(), fit(r.shrink(3.0), tex.size_vec2()), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new(model.label()).family(semibold()));
                         let status = match pic {
-                            None => "Built-in drawing".to_string(),
+                            None => "Default picture".to_string(),
                             Some(p) => {
                                 let total = pictures::markable(model).len();
                                 let done = pictures::markable(model).iter().filter(|e| p.marks.contains_key(&pictures::element_key(**e))).count();
@@ -329,10 +336,10 @@ impl App {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pic.is_some() {
-                            if ui.add(egui::Button::new(RichText::new("Use built-in").color(DANGER)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Use default").color(DANGER)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))).clicked() {
                                 let mut all = (*pics).clone();
                                 match pictures::remove(&mut all, model) {
-                                    Ok(()) => self.notify(format!("{} uses the built-in drawing again", model.label()), false),
+                                    Ok(()) => self.notify(format!("{} uses the default picture again", model.label()), false),
                                     Err(e) => self.notify(e, true),
                                 }
                                 invalidate(ui.ctx());

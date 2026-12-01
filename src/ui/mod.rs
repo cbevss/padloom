@@ -1,4 +1,3 @@
-mod body;
 mod controller;
 mod editor;
 mod game_macros;
