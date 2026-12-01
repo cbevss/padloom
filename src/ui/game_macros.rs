@@ -70,6 +70,8 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
+                                // Leave room for the button so long descriptions wrap instead of running under it.
+                                ui.set_max_width((ui.available_width() - 170.0).max(160.0));
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.label(RichText::new(m.name).family(semibold()));
                                 ui.label(RichText::new(m.description).size(12.0).color(MUTED));
