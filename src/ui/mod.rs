@@ -302,8 +302,9 @@ impl App {
                     });
                     ui.add_space(2.0);
                     let (dot, text) = match status.pads.first() {
-                        Some(p) if status.pads.len() > 1 => (TEAL, format!("{} (+{})", p.name, status.pads.len() - 1)),
-                        Some(p) => (TEAL, p.name.clone()),
+                        // Same names as Settings > Controller pictures.
+                        Some(p) if status.pads.len() > 1 => (TEAL, format!("{} (+{})", crate::pictures::PictureModel::from_kind(p.kind, p.edge).label(), status.pads.len() - 1)),
+                        Some(p) => (TEAL, crate::pictures::PictureModel::from_kind(p.kind, p.edge).label().to_string()),
                         None => (FAINT, "No controller".to_string()),
                     };
                     ui.horizontal(|ui| {
