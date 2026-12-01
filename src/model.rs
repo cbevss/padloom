@@ -569,6 +569,116 @@ pub struct Config {
     pub extra_codes: BTreeMap<String, u32>,
     pub check_updates: bool,
     pub overlay: OverlayCfg,
+    /// App look: the original dark blue, neutral dark, or light.
+    pub theme: ThemeMode,
+    /// Colour that replaces the purple across the app.
+    pub accent: AccentColour,
+    /// Colour pressed inputs light up in on the Controller tab.
+    pub input_glow: InputGlow,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ThemeMode {
+    /// The original look.
+    #[default]
+    Default,
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::Default, ThemeMode::Dark, ThemeMode::Light];
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Default => "Default",
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AccentColour {
+    #[default]
+    Violet,
+    Blue,
+    Cyan,
+    Green,
+    Amber,
+    Orange,
+    Red,
+    Pink,
+}
+
+impl AccentColour {
+    pub const ALL: [AccentColour; 8] = [
+        AccentColour::Violet,
+        AccentColour::Blue,
+        AccentColour::Cyan,
+        AccentColour::Green,
+        AccentColour::Amber,
+        AccentColour::Orange,
+        AccentColour::Red,
+        AccentColour::Pink,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            AccentColour::Violet => "Violet",
+            AccentColour::Blue => "Blue",
+            AccentColour::Cyan => "Cyan",
+            AccentColour::Green => "Green",
+            AccentColour::Amber => "Amber",
+            AccentColour::Orange => "Orange",
+            AccentColour::Red => "Red",
+            AccentColour::Pink => "Pink",
+        }
+    }
+    /// Colour on dark backgrounds, or a deeper shade that reads on light ones.
+    pub fn rgb(self, light: bool) -> [u8; 3] {
+        match (self, light) {
+            (AccentColour::Violet, false) => [0x7C, 0x6C, 0xFF],
+            (AccentColour::Violet, true) => [0x6A, 0x58, 0xF0],
+            (AccentColour::Blue, false) => [0x4C, 0x8D, 0xFF],
+            (AccentColour::Blue, true) => [0x2F, 0x6F, 0xE0],
+            (AccentColour::Cyan, false) => [0x22, 0xC7, 0xE8],
+            (AccentColour::Cyan, true) => [0x0A, 0x8F, 0xAE],
+            (AccentColour::Green, false) => [0x3D, 0xD6, 0x8C],
+            (AccentColour::Green, true) => [0x1E, 0x9E, 0x5E],
+            (AccentColour::Amber, false) => [0xFF, 0xB0, 0x20],
+            (AccentColour::Amber, true) => [0xB8, 0x74, 0x00],
+            (AccentColour::Orange, false) => [0xFF, 0x7A, 0x3D],
+            (AccentColour::Orange, true) => [0xD9, 0x58, 0x1C],
+            (AccentColour::Red, false) => [0xFF, 0x4D, 0x6A],
+            (AccentColour::Red, true) => [0xD6, 0x30, 0x50],
+            (AccentColour::Pink, false) => [0xF0, 0x62, 0xC0],
+            (AccentColour::Pink, true) => [0xC9, 0x3C, 0x98],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum InputGlow {
+    /// Same colour as the app accent.
+    #[default]
+    MatchAccent,
+    Colour(AccentColour),
+    White,
+}
+
+impl InputGlow {
+    pub fn label(self) -> &'static str {
+        match self {
+            InputGlow::MatchAccent => "Match accent",
+            InputGlow::Colour(c) => c.label(),
+            InputGlow::White => "White",
+        }
+    }
+    pub fn all() -> Vec<InputGlow> {
+        let mut v = vec![InputGlow::MatchAccent];
+        v.extend(AccentColour::ALL.iter().map(|c| InputGlow::Colour(*c)));
+        v.push(InputGlow::White);
+        v
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -697,6 +807,9 @@ impl Default for Config {
             extra_codes: BTreeMap::new(),
             check_updates: true,
             overlay: OverlayCfg::default(),
+            theme: ThemeMode::Default,
+            accent: AccentColour::Violet,
+            input_glow: InputGlow::MatchAccent,
         }
     }
 }

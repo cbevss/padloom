@@ -189,8 +189,8 @@ impl App {
 
         egui::Area::new(egui::Id::new("export_dialog")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             egui::Frame::none()
-                .fill(CARD)
-                .stroke(Stroke::new(1.0_f32, BORDER))
+                .fill(pal().card)
+                .stroke(Stroke::new(1.0_f32, pal().border))
                 .rounding(Rounding::same(14.0))
                 .inner_margin(egui::Margin::same(22.0))
                 .shadow(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 40.0, spread: 0.0, color: Color32::from_black_alpha(140) })
@@ -203,9 +203,9 @@ impl App {
                             let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
                             let hot = resp.hovered();
                             if hot {
-                                ui.painter().rect_filled(r, Rounding::same(7.0), CARD_HI);
+                                ui.painter().rect_filled(r, Rounding::same(7.0), pal().card_hi);
                             }
-                            let (c, s) = (r.center(), Stroke::new(1.5_f32, if hot { TEXT } else { MUTED }));
+                            let (c, s) = (r.center(), Stroke::new(1.5_f32, if hot { pal().text } else { pal().muted }));
                             ui.painter().line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
                             ui.painter().line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], s);
                             if resp.on_hover_text("Cancel").clicked() {
@@ -213,10 +213,10 @@ impl App {
                             }
                         });
                     });
-                    ui.label(RichText::new(&d.profile).color(ACCENT).family(semibold()));
+                    ui.label(RichText::new(&d.profile).color(pal().accent).family(semibold()));
                     ui.add_space(6.0);
 
-                    ui.label(RichText::new("Format").size(12.0).color(MUTED));
+                    ui.label(RichText::new("Format").size(12.0).color(pal().muted));
                     segmented(ui, &mut d.format, &[(Format::Padloom, "Padloom (.padloom)"), (Format::Amgp, "AntiMicroX (.amgp)")]);
                     ui.label(
                         RichText::new(match d.format {
@@ -224,7 +224,7 @@ impl App {
                             Format::Amgp => "Opens in AntiMicroX. Saved macros are written out in full, and anything AntiMicroX can't store is listed after exporting.",
                         })
                         .size(12.0)
-                        .color(FAINT),
+                        .color(pal().faint),
                     );
                     ui.add_space(6.0);
 
@@ -232,7 +232,7 @@ impl App {
                         // Only offer what this profile actually has.
                         let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                         if !used.is_empty() || setup > 0 || rules > 0 {
-                            ui.label(RichText::new("Include").size(12.0).color(MUTED));
+                            ui.label(RichText::new("Include").size(12.0).color(pal().muted));
                         }
                         if !used.is_empty() {
                             toggle_row(ui, "Saved macros it uses", &plural(used.len(), "macro", "macros"), &mut d.include.macros);
@@ -246,18 +246,18 @@ impl App {
                         ui.add_space(6.0);
                     }
 
-                    ui.label(RichText::new("File name").size(12.0).color(MUTED));
+                    ui.label(RichText::new("File name").size(12.0).color(pal().muted));
                     ui.horizontal(|ui| {
                         let ext = match d.format {
                             Format::Padloom => ".padloom",
                             Format::Amgp => ".gamecontroller.amgp",
                         };
-                        let w = ui.available_width() - ui.fonts(|f| f.layout_no_wrap(ext.into(), egui::FontId::proportional(14.0), MUTED).size().x) - 8.0;
+                        let w = ui.available_width() - ui.fonts(|f| f.layout_no_wrap(ext.into(), egui::FontId::proportional(14.0), pal().muted).size().x) - 8.0;
                         let r = ui.add(egui::TextEdit::singleline(&mut d.file_name).desired_width(w));
                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             export = true;
                         }
-                        ui.label(RichText::new(ext).color(MUTED));
+                        ui.label(RichText::new(ext).color(pal().muted));
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {

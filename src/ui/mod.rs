@@ -261,13 +261,13 @@ impl App {
     }
 
     fn sidebar(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::SidePanel::left("nav").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::none().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(14.0, 18.0))).show(ctx, |ui| {
+        egui::SidePanel::left("nav").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::none().fill(pal().sidebar).inner_margin(egui::Margin::symmetric(14.0, 18.0))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(34.0)));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(crate::APP_NAME).size(18.0).family(semibold()));
-                    ui.label(RichText::new("controller mapper").size(11.0).color(FAINT));
+                    ui.label(RichText::new("controller mapper").size(11.0).color(pal().faint));
                 });
             });
             ui.add_space(22.0);
@@ -277,12 +277,12 @@ impl App {
                 let hovered = resp.hovered();
                 let p = ui.painter();
                 if sel || hovered {
-                    p.rect_filled(rect, Rounding::same(9.0), if sel { CARD_HI } else { CARD });
+                    p.rect_filled(rect, Rounding::same(9.0), if sel { pal().card_hi } else { pal().card });
                 }
                 if sel {
-                    p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 9.0), vec2(3.0, 18.0)), Rounding::same(2.0), ACCENT);
+                    p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 9.0), vec2(3.0, 18.0)), Rounding::same(2.0), pal().accent);
                 }
-                p.text(rect.left_center() + vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, if sel { semibold() } else { egui::FontFamily::Proportional }), if sel { TEXT } else { MUTED });
+                p.text(rect.left_center() + vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, if sel { semibold() } else { egui::FontFamily::Proportional }), if sel { pal().text } else { pal().muted });
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.page = page;
                 }
@@ -303,31 +303,31 @@ impl App {
                     ui.add_space(2.0);
                     let (dot, text) = match status.pads.first() {
                         // Same names as Settings > Controller pictures.
-                        Some(p) if status.pads.len() > 1 => (TEAL, format!("{} (+{})", crate::pictures::PictureModel::from_kind(p.kind, p.edge).label(), status.pads.len() - 1)),
-                        Some(p) => (TEAL, crate::pictures::PictureModel::from_kind(p.kind, p.edge).label().to_string()),
-                        None => (FAINT, "No controller".to_string()),
+                        Some(p) if status.pads.len() > 1 => (pal().teal, format!("{} (+{})", crate::pictures::PictureModel::from_kind(p.kind, p.edge).label(), status.pads.len() - 1)),
+                        Some(p) => (pal().teal, crate::pictures::PictureModel::from_kind(p.kind, p.edge).label().to_string()),
+                        None => (pal().faint, "No controller".to_string()),
                     };
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
                         ui.painter().circle_filled(r.center(), 4.0, dot);
-                        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(MUTED)).truncate());
+                        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().muted)).truncate());
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Profile").size(12.0).color(FAINT));
+                        ui.label(RichText::new("Profile").size(12.0).color(pal().faint));
                         ui.add(egui::Label::new(RichText::new(&status.effective_profile).size(12.0)).truncate());
                     });
                     if let Some(m) = &status.auto_matched {
-                        ui.add(egui::Label::new(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(TEAL)).truncate());
+                        ui.add(egui::Label::new(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(pal().teal)).truncate());
                     }
                     if let Some(e) = &status.error {
-                        ui.add(egui::Label::new(RichText::new(e).size(11.0).color(DANGER)).wrap());
+                        ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
                     }
                 });
 
                 let upd = self.update.lock().map(|s| s.clone()).unwrap_or_default();
                 if matches!(upd, UpdateState::Available(_) | UpdateState::Installing(_)) {
                     ui.add_space(8.0);
-                    card().stroke(Stroke::new(1.0_f32, ACCENT)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                    card().stroke(Stroke::new(1.0_f32, pal().accent)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         match &upd {
                             // Stacked: two buttons side by side are wider than the sidebar.
@@ -339,7 +339,7 @@ impl App {
                                 }
                                 if !info.page_url.is_empty() {
                                     ui.vertical_centered(|ui| {
-                                        let link = ui.add(egui::Label::new(RichText::new("What's new").size(12.0).color(MUTED)).sense(egui::Sense::click()));
+                                        let link = ui.add(egui::Label::new(RichText::new("What's new").size(12.0).color(pal().muted)).sense(egui::Sense::click()));
                                         if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                             platform::open_url(&info.page_url);
                                         }
@@ -349,7 +349,7 @@ impl App {
                             UpdateState::Installing(msg) => {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
-                                    ui.add(egui::Label::new(RichText::new(msg).color(MUTED)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(msg).color(pal().muted)).wrap());
                                 });
                             }
                             _ => {}
@@ -390,7 +390,7 @@ impl App {
                         }
                     }
                 });
-                ui.label(RichText::new("Profile").color(MUTED));
+                ui.label(RichText::new("Profile").color(pal().muted));
                 if let Some(n) = pick {
                     self.switch_profile(cfg, &n);
                 }
@@ -405,7 +405,7 @@ impl App {
         let live_set = pad.as_ref().map(|p| p.set);
         let mut changed = false;
 
-        egui::SidePanel::right("editor").exact_width(370.0).resizable(false).frame(egui::Frame::none().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(18.0, 18.0))).show(ctx, |ui| {
+        egui::SidePanel::right("editor").exact_width(370.0).resizable(false).frame(egui::Frame::none().fill(pal().sidebar).inner_margin(egui::Margin::symmetric(18.0, 18.0))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.selected.label(self.kind)).size(18.0).family(semibold()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -422,7 +422,7 @@ impl App {
                     }
                 });
             });
-            ui.label(RichText::new(format!("Set {} · {}", self.edit_set + 1, self.edit.name)).size(12.0).color(FAINT));
+            ui.label(RichText::new(format!("Set {} · {}", self.edit_set + 1, self.edit.name)).size(12.0).color(pal().faint));
             ui.add_space(8.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
@@ -433,20 +433,20 @@ impl App {
                     if b.needs_learning() {
                         let learned = cfg.extra_codes.get(b.key()).copied();
                         let learning_this = self.learning.as_ref().is_some_and(|(lb, _, _)| *lb == b);
-                        egui::Frame::none().fill(CARD).stroke(Stroke::new(1.0_f32, if learned.is_some() { BORDER } else { ACCENT })).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                        egui::Frame::none().fill(pal().card).stroke(Stroke::new(1.0_f32, if learned.is_some() { pal().border } else { pal().accent })).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             match (learning_this, learned) {
                                 (true, _) => {
                                     ui.horizontal(|ui| {
                                         ui.spinner();
-                                        ui.label(RichText::new(format!("Press {} on your controller…", self.kind.label(b))).color(TEAL));
+                                        ui.label(RichText::new(format!("Press {} on your controller…", self.kind.label(b))).color(pal().teal));
                                     });
                                     if ui.add(ghost_button("Cancel")).clicked() {
                                         self.learning = None;
                                     }
                                 }
                                 (false, None) => {
-                                    ui.label(RichText::new("Padloom needs to learn this button once for your controller.").size(12.0).color(MUTED));
+                                    ui.label(RichText::new("Padloom needs to learn this button once for your controller.").size(12.0).color(pal().muted));
                                     if ui.add(primary_button("Learn button")).clicked() {
                                         let base = pad.as_ref().map(|p| p.extra_pressed.clone()).unwrap_or_default();
                                         self.learning = Some((b, base, Instant::now()));
@@ -454,7 +454,7 @@ impl App {
                                 }
                                 (false, Some(code)) => {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("Learned (code {code})")).size(12.0).color(FAINT));
+                                        ui.label(RichText::new(format!("Learned (code {code})")).size(12.0).color(pal().faint));
                                         if ui.small_button("Re-learn").clicked() {
                                             let base = pad.as_ref().map(|p| p.extra_pressed.clone()).unwrap_or_default();
                                             self.learning = Some((b, base, Instant::now()));
@@ -485,7 +485,7 @@ impl App {
             });
         });
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Controller", cfg);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -495,15 +495,15 @@ impl App {
                         let s = &self.edit.sets[i];
                         !s.buttons.is_empty() || s.sticks.iter().any(|x| x.mode != StickMode::Off) || s.triggers.iter().any(|t| !t.binding.is_empty())
                     };
-                    let text = RichText::new(format!("{}", i + 1)).family(semibold()).color(if sel { TEXT } else if used { MUTED } else { FAINT });
+                    let text = RichText::new(format!("{}", i + 1)).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
                     let btn = egui::Button::new(text)
                         .min_size(vec2(34.0, 30.0))
-                        .fill(if sel { ACCENT_DIM } else { CARD })
-                        .stroke(if sel { Stroke::new(1.0_f32, ACCENT) } else { Stroke::new(1.0_f32, BORDER) })
+                        .fill(if sel { pal().accent_dim } else { pal().card })
+                        .stroke(if sel { Stroke::new(1.0_f32, pal().accent) } else { Stroke::new(1.0_f32, pal().border) })
                         .rounding(Rounding::same(8.0));
                     let r = ui.add(btn);
                     if live_set == Some(i) {
-                        ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, TEAL);
+                        ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                     }
                     let name = &self.edit.sets[i].name;
                     if r.on_hover_text(if name.is_empty() { format!("Set {}", i + 1) } else { name.clone() }).clicked() {
@@ -513,7 +513,7 @@ impl App {
                 ui.add_space(8.0);
                 let name = &mut self.edit.sets[self.edit_set].name;
                 changed |= ui.add(egui::TextEdit::singleline(name).hint_text(format!("Set {} name", self.edit_set + 1)).desired_width(130.0)).changed();
-                ui.menu_button(RichText::new("Copy set to…").color(MUTED), |ui| {
+                ui.menu_button(RichText::new("Copy set to…").color(pal().muted), |ui| {
                     for i in (0..SET_COUNT).filter(|i| *i != self.edit_set) {
                         if ui.button(format!("Set {}", i + 1)).clicked() {
                             let mut copy = self.edit.sets[self.edit_set].clone();
@@ -539,7 +539,7 @@ impl App {
             ui.add_space(4.0);
             if let Some(ls) = live_set {
                 if ls != self.edit_set {
-                    ui.label(RichText::new(format!("Controller is currently on set {}", ls + 1)).size(12.0).color(TEAL));
+                    ui.label(RichText::new(format!("Controller is currently on set {}", ls + 1)).size(12.0).color(pal().teal));
                 }
             }
 
@@ -549,7 +549,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind, self.edge);
                     let hint = if snap.is_some() { "Pick a button in the list below to map it. Pressed buttons light up here and in the list." } else { "Pick a button in the list below to map it. Connect a controller to see presses light up." };
-                    ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(FAINT)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(pal().faint)));
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -570,20 +570,20 @@ impl App {
                             let (rect, resp) = ui.allocate_exact_size(vec2(col_w, 30.0), egui::Sense::click());
                             let p = ui.painter();
                             if sel || resp.hovered() {
-                                p.rect_filled(rect, Rounding::same(7.0), if sel { CARD_HI } else { Color32::from_rgb(0x1B, 0x1E, 0x29) });
+                                p.rect_filled(rect, Rounding::same(7.0), if sel { pal().card_hi } else { pal().chip });
                             }
                             if glow > 0.0 {
-                                p.rect_filled(rect, Rounding::same(7.0), Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), (glow * 70.0) as u8));
-                                p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), (glow * 220.0) as u8)));
+                                p.rect_filled(rect, Rounding::same(7.0), { let g = pal().glow; Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), (glow * 70.0) as u8) });
+                                p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, { let g = pal().glow; Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), (glow * 220.0) as u8) }));
                             }
                             if sel {
-                                p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 7.0), vec2(3.0, 16.0)), Rounding::same(2.0), ACCENT);
+                                p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 7.0), vec2(3.0, 16.0)), Rounding::same(2.0), pal().accent);
                             }
-                            p.text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, e.label(kind), egui::FontId::new(13.0, if live || sel { semibold() } else { egui::FontFamily::Proportional }), TEXT);
+                            p.text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, e.label(kind), egui::FontId::new(13.0, if live || sel { semibold() } else { egui::FontFamily::Proportional }), pal().text);
                             let mapped = summary != "—";
-                            let galley = p.layout_no_wrap(summary, egui::FontId::proportional(12.5), if mapped { TEAL } else { FAINT });
+                            let galley = p.layout_no_wrap(summary, egui::FontId::proportional(12.5), if mapped { pal().teal } else { pal().faint });
                             let gp = egui::pos2(rect.left() + 140.0, rect.center().y - galley.size().y / 2.0);
-                            p.with_clip_rect(rect.shrink(2.0)).galley(gp, galley, TEXT);
+                            p.with_clip_rect(rect.shrink(2.0)).galley(gp, galley, pal().text);
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.selected = *e;
                             }
@@ -602,7 +602,7 @@ impl App {
     }
 
     fn profiles_page(&mut self, ctx: &egui::Context, cfg: &mut Config, _status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Profiles", cfg);
             let names = self.profile_names();
             card().show(ui, |ui| {
@@ -637,14 +637,14 @@ impl App {
                         }
                     });
                 });
-                ui.label(RichText::new("Export as .padloom to keep everything, or as .amgp to open the layout in AntiMicroX. Import takes either.").size(12.0).color(FAINT));
+                ui.label(RichText::new("Export as .padloom to keep everything, or as .amgp to open the layout in AntiMicroX. Import takes either.").size(12.0).color(pal().faint));
             });
             ui.add_space(12.0);
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for name in &names {
                     let active = *name == cfg.active_profile;
-                    let frame = card().stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER }));
+                    let frame = card().stroke(Stroke::new(1.0_f32, if active { pal().accent } else { pal().border }));
                     frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -666,15 +666,15 @@ impl App {
                             } else {
                                 ui.label(RichText::new(name).size(15.0).family(semibold()));
                                 if active {
-                                    ui.label(RichText::new("ACTIVE").size(10.0).color(ACCENT).family(semibold()));
+                                    ui.label(RichText::new("ACTIVE").size(10.0).color(pal().accent).family(semibold()));
                                 }
                                 let rules = cfg.rules.iter().filter(|r| &r.profile == name).count();
                                 if rules > 0 {
-                                    ui.label(RichText::new(format!("{rules} auto rule{}", if rules == 1 { "" } else { "s" })).size(12.0).color(TEAL));
+                                    ui.label(RichText::new(format!("{rules} auto rule{}", if rules == 1 { "" } else { "s" })).size(12.0).color(pal().teal));
                                 }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if names.len() > 1 && ui.add(egui::Button::new(RichText::new("Delete").color(DANGER)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, BORDER))).clicked() {
+                                if names.len() > 1 && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
                                     self.delete_profile(cfg, name);
                                 }
                                 if ui.add(ghost_button("Export")).on_hover_text("Save this profile to a file").clicked() {
@@ -748,7 +748,7 @@ impl App {
     }
 
     fn auto_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Auto-switch", cfg);
             let names = self.profile_names();
             card().show(ui, |ui| {
@@ -761,20 +761,20 @@ impl App {
                 section_title(ui, "Rules");
                 let mut remove = None;
                 if cfg.rules.is_empty() {
-                    ui.label(RichText::new("No rules yet. Add one below or pick a recently used app.").color(FAINT));
+                    ui.label(RichText::new("No rules yet. Add one below or pick a recently used app.").color(pal().faint));
                 }
                 for (i, r) in cfg.rules.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut r.exe).hint_text("game.exe").desired_width(240.0));
-                        ui.label(RichText::new("uses").color(FAINT));
+                        ui.label(RichText::new("uses").color(pal().faint));
                         let missing = !names.contains(&r.profile);
-                        let label = if missing { RichText::new(format!("{} (missing)", r.profile)).color(DANGER) } else { RichText::new(&r.profile) };
+                        let label = if missing { RichText::new(format!("{} (missing)", r.profile)).color(pal().danger) } else { RichText::new(&r.profile) };
                         egui::ComboBox::from_id_salt(("rule", i)).width(200.0).selected_text(label).show_ui(ui, |ui| {
                             for n in &names {
                                 ui.selectable_value(&mut r.profile, n.clone(), n);
                             }
                         });
-                        if ui.add(egui::Button::new(RichText::new("×").color(MUTED)).frame(false)).on_hover_text("Remove rule").clicked() {
+                        if ui.add(egui::Button::new(RichText::new("×").color(pal().muted)).frame(false)).on_hover_text("Remove rule").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -790,17 +790,17 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section_title(ui, "Recently focused apps");
-                ui.label(RichText::new("Click one to create a rule for it with the active profile.").size(12.0).color(FAINT));
+                ui.label(RichText::new("Click one to create a rule for it with the active profile.").size(12.0).color(pal().faint));
                 ui.horizontal_wrapped(|ui| {
                     for exe in &status.recent_exes {
                         let exists = cfg.rules.iter().any(|r| r.exe.eq_ignore_ascii_case(exe));
-                        let b = egui::Button::new(RichText::new(exe).color(if exists { FAINT } else { TEXT })).rounding(Rounding::same(14.0));
+                        let b = egui::Button::new(RichText::new(exe).color(if exists { pal().faint } else { pal().text })).rounding(Rounding::same(14.0));
                         if ui.add_enabled(!exists, b).clicked() {
                             cfg.rules.push(AutoRule { exe: exe.clone(), profile: cfg.active_profile.clone() });
                         }
                     }
                     if status.recent_exes.is_empty() {
-                        ui.label(RichText::new("Switch to another app and come back.").color(FAINT));
+                        ui.label(RichText::new("Switch to another app and come back.").color(pal().faint));
                     }
                 });
             });
@@ -809,9 +809,56 @@ impl App {
 
     fn settings_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         let mut profile_changed = false;
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Settings", cfg);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    section_title(ui, "Appearance");
+                    let hint = |ui: &mut egui::Ui, label: &str, text: &str| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(label);
+                            ui.label(RichText::new(text).size(12.0).color(pal().muted));
+                        });
+                    };
+                    ui.horizontal(|ui| {
+                        hint(ui, "Theme", "Default is the original look");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Right-to-left row: list in reverse so it reads Default, Dark, Light.
+                            let opts: Vec<(ThemeMode, &str)> = ThemeMode::ALL.iter().rev().map(|m| (*m, m.label())).collect();
+                            segmented(ui, &mut cfg.theme, &opts);
+                        });
+                    });
+                    ui.add_space(4.0);
+                    hint(ui, "Accent colour", "Buttons, toggles, selection and highlights");
+                    let accents: Vec<(AccentColour, Option<Color32>, &str)> = AccentColour::ALL
+                        .iter()
+                        .map(|a| {
+                            let [r, g, b] = a.rgb(pal().light);
+                            (*a, Some(Color32::from_rgb(r, g, b)), a.label())
+                        })
+                        .collect();
+                    swatches(ui, &mut cfg.accent, &accents);
+                    ui.add_space(4.0);
+                    hint(ui, "Input light-up colour", "What pressed buttons glow in on the Controller tab");
+                    let glows: Vec<(InputGlow, Option<Color32>, &str)> = InputGlow::all()
+                        .into_iter()
+                        .map(|g| {
+                            let colour = match g {
+                                InputGlow::MatchAccent => None,
+                                InputGlow::Colour(c) => {
+                                    let [r, g, b] = c.rgb(false);
+                                    Some(Color32::from_rgb(r, g, b))
+                                }
+                                InputGlow::White => Some(Color32::WHITE),
+                            };
+                            (g, colour, g.label())
+                        })
+                        .collect();
+                    swatches(ui, &mut cfg.input_glow, &glows);
+                });
+                ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "App");
@@ -827,7 +874,7 @@ impl App {
                     toggle_row(ui, "Minimize to tray", "The minimize button hides Padloom to the tray instead of the taskbar", &mut cfg.minimize_to_tray);
                     toggle_row(ui, "Close to tray", "The close button hides the window and mapping keeps running", &mut cfg.close_to_tray);
                     if let Some(e) = &self.tray_error {
-                        ui.label(RichText::new(format!("Tray icon unavailable: {e}")).size(12.0).color(DANGER));
+                        ui.label(RichText::new(format!("Tray icon unavailable: {e}")).size(12.0).color(pal().danger));
                     }
                 });
                 ui.add_space(12.0);
@@ -856,7 +903,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label("Limit repeats");
-                            ui.label(RichText::new("Most passes a repeated section makes before moving on").size(12.0).color(MUTED));
+                            ui.label(RichText::new("Most passes a repeated section makes before moving on").size(12.0).color(pal().muted));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if toggle(ui, &mut limit_passes).changed() {
@@ -865,7 +912,7 @@ impl App {
                             if limit_passes {
                                 ui.add(egui::DragValue::new(&mut cfg.macro_max_passes).range(1..=1_000_000).suffix(" passes"));
                             } else {
-                                ui.label(RichText::new("No limit").color(MUTED));
+                                ui.label(RichText::new("No limit").color(pal().muted));
                             }
                         });
                     });
@@ -874,7 +921,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label("Limit run time");
-                            ui.label(RichText::new("A macro stops itself after this long").size(12.0).color(MUTED));
+                            ui.label(RichText::new("A macro stops itself after this long").size(12.0).color(pal().muted));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if toggle(ui, &mut limit_time).changed() {
@@ -886,12 +933,12 @@ impl App {
                                     cfg.macro_max_secs = ((mins * 60.0).round() as u32).max(6);
                                 }
                             } else {
-                                ui.label(RichText::new("No limit").color(MUTED));
+                                ui.label(RichText::new("No limit").color(pal().muted));
                             }
                         });
                     });
                     if cfg.macro_max_passes == 0 || cfg.macro_max_secs == 0 {
-                        ui.label(RichText::new("Without a limit, a repeating macro runs until you press its trigger again, click Stop all in Macros, or turn Mapping off. Held keys are always released when it stops.").size(12.0).color(FACE_Y));
+                        ui.label(RichText::new("Without a limit, a repeating macro runs until you press its trigger again, click Stop all in Macros, or turn Mapping off. Held keys are always released when it stops.").size(12.0).color(pal().face_y));
                     }
                 });
                 ui.add_space(12.0);
@@ -917,12 +964,12 @@ impl App {
                             });
                         }
                         let (text, color) = match &state {
-                            UpdateState::Idle => (format!("Version {}", updater::current_version()), FAINT),
-                            UpdateState::Checking => ("Checking…".to_string(), MUTED),
-                            UpdateState::UpToDate => (format!("You're on the latest version ({})", updater::current_version()), TEAL),
-                            UpdateState::Available(i) => (format!("Version {} is available. Use Update now in the sidebar.", i.version), ACCENT),
-                            UpdateState::Installing(m) => (m.clone(), MUTED),
-                            UpdateState::Failed(e) => (e.clone(), DANGER),
+                            UpdateState::Idle => (format!("Version {}", updater::current_version()), pal().faint),
+                            UpdateState::Checking => ("Checking…".to_string(), pal().muted),
+                            UpdateState::UpToDate => (format!("You're on the latest version ({})", updater::current_version()), pal().teal),
+                            UpdateState::Available(i) => (format!("Version {} is available. Use Update now in the sidebar.", i.version), pal().accent),
+                            UpdateState::Installing(m) => (m.clone(), pal().muted),
+                            UpdateState::Failed(e) => (e.clone(), pal().danger),
                         };
                         ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
                     });
@@ -934,8 +981,8 @@ impl App {
                         ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(56.0)));
                         ui.vertical(|ui| {
                             ui.label(RichText::new(format!("{} {}", crate::APP_NAME, env!("CARGO_PKG_VERSION"))).size(16.0).family(semibold()));
-                            ui.label(RichText::new("Maps game controllers to keyboard and mouse.").color(MUTED));
-                            ui.label(RichText::new(storage::root().display().to_string()).size(12.0).color(FAINT).monospace());
+                            ui.label(RichText::new("Maps game controllers to keyboard and mouse.").color(pal().muted));
+                            ui.label(RichText::new(storage::root().display().to_string()).size(12.0).color(pal().faint).monospace());
                         });
                     });
                 });
@@ -954,12 +1001,12 @@ impl App {
         }
         egui::Area::new(egui::Id::new("toast")).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::none()
-                .fill(Color32::from_rgb(0x22, 0x26, 0x34))
-                .stroke(Stroke::new(1.0_f32, if err { DANGER } else { BORDER }))
+                .fill(pal().raised)
+                .stroke(Stroke::new(1.0_f32, if err { pal().danger } else { pal().border }))
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::symmetric(16.0, 10.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(msg).color(if err { DANGER } else { TEXT }));
+                    ui.label(RichText::new(msg).color(if err { pal().danger } else { pal().text }));
                 });
         });
     }
@@ -1065,6 +1112,7 @@ impl eframe::App for App {
             }
         }
 
+        theme::sync(ctx, cfg.theme, cfg.accent, cfg.input_glow);
         self.title_bar(ctx);
         self.sidebar(ctx, &mut cfg, &status);
         match self.page {

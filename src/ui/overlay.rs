@@ -262,7 +262,7 @@ impl OverlayProc {
 
 impl App {
     pub(super) fn overlay_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Overlay", cfg);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let o = &mut cfg.overlay;
@@ -286,7 +286,7 @@ impl App {
                     section_title(ui, "Window");
                     toggle_row(ui, "Always on top", "Stays above games in borderless or windowed mode. No window can draw over exclusive fullscreen.", &mut o.always_on_top);
                     toggle_row(ui, "Lock in place", "Locked overlays let clicks pass through to the game. Unlock to move or resize.", &mut o.locked);
-                    ui.label(RichText::new("When unlocked: click the overlay once to select it, then drag it anywhere on screen or drag an edge or corner to resize. Clicks on it while it isn't selected never move it.").size(12.0).color(MUTED));
+                    ui.label(RichText::new("When unlocked: click the overlay once to select it, then drag it anywhere on screen or drag an edge or corner to resize. Clicks on it while it isn't selected never move it.").size(12.0).color(pal().muted));
                     if ui.add(ghost_button("Reset position and size")).clicked() {
                         o.reset_token = o.reset_token.wrapping_add(1);
                     }
@@ -327,7 +327,7 @@ impl App {
                     let w = ui.available_width().min(520.0);
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), w * 0.62), egui::Sense::hover());
                     let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * 0.62));
-                    ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { Color32::from_rgb(0x12, 0x14, 0x1B) } else { bg_colour(o.background) });
+                    ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { pal().inset } else { bg_colour(o.background) });
                     let [r, g, b] = o.glow.rgb();
                     controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "preview", edge, cutout: o.remove_picture_bg });
                 });

@@ -142,14 +142,14 @@ pub fn key_field(ui: &mut egui::Ui, cap: &mut Capture, vk: &mut u16, id: egui::I
     let capturing = cap.is_capturing(id);
     let text = if capturing {
         let dots = ".".repeat(1 + (ui.input(|i| i.time) * 3.0) as usize % 3);
-        RichText::new(format!("Press a key or click{dots}")).color(TEAL)
+        RichText::new(format!("Press a key or click{dots}")).color(pal().teal)
     } else {
         RichText::new(keys::name(*vk)).family(semibold())
     };
     let btn = egui::Button::new(text)
         .min_size(vec2(150.0, 28.0))
-        .fill(if capturing { Color32::from_rgb(0x15, 0x2B, 0x2A) } else { CARD })
-        .stroke(if capturing { Stroke::new(1.5_f32, TEAL) } else { Stroke::new(1.0_f32, BORDER) });
+        .fill(if capturing { pal().capture } else { pal().card })
+        .stroke(if capturing { Stroke::new(1.5_f32, pal().teal) } else { Stroke::new(1.0_f32, pal().border) });
     let r = ui.add(btn).on_hover_text("Click, then press the key or mouse button to bind");
     if r.clicked() && !capturing {
         cap.start(id);
@@ -259,7 +259,7 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
             }
         }
         MacroStep::RepeatEnd => {
-            ui.label(RichText::new("Goes back to the matching Repeat start").size(12.0).color(FAINT));
+            ui.label(RichText::new("Goes back to the matching Repeat start").size(12.0).color(pal().faint));
         }
     }
     changed
@@ -272,9 +272,9 @@ fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>
     let n = steps.len();
     for (i, step) in steps.iter_mut().enumerate() {
         let sid = id.with(i);
-        egui::Frame::none().fill(Color32::from_rgb(0x14, 0x17, 0x20)).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
+        egui::Frame::none().fill(pal().row).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("{}", i + 1)).color(FAINT).size(12.0));
+                ui.label(RichText::new(format!("{}", i + 1)).color(pal().faint).size(12.0));
                 changed |= step_fields(ui, cap, step, sid);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text("Remove step").clicked() {
@@ -316,7 +316,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
     let mut remove = None;
     for (i, a) in actions.iter_mut().enumerate() {
         let aid = id.with(i);
-        egui::Frame::none().fill(CARD_HI).stroke(Stroke::new(1.0_f32, BORDER)).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+        egui::Frame::none().fill(pal().card_hi).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let kind = match a {
                     Action::Key { vk } if keys::is_mouse(*vk) => "Mouse",
@@ -329,14 +329,14 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     Action::MacroRef { .. } => "Macro",
                     Action::Set { .. } => "Set",
                 };
-                ui.label(RichText::new(kind).size(11.0).color(ACCENT).family(semibold()));
+                ui.label(RichText::new(kind).size(11.0).color(pal().accent).family(semibold()));
                 match a {
                     Action::MacroRef { name } => {
                         let missing = !cap.macro_names.contains(name);
                         let shown = if name.is_empty() {
-                            RichText::new("Choose…").color(MUTED)
+                            RichText::new("Choose…").color(pal().muted)
                         } else if missing {
-                            RichText::new(format!("{name} (missing)")).color(DANGER)
+                            RichText::new(format!("{name} (missing)")).color(pal().danger)
                         } else {
                             RichText::new(name.as_str())
                         };
@@ -348,7 +348,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                                 }
                             }
                             if cap.macro_names.is_empty() {
-                                ui.label(RichText::new("No saved macros yet. Make one in the Macros tab.").color(FAINT));
+                                ui.label(RichText::new("No saved macros yet. Make one in the Macros tab.").color(pal().faint));
                             }
                         });
                     }
@@ -361,7 +361,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     Action::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).hint_text("Text to type").desired_width(170.0)).changed(),
                     Action::Run { command } => changed |= ui.add(egui::TextEdit::singleline(command).hint_text("Program, file or URL").desired_width(170.0)).changed(),
                     Action::Macro { steps } => {
-                        ui.label(RichText::new(format!("{} steps", steps.len())).color(MUTED));
+                        ui.label(RichText::new(format!("{} steps", steps.len())).color(pal().muted));
                     }
                     Action::Set { index, mode } => {
                         changed |= set_combo(ui, index, aid.with("s"));
@@ -369,7 +369,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("×").color(MUTED)).frame(false)).on_hover_text("Remove").clicked() {
+                    if ui.add(egui::Button::new(RichText::new("×").color(pal().muted)).frame(false)).on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
                 });
@@ -384,7 +384,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         actions.remove(i);
         changed = true;
     }
-    ui.menu_button(RichText::new("+ Add action").color(ACCENT), |ui| {
+    ui.menu_button(RichText::new("+ Add action").color(pal().accent), |ui| {
         ui.set_min_width(200.0);
         let mut add = |ui: &mut egui::Ui, label: &str, a: Action| {
             if ui.button(label).clicked() {
@@ -420,8 +420,8 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
     }
     ui.add_space(6.0);
     let hdr = if b.hold_actions.is_empty() { "Long press".to_string() } else { format!("Long press ({})", b.hold_actions.len()) };
-    egui::CollapsingHeader::new(RichText::new(hdr).color(MUTED)).id_salt(id.with("holdhdr")).default_open(!b.hold_actions.is_empty()).show(ui, |ui| {
-        ui.label(RichText::new("Runs instead of the press actions when held past the delay.").size(12.0).color(MUTED));
+    egui::CollapsingHeader::new(RichText::new(hdr).color(pal().muted)).id_salt(id.with("holdhdr")).default_open(!b.hold_actions.is_empty()).show(ui, |ui| {
+        ui.label(RichText::new("Runs instead of the press actions when held past the delay.").size(12.0).color(pal().muted));
         changed |= ui.add(egui::Slider::new(&mut b.hold_ms, 100..=2000).suffix(" ms")).changed();
         changed |= actions_editor(ui, cap, &mut b.hold_actions, id.with("hold"));
     });
@@ -434,15 +434,15 @@ fn stick_preview(ui: &mut egui::Ui, cfg: &StickCfg, xy: [f32; 2]) {
     let p = ui.painter_at(rect);
     let c = rect.center();
     let r = size / 2.0 - 6.0;
-    p.circle_filled(c, r, Color32::from_rgb(0x12, 0x14, 0x1B));
-    p.circle_stroke(c, r, Stroke::new(1.0_f32, BORDER));
+    p.circle_filled(c, r, pal().inset);
+    p.circle_stroke(c, r, Stroke::new(1.0_f32, pal().border));
     p.circle_filled(c, r * cfg.deadzone, Color32::from_rgba_unmultiplied(0xFF, 0x5C, 0x6C, 26));
     p.circle_stroke(c, r * cfg.deadzone, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xFF, 0x5C, 0x6C, 120)));
     p.circle_stroke(c, r * cfg.outer, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x2E, 0xE6, 0xC5, 110)));
     if cfg.mode == StickMode::Keys {
         let dirs = mapping::stick_dirs(xy[0], xy[1], cfg);
         for (i, (dx, dy)) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)].into_iter().enumerate() {
-            let col = if dirs[i] { ACCENT } else { FAINT };
+            let col = if dirs[i] { pal().accent } else { pal().faint };
             p.circle_filled(c + vec2(dx, dy) * (r + 0.0) * 0.82, 4.0, col);
         }
     }
@@ -450,7 +450,7 @@ fn stick_preview(ui: &mut egui::Ui, cfg: &StickCfg, xy: [f32; 2]) {
     p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], Stroke::new(1.0_f32, Color32::from_white_alpha(10)));
     let dot = c + vec2(xy[0], -xy[1]) * r;
     let (_, _, n) = mapping::radial(xy[0], xy[1], cfg.deadzone, cfg.outer);
-    p.circle_filled(dot, 6.0, if n > 0.0 { TEAL } else { MUTED });
+    p.circle_filled(dot, 6.0, if n > 0.0 { pal().teal } else { pal().muted });
 }
 
 pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, live: Option<&PadSnapshot>, side: Side, id: egui::Id) -> bool {
@@ -467,23 +467,23 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
         stick_preview(ui, cfg, xy);
         ui.vertical(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(60.0);
-            ui.label(RichText::new("Dead zone").color(MUTED).size(12.0));
+            ui.label(RichText::new("Dead zone").color(pal().muted).size(12.0));
             changed |= ui.add(egui::Slider::new(&mut cfg.deadzone, 0.0..=0.6).max_decimals(2)).changed();
-            ui.label(RichText::new("Outer limit").color(MUTED).size(12.0));
+            ui.label(RichText::new("Outer limit").color(pal().muted).size(12.0));
             let lo = (cfg.deadzone + 0.05).min(1.0);
             changed |= ui.add(egui::Slider::new(&mut cfg.outer, lo..=1.0).max_decimals(2)).changed();
-            ui.label(RichText::new(format!("x {:+.2}   y {:+.2}", xy[0], xy[1])).monospace().color(FAINT).size(12.0));
+            ui.label(RichText::new(format!("x {:+.2}   y {:+.2}", xy[0], xy[1])).monospace().color(pal().faint).size(12.0));
         });
     });
     ui.add_space(6.0);
     match cfg.mode {
         StickMode::Off => {
-            ui.label(RichText::new("This stick sends nothing.").color(MUTED));
+            ui.label(RichText::new("This stick sends nothing.").color(pal().muted));
         }
         StickMode::Keys => {
             changed |= toggle_row(ui, "8-way", "Hold two directions on diagonals", &mut cfg.eight_way);
             if cfg.eight_way {
-                ui.label(RichText::new("Diagonal width").color(MUTED).size(12.0));
+                ui.label(RichText::new("Diagonal width").color(pal().muted).size(12.0));
                 changed |= ui.add(egui::Slider::new(&mut cfg.diagonal, 0.0..=90.0).suffix("°").max_decimals(0)).changed();
             }
             ui.horizontal(|ui| {
@@ -499,7 +499,7 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
                     }
                     changed = true;
                 }
-                ui.label(RichText::new("presets").color(FAINT).size(12.0));
+                ui.label(RichText::new("presets").color(pal().faint).size(12.0));
             });
             for (name, b) in [("Up", &mut cfg.up), ("Down", &mut cfg.down), ("Left", &mut cfg.left), ("Right", &mut cfg.right)] {
                 let title = format!("{name}   {}", binding_summary(b));
@@ -509,9 +509,9 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
             }
         }
         StickMode::Mouse => {
-            ui.label(RichText::new("Speed").color(MUTED).size(12.0));
+            ui.label(RichText::new("Speed").color(pal().muted).size(12.0));
             changed |= ui.add(egui::Slider::new(&mut cfg.sensitivity, 100.0..=6000.0).suffix(" px/s").logarithmic(true).max_decimals(0)).changed();
-            ui.label(RichText::new("Response curve").color(MUTED).size(12.0));
+            ui.label(RichText::new("Response curve").color(pal().muted).size(12.0));
             ui.horizontal_wrapped(|ui| {
                 for c in Curve::ALL {
                     if ui.selectable_label(cfg.curve == c, c.label()).clicked() {
@@ -521,15 +521,15 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
                 }
             });
             curve_plot(ui, cfg.curve);
-            ui.label(RichText::new("Acceleration at full tilt").color(MUTED).size(12.0));
+            ui.label(RichText::new("Acceleration at full tilt").color(pal().muted).size(12.0));
             changed |= ui.add(egui::Slider::new(&mut cfg.accel, 0.0..=3.0).max_decimals(2).suffix("×")).changed();
             changed |= toggle_row(ui, "Invert Y", "", &mut cfg.invert_y);
-            ui.label(RichText::new("Windows' \"Enhance pointer precision\" also applies to this movement.").size(12.0).color(FAINT));
+            ui.label(RichText::new("Windows' \"Enhance pointer precision\" also applies to this movement.").size(12.0).color(pal().faint));
         }
         StickMode::Scroll => {
-            ui.label(RichText::new("Scroll speed").color(MUTED).size(12.0));
+            ui.label(RichText::new("Scroll speed").color(pal().muted).size(12.0));
             changed |= ui.add(egui::Slider::new(&mut cfg.scroll_speed, 1.0..=80.0).suffix(" notches/s").max_decimals(0)).changed();
-            ui.label(RichText::new("Response curve").color(MUTED).size(12.0));
+            ui.label(RichText::new("Response curve").color(pal().muted).size(12.0));
             ui.horizontal_wrapped(|ui| {
                 for c in Curve::ALL {
                     if ui.selectable_label(cfg.curve == c, c.label()).clicked() {
@@ -541,8 +541,8 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
             changed |= toggle_row(ui, "Invert", "", &mut cfg.invert_y);
         }
         StickMode::Spring => {
-            ui.label(RichText::new("The cursor follows the stick around the center of the primary screen and snaps back on release.").size(12.0).color(MUTED));
-            ui.label(RichText::new("Radius").color(MUTED).size(12.0));
+            ui.label(RichText::new("The cursor follows the stick around the center of the primary screen and snaps back on release.").size(12.0).color(pal().muted));
+            ui.label(RichText::new("Radius").color(pal().muted).size(12.0));
             changed |= ui.add(egui::Slider::new(&mut cfg.spring_radius, 20.0..=2000.0).suffix(" px").max_decimals(0)).changed();
             changed |= toggle_row(ui, "Invert Y", "", &mut cfg.invert_y);
         }
@@ -553,14 +553,14 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
 fn curve_plot(ui: &mut egui::Ui, c: Curve) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(260.0), 70.0), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, Rounding::same(8.0), Color32::from_rgb(0x12, 0x14, 0x1B));
+    p.rect_filled(rect, Rounding::same(8.0), pal().inset);
     let pts: Vec<egui::Pos2> = (0..=40)
         .map(|i| {
             let t = i as f32 / 40.0;
             pos2(rect.left() + 8.0 + t * (rect.width() - 16.0), rect.bottom() - 8.0 - mapping::curve(c, t) * (rect.height() - 16.0))
         })
         .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, ACCENT)));
+    p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, pal().accent)));
 }
 
 pub fn trigger_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut TriggerCfg, live: Option<&PadSnapshot>, side: Side, id: egui::Id) -> bool {
@@ -568,24 +568,24 @@ pub fn trigger_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut TriggerCfg
     let v = live.map(|s| s.triggers[side.idx()]).unwrap_or(0.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     let p = ui.painter_at(rect.expand(3.0));
-    p.rect_filled(rect, Rounding::same(7.0), CARD_HI);
-    p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, BORDER));
+    p.rect_filled(rect, Rounding::same(7.0), pal().card_hi);
+    p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, pal().border));
     let mut fill = rect;
     fill.set_width(rect.width() * v.clamp(0.0, 1.0));
-    p.rect_filled(fill, Rounding::same(7.0), if v >= cfg.threshold { ACCENT } else { ACCENT_DIM });
-    for (t, col) in [(cfg.threshold, TEXT), (cfg.full_threshold, TEAL)] {
+    p.rect_filled(fill, Rounding::same(7.0), if v >= cfg.threshold { pal().accent } else { pal().accent_dim });
+    for (t, col) in [(cfg.threshold, pal().text), (cfg.full_threshold, pal().teal)] {
         let x = rect.left() + rect.width() * t;
         p.line_segment([pos2(x, rect.top() - 2.0), pos2(x, rect.bottom() + 2.0)], Stroke::new(2.0_f32, col));
     }
-    ui.label(RichText::new(format!("Pull {:.0}%", v * 100.0)).color(FAINT).size(12.0).monospace());
-    ui.label(RichText::new("Activation point").color(MUTED).size(12.0));
+    ui.label(RichText::new(format!("Pull {:.0}%", v * 100.0)).color(pal().faint).size(12.0).monospace());
+    ui.label(RichText::new("Activation point").color(pal().muted).size(12.0));
     changed |= ui.add(egui::Slider::new(&mut cfg.threshold, 0.05..=0.95).max_decimals(2)).changed();
     ui.add_space(4.0);
     changed |= binding_editor(ui, cap, &mut cfg.binding, id.with("main"));
     ui.add_space(4.0);
     let hdr = if cfg.full_binding.is_empty() { "Full pull (second stage)".to_string() } else { format!("Full pull · {}", binding_summary(&cfg.full_binding)) };
-    egui::CollapsingHeader::new(RichText::new(hdr).color(MUTED)).id_salt(id.with("fullhdr")).default_open(!cfg.full_binding.is_empty()).show(ui, |ui| {
-        ui.label(RichText::new("Fires in addition to the first stage when the trigger is pulled past this point.").size(12.0).color(MUTED));
+    egui::CollapsingHeader::new(RichText::new(hdr).color(pal().muted)).id_salt(id.with("fullhdr")).default_open(!cfg.full_binding.is_empty()).show(ui, |ui| {
+        ui.label(RichText::new("Fires in addition to the first stage when the trigger is pulled past this point.").size(12.0).color(pal().muted));
         let lo = cfg.threshold;
         changed |= ui.add(egui::Slider::new(&mut cfg.full_threshold, lo..=1.0).max_decimals(2)).changed();
         changed |= binding_editor(ui, cap, &mut cfg.full_binding, id.with("full"));
