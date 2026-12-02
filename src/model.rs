@@ -310,6 +310,87 @@ impl Action {
     }
 }
 
+/// Most steps an unrolled macro may grow to; past this, fixed repeats are written once.
+pub const UNROLL_LIMIT: usize = 2000;
+
+/// Expands fixed-count repeat sections into plain steps, for exports without repeats and the timeline.
+/// Sections that repeat while held or until stopped stay as one pass; the flag reports them.
+pub fn unroll_steps(steps: &[MacroStep]) -> (Vec<MacroStep>, bool) {
+    fn walk(steps: &[MacroStep], i: &mut usize, out: &mut Vec<MacroStep>, open_ended: &mut bool) {
+        while *i < steps.len() {
+            let s = &steps[*i];
+            *i += 1;
+            match s {
+                MacroStep::RepeatStart { times } => {
+                    let mut body = Vec::new();
+                    walk(steps, i, &mut body, open_ended);
+                    let n = match *times {
+                        0 | REPEAT_UNTIL_STOPPED => {
+                            *open_ended = true;
+                            1
+                        }
+                        n => n as usize,
+                    };
+                    let n = if out.len() + body.len() * n > UNROLL_LIMIT { 1 } else { n };
+                    for _ in 0..n {
+                        out.extend(body.iter().cloned());
+                    }
+                }
+                MacroStep::RepeatEnd => return,
+                other => out.push(other.clone()),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut open_ended = false;
+    let mut i = 0;
+    walk(steps, &mut i, &mut out, &mut open_ended);
+    (out, open_ended)
+}
+
+/// One key or mouse button held for a stretch of a macro, in milliseconds from the start.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct HoldBar {
+    pub vk: u16,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// When each key and mouse button is down during one play of `steps`, with fixed repeats expanded
+/// (open-ended ones once). Taps last 15 ms, as when playing. Returns the bars and the total length.
+pub fn timeline(steps: &[MacroStep]) -> (Vec<HoldBar>, u64) {
+    let (flat, _) = unroll_steps(steps);
+    let mut t = 0u64;
+    let mut open: Vec<(u16, u64)> = Vec::new();
+    let mut bars = Vec::new();
+    for s in &flat {
+        match s {
+            MacroStep::Tap { vk } => {
+                bars.push(HoldBar { vk: *vk, start: t, end: t + 15 });
+                t += 15;
+            }
+            MacroStep::Down { vk } => {
+                if !open.iter().any(|(v, _)| v == vk) {
+                    open.push((*vk, t));
+                }
+            }
+            MacroStep::Up { vk } => {
+                if let Some(pos) = open.iter().position(|(v, _)| v == vk) {
+                    let (v, start) = open.remove(pos);
+                    bars.push(HoldBar { vk: v, start, end: t });
+                }
+            }
+            MacroStep::Wait { ms } => t += (*ms).min(60_000) as u64,
+            _ => {}
+        }
+    }
+    // Anything still held is released when the macro ends.
+    for (vk, start) in open {
+        bars.push(HoldBar { vk, start, end: t });
+    }
+    (bars, t)
+}
+
 /// `RepeatStart` value for a section that repeats until the macro is stopped.
 pub const REPEAT_UNTIL_STOPPED: u32 = u32::MAX;
 
@@ -328,6 +409,8 @@ pub enum MacroStep {
     RepeatStart { times: u32 },
     /// End of the innermost repeated section.
     RepeatEnd,
+    /// A label in the step list. Does nothing when the macro plays.
+    Note { text: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -736,19 +819,63 @@ pub enum OverlayBackground {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GlowColour {
+    /// Same as the app's input light-up colour.
+    MatchApp,
     Violet,
+    Blue,
+    Cyan,
     Teal,
+    Green,
+    Amber,
+    Orange,
     Red,
+    Pink,
     White,
 }
 
 impl GlowColour {
-    pub fn rgb(self) -> [u8; 3] {
-        match self {
-            GlowColour::Violet => [0x7C, 0x6C, 0xFF],
+    pub const ALL: [GlowColour; 11] = [
+        GlowColour::MatchApp,
+        GlowColour::Violet,
+        GlowColour::Blue,
+        GlowColour::Cyan,
+        GlowColour::Teal,
+        GlowColour::Green,
+        GlowColour::Amber,
+        GlowColour::Orange,
+        GlowColour::Red,
+        GlowColour::Pink,
+        GlowColour::White,
+    ];
+    /// Fixed colour; `None` for [`GlowColour::MatchApp`], which follows the app setting.
+    pub fn rgb(self) -> Option<[u8; 3]> {
+        Some(match self {
+            GlowColour::MatchApp => return None,
+            GlowColour::Violet => AccentColour::Violet.rgb(false),
+            GlowColour::Blue => AccentColour::Blue.rgb(false),
+            GlowColour::Cyan => AccentColour::Cyan.rgb(false),
             GlowColour::Teal => [0x2E, 0xE6, 0xC5],
+            GlowColour::Green => AccentColour::Green.rgb(false),
+            GlowColour::Amber => AccentColour::Amber.rgb(false),
+            GlowColour::Orange => AccentColour::Orange.rgb(false),
             GlowColour::Red => [0xFF, 0x4D, 0x5E],
+            GlowColour::Pink => AccentColour::Pink.rgb(false),
             GlowColour::White => [0xFF, 0xFF, 0xFF],
+        })
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            GlowColour::MatchApp => "Match the app's input light-up colour",
+            GlowColour::Violet => "Violet",
+            GlowColour::Blue => "Blue",
+            GlowColour::Cyan => "Cyan",
+            GlowColour::Teal => "Teal",
+            GlowColour::Green => "Green",
+            GlowColour::Amber => "Amber",
+            GlowColour::Orange => "Orange",
+            GlowColour::Red => "Red",
+            GlowColour::Pink => "Pink",
+            GlowColour::White => "White",
         }
     }
 }
@@ -782,7 +909,7 @@ impl Default for OverlayCfg {
             locked: false,
             move_sticks: true,
             remove_picture_bg: true,
-            glow: GlowColour::Violet,
+            glow: GlowColour::MatchApp,
             reset_token: 0,
         }
     }

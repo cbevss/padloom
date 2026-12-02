@@ -37,6 +37,11 @@ fn save_geometry(g: &Geometry) {
 
 const DEFAULT_SIZE: [f32; 2] = [420.0, 270.0];
 
+/// The overlay's press colour: its own fixed choice, or the app's input light-up colour.
+fn overlay_glow(g: GlowColour, app_glow: Color32) -> Color32 {
+    g.rgb().map_or(app_glow, |[r, g, b]| Color32::from_rgb(r, g, b))
+}
+
 fn bg_colour(b: OverlayBackground) -> Color32 {
     match b {
         OverlayBackground::Transparent => Color32::TRANSPARENT,
@@ -120,12 +125,14 @@ impl eframe::App for OverlayApp {
             .unwrap_or((PadSnapshot::default(), self.config.last_kind, self.config.last_edge));
         let kind = o.model.kind(detected);
         let edge = o.model.edge(detected_edge);
-        let [r, g, b] = o.glow.rgb();
+        // The overlay runs in its own process, so it works out the app's glow from the saved settings.
+        let app_glow = super::theme::Palette::build(self.config.theme, self.config.accent, self.config.input_glow).glow;
+        let glow = overlay_glow(o.glow, app_glow);
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(bg_colour(o.background))).show(ctx, |ui| {
             let rect = ui.max_rect();
             ui.set_opacity(o.opacity.clamp(0.1, 1.0));
-            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "overlay", edge, cutout: o.remove_picture_bg });
+            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "overlay", edge, cutout: o.remove_picture_bg });
 
             // Only a focused overlay moves: the first click selects it, then drag to move or resize.
             // A stray click while playing never shifts it.
@@ -298,15 +305,16 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label("Background");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            segmented(ui, &mut o.background, &[(OverlayBackground::Transparent, "Transparent"), (OverlayBackground::Dark, "Dark"), (OverlayBackground::Green, "Green screen"), (OverlayBackground::Magenta, "Magenta")]);
+                            segmented(ui, &mut o.background, &[(OverlayBackground::Magenta, "Magenta"), (OverlayBackground::Green, "Green screen"), (OverlayBackground::Dark, "Dark"), (OverlayBackground::Transparent, "Transparent")]);
                         });
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Press colour");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            segmented(ui, &mut o.glow, &[(GlowColour::Violet, "Violet"), (GlowColour::Teal, "Teal"), (GlowColour::Red, "Red"), (GlowColour::White, "White")]);
-                        });
-                    });
+                    ui.label("Press colour");
+                    let app_glow = pal().glow;
+                    let options: Vec<Swatch<GlowColour>> = GlowColour::ALL
+                        .iter()
+                        .map(|g| Swatch { value: *g, colour: overlay_glow(*g, app_glow), name: g.label(), follows: *g == GlowColour::MatchApp })
+                        .collect();
+                    swatches(ui, &mut o.glow, &options);
                     ui.horizontal(|ui| {
                         ui.label("Opacity");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -328,8 +336,8 @@ impl App {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), w * 0.62), egui::Sense::hover());
                     let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * 0.62));
                     ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { pal().inset } else { bg_colour(o.background) });
-                    let [r, g, b] = o.glow.rgb();
-                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow: Color32::from_rgb(r, g, b), slot: "preview", edge, cutout: o.remove_picture_bg });
+                    let glow = overlay_glow(o.glow, pal().glow);
+                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "preview", edge, cutout: o.remove_picture_bg });
                 });
             });
         });

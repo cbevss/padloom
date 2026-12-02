@@ -1,5 +1,5 @@
-//! Ready-made macros for specific games. Only things that don't give an edge over other players:
-//! chat, single-player cheats and console commands, capture and QoL shortcuts. No automated mechanics.
+//! Ready-made macros for specific games: chat, single-player cheats and console commands, capture
+//! and QoL shortcuts. The one mechanic (Rocket League Horse Dash) is labelled for offline practice only.
 //! Key choices assume each game's default keyboard bindings; users can edit any step after adding.
 
 use crate::model::MacroStep;
@@ -323,6 +323,37 @@ mod tests {
         let expected: Vec<u16> = opening.iter().chain(block.iter()).chain(block.iter()).copied().collect();
         assert_eq!(presses, expected, "opening once, then the S/W block exactly twice");
         assert!(nothing_held(&r.events), "every key and mouse button released after completion");
+    }
+
+    #[test]
+    fn macro_text_round_trips_with_notes() {
+        let mut steps = horse_dash().steps;
+        steps.insert(0, MacroStep::Note { text: "Opening: jump, pitch, roll".into() });
+        let m = crate::model::MacroDef { name: "Shared".into(), steps, repeat: 2, hotkey: None };
+        let text = serde_json::to_string_pretty(&m).unwrap();
+        let back: crate::model::MacroDef = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, m);
+        // A note does nothing when played.
+        let mut r = Rec::default();
+        run_steps(&back.steps, &mut r, &Control::new(false));
+        assert!(nothing_held(&r.events));
+    }
+
+    #[test]
+    fn horse_dash_timeline() {
+        use crate::model::{timeline, HoldBar};
+        let (bars, total) = timeline(&horse_dash().steps);
+        let bar = |vk, start, end| HoldBar { vk, start, end };
+        // Opening, then the first and second S/W dashes (block length 64 + 64 + 64 + 74 = 266 ms).
+        assert!(bars.contains(&bar(RIGHT_MOUSE, 0, 100)));
+        assert!(bars.contains(&bar(W_KEY, 100, 150)));
+        assert!(bars.contains(&bar(E_KEY, 150, 200)));
+        assert!(bars.contains(&bar(S_KEY, 1200, 1264)));
+        assert!(bars.contains(&bar(W_KEY, 1328, 1392)));
+        assert!(bars.contains(&bar(S_KEY, 1466, 1530)));
+        assert_eq!(bars.len(), 3 + 4 * 2);
+        assert_eq!(total, 1200 + 2 * 266);
+        assert_eq!(total, crate::model::MacroDef { steps: horse_dash().steps, ..Default::default() }.duration_ms());
     }
 
     #[test]

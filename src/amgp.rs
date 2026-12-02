@@ -503,7 +503,11 @@ impl Writer<'_> {
                     None => self.warnings.push(format!("{ctx}: saved macro \"{name}\" not found, skipped")),
                 },
                 Action::Macro { steps } => {
-                    for s in steps {
+                    let (steps, open_ended) = unroll_steps(steps);
+                    if open_ended && !self.warnings.iter().any(|w| w.starts_with(&format!("{ctx}: repeat"))) {
+                        self.warnings.push(format!("{ctx}: repeat sections that run while held or until stopped can't be exported; their steps are written once"));
+                    }
+                    for s in &steps {
                         match s {
                             MacroStep::Tap { vk } | MacroStep::Down { vk } => {
                                 if crate::keys::is_mouse(*vk) {
@@ -520,11 +524,7 @@ impl Writer<'_> {
                             MacroStep::Wheel { dir, .. } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
                             MacroStep::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
                             MacroStep::Move { .. } => self.warnings.push(format!("{ctx}: macro mouse moves can't be exported, skipped")),
-                            MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd => {
-                                if !self.warnings.iter().any(|w| w.starts_with(&format!("{ctx}: repeat"))) {
-                                    self.warnings.push(format!("{ctx}: repeat sections can't be exported; their steps are written once"));
-                                }
-                            }
+                            MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd | MacroStep::Note { .. } => {}
                         }
                     }
                     self.warnings.push(format!("{ctx}: macro exported approximately"));
@@ -700,6 +700,19 @@ pub fn profile_name_from_path(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unroll_expands_fixed_repeats_and_flags_open_ended() {
+        let s = |vk| MacroStep::Tap { vk };
+        let steps = vec![s(1), MacroStep::RepeatStart { times: 2 }, s(2), MacroStep::RepeatStart { times: 3 }, s(3), MacroStep::RepeatEnd, MacroStep::RepeatEnd, s(4)];
+        let (out, open) = unroll_steps(&steps);
+        assert!(!open);
+        let vks: Vec<u16> = out.iter().map(|x| if let MacroStep::Tap { vk } = x { *vk } else { 0 }).collect();
+        assert_eq!(vks, vec![1, 2, 3, 3, 3, 2, 3, 3, 3, 4]);
+        let (out, open) = unroll_steps(&[MacroStep::RepeatStart { times: 0 }, s(5), MacroStep::RepeatEnd]);
+        assert!(open);
+        assert_eq!(out, vec![s(5)]);
+    }
 
     const SAMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <gamecontroller configversion="19" appversion="2.24">
