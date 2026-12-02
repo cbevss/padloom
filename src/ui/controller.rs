@@ -62,7 +62,8 @@ pub fn show(ui: &mut egui::Ui, set: &Set, snap: Option<&PadSnapshot>, target: Op
     let scale = (avail / DESIGN.x).clamp(0.55, 1.35);
     let (rect, _) = ui.allocate_exact_size(vec2(avail, DESIGN.y * scale), Sense::hover());
     let snap = snap.copied().unwrap_or_default();
-    paint(ui, rect, Some(set), &snap, kind, &PaintOpts { target, edge, ..Default::default() });
+    // In the light theme, drop the picture's dark backdrop so it sits on the page.
+    paint(ui, rect, Some(set), &snap, kind, &PaintOpts { target, edge, cutout: pal().light, ..Default::default() });
 }
 
 /// Draws the controller picture fitted into `rect`.

@@ -832,28 +832,28 @@ impl App {
                     });
                     ui.add_space(4.0);
                     hint(ui, "Accent colour", "Buttons, toggles, selection and highlights");
-                    let accents: Vec<(AccentColour, Option<Color32>, &str)> = AccentColour::ALL
+                    let accents: Vec<Swatch<AccentColour>> = AccentColour::ALL
                         .iter()
                         .map(|a| {
                             let [r, g, b] = a.rgb(pal().light);
-                            (*a, Some(Color32::from_rgb(r, g, b)), a.label())
+                            Swatch { value: *a, colour: Color32::from_rgb(r, g, b), name: a.label(), follows: false }
                         })
                         .collect();
                     swatches(ui, &mut cfg.accent, &accents);
                     ui.add_space(4.0);
                     hint(ui, "Input light-up colour", "What pressed buttons glow in on the Controller tab");
-                    let glows: Vec<(InputGlow, Option<Color32>, &str)> = InputGlow::all()
+                    let glows: Vec<Swatch<InputGlow>> = InputGlow::all()
                         .into_iter()
                         .map(|g| {
                             let colour = match g {
-                                InputGlow::MatchAccent => None,
+                                InputGlow::MatchAccent => pal().accent,
                                 InputGlow::Colour(c) => {
                                     let [r, g, b] = c.rgb(false);
-                                    Some(Color32::from_rgb(r, g, b))
+                                    Color32::from_rgb(r, g, b)
                                 }
-                                InputGlow::White => Some(Color32::WHITE),
+                                InputGlow::White => Color32::WHITE,
                             };
-                            (g, colour, g.label())
+                            Swatch { value: g, colour, name: g.label(), follows: g == InputGlow::MatchAccent }
                         })
                         .collect();
                     swatches(ui, &mut cfg.input_glow, &glows);
@@ -884,7 +884,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label("Polling rate");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            segmented(ui, &mut cfg.poll_hz, &[(125, "125 Hz"), (250, "250 Hz"), (500, "500 Hz"), (1000, "1000 Hz")]);
+                            segmented(ui, &mut cfg.poll_hz, &[(1000, "1000 Hz"), (500, "500 Hz"), (250, "250 Hz"), (125, "125 Hz")]);
                         });
                     });
                     ui.horizontal(|ui| {

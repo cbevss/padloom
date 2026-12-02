@@ -347,6 +347,7 @@ pub fn run_steps<S: Sink>(steps: &[MacroStep], sink: &mut S, ctl: &Control) {
             MacroStep::Move { dx, dy } => sink.mouse_move(*dx, *dy),
             MacroStep::Wait { ms } => ctl.sleep((*ms).min(60_000) as u64),
             MacroStep::Text { text } => sink.text(text),
+            MacroStep::Note { .. } => {}
             MacroStep::RepeatStart { times } => open.push((pc, *times, 0)),
             MacroStep::RepeatEnd => {
                 if let Some((start, times, passes)) = open.last_mut() {

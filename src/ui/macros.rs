@@ -16,8 +16,9 @@ fn kind_color(step: &MacroStep) -> Color32 {
         MacroStep::Tap { .. } | MacroStep::Down { .. } | MacroStep::Up { .. } => pal().accent,
         MacroStep::Wheel { .. } | MacroStep::Move { .. } => pal().teal,
         MacroStep::Wait { .. } => pal().face_y,
-        MacroStep::Text { .. } => Color32::from_rgb(0xE3, 0x9F, 0xD6),
-        MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd => Color32::from_rgb(0x8F, 0xD6, 0x6B),
+        MacroStep::Text { .. } => pal().step_text,
+        MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd => pal().step_repeat,
+        MacroStep::Note { .. } => pal().muted,
     }
 }
 
@@ -42,11 +43,15 @@ pub struct MacroUi {
     pub name_edit: Option<(usize, String)>,
     pub dirty: Option<Instant>,
     pub trigger_mode: Option<TriggerKind>,
+    /// Percent for "Scale waits".
+    pub scale_pct: u32,
+    /// Text box for pasting a macro copied as text.
+    pub paste: Option<String>,
 }
 
 impl Default for MacroUi {
     fn default() -> Self {
-        Self { selected: 0, recorder: None, test_at: None, name_edit: None, dirty: None, trigger_mode: None }
+        Self { selected: 0, recorder: None, test_at: None, name_edit: None, dirty: None, trigger_mode: None, scale_pct: 90, paste: None }
     }
 }
 
@@ -170,8 +175,35 @@ impl App {
                         lib.push(MacroDef { name, ..Default::default() });
                         self.mac.selected = lib.len() - 1;
                     }
+                    if ui.add(ghost_button("Paste")).on_hover_text("Add a macro someone shared with Copy as text").clicked() {
+                        self.mac.paste = if self.mac.paste.is_some() { None } else { Some(String::new()) };
+                    }
                 });
             });
+            if let Some(buf) = &mut self.mac.paste {
+                ui.add_space(6.0);
+                ui.add(egui::TextEdit::multiline(buf).hint_text("Press Ctrl+V to paste the macro text here").desired_rows(4).desired_width(f32::INFINITY));
+                let parsed = serde_json::from_str::<MacroDef>(buf.trim());
+                let mut added = false;
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(parsed.is_ok(), primary_button("Add macro")).clicked() {
+                        if let Ok(mut m) = parsed {
+                            m.name = unique_macro_name(&lib, &m.name, None);
+                            m.hotkey = None;
+                            m.steps.truncate(1000);
+                            lib.push(m);
+                            added = true;
+                        }
+                    } else if !buf.trim().is_empty() {
+                        ui.label(RichText::new("That isn't a Padloom macro").size(12.0).color(pal().danger));
+                    }
+                });
+                if added {
+                    self.mac.selected = lib.len() - 1;
+                    self.mac.name_edit = None;
+                    self.mac.paste = None;
+                }
+            }
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if lib.is_empty() {
@@ -223,6 +255,7 @@ impl App {
             let sel = self.mac.selected;
             let mut delete = false;
             let mut duplicate = false;
+            let mut copied = false;
             let mut rename: Option<(String, String)> = None;
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -250,6 +283,14 @@ impl App {
                             }
                             if ui.add(ghost_button("Duplicate")).clicked() {
                                 duplicate = true;
+                            }
+                            if ui.add(ghost_button("Copy as text")).on_hover_text("Copies this macro so you can share it; others add it with Paste").clicked() {
+                                let mut shared = lib[sel].clone();
+                                shared.hotkey = None;
+                                if let Ok(text) = serde_json::to_string_pretty(&shared) {
+                                    ui.ctx().copy_text(text);
+                                    copied = true;
+                                }
                             }
                         });
                     });
@@ -292,6 +333,16 @@ impl App {
                         if ui.add_enabled(!recording, egui::Button::new("Simplify")).on_hover_text("Turn quick press-release pairs into taps and drop tiny waits").clicked() {
                             lib[sel].steps = recorder::simplify(&lib[sel].steps, 20);
                         }
+                        let has_waits = lib[sel].steps.iter().any(|s| matches!(s, MacroStep::Wait { .. }));
+                        if ui.add_enabled(!recording && has_waits, egui::Button::new("Scale waits")).on_hover_text("Multiplies every Wait step by the percentage next to it").clicked() {
+                            let pct = self.mac.scale_pct.max(1) as u64;
+                            for s in &mut lib[sel].steps {
+                                if let MacroStep::Wait { ms } = s {
+                                    *ms = ((*ms as u64 * pct + 50) / 100).clamp(1, 60_000) as u32;
+                                }
+                            }
+                        }
+                        ui.add(egui::DragValue::new(&mut self.mac.scale_pct).range(10..=500).suffix("%").speed(1.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(egui::DragValue::new(&mut lib[sel].repeat).range(1..=100).prefix("× "));
                             ui.label(RichText::new("Repeat").color(pal().muted));
@@ -313,7 +364,7 @@ impl App {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        let palette: [(&str, MacroStep); 12] = [
+                        let palette: [(&str, MacroStep); 13] = [
                             ("+ Tap key", MacroStep::Tap { vk: 0x20 }),
                             ("+ Hold key", MacroStep::Down { vk: 0x10 }),
                             ("+ Release key", MacroStep::Up { vk: 0x10 }),
@@ -326,6 +377,7 @@ impl App {
                             ("+ Type text", MacroStep::Text { text: String::new() }),
                             ("+ Repeat start", MacroStep::RepeatStart { times: 2 }),
                             ("+ Repeat end", MacroStep::RepeatEnd),
+                            ("+ Note", MacroStep::Note { text: String::new() }),
                         ];
                         for (label, step) in palette {
                             let b = egui::Button::new(RichText::new(label).size(13.0).color(kind_color(&step))).fill(pal().card_hi).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(14.0));
@@ -335,6 +387,7 @@ impl App {
                         }
                     });
                     ui.add_space(6.0);
+                    timeline_view(ui, &lib[sel].steps);
                     if lib[sel].steps.is_empty() {
                         ui.label(RichText::new("Add steps from the bar above, or press Record and do it yourself.").color(pal().faint));
                     }
@@ -430,6 +483,9 @@ impl App {
             if let Some((old, new)) = rename {
                 lib[sel].name = new.clone();
                 self.rename_macro_refs(&old, &new);
+            }
+            if copied {
+                self.notify(format!("Copied {} as text", lib[sel].name), false);
             }
             if duplicate {
                 let mut m = lib[sel].clone();
@@ -569,4 +625,53 @@ fn binding_mut(set: &mut Set, e: Element) -> &mut Binding {
         Element::Trigger(s) => &mut set.triggers[s.idx()].binding,
         Element::Stick(s) => &mut set.sticks[s.idx()].up,
     }
+}
+
+/// One lane per key or mouse button, with a bar wherever it is held during one play of the macro.
+/// Fixed repeats are drawn out in full; hover a bar for its exact times.
+fn timeline_view(ui: &mut egui::Ui, steps: &[MacroStep]) {
+    let (bars, total) = crate::model::timeline(steps);
+    if bars.is_empty() || total == 0 {
+        return;
+    }
+    let mut lanes: Vec<u16> = Vec::new();
+    for b in &bars {
+        if !lanes.contains(&b.vk) {
+            lanes.push(b.vk);
+        }
+    }
+    let p = pal();
+    const LANE_H: f32 = 18.0;
+    const LABEL_W: f32 = 92.0;
+    let width = ui.available_width();
+    let height = lanes.len() as f32 * LANE_H + 18.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, Rounding::same(8.0), p.inset);
+    let track = egui::Rect::from_min_max(egui::pos2(rect.left() + LABEL_W, rect.top() + 4.0), egui::pos2(rect.right() - 10.0, rect.bottom() - 16.0));
+    let x_at = |ms: u64| track.left() + track.width() * (ms as f32 / total as f32);
+    let mut hovered: Option<String> = None;
+    for (li, vk) in lanes.iter().enumerate() {
+        let y = track.top() + li as f32 * LANE_H;
+        let name = crate::keys::name(*vk);
+        painter.text(egui::pos2(rect.left() + 10.0, y + LANE_H / 2.0), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(12.0), p.muted);
+        painter.hline(track.x_range(), y + LANE_H / 2.0, Stroke::new(1.0_f32, p.border));
+        let colour = if crate::keys::is_mouse(*vk) { p.teal } else { p.accent };
+        for b in bars.iter().filter(|b| b.vk == *vk) {
+            let x0 = x_at(b.start);
+            let x1 = x_at(b.end).max(x0 + 2.0);
+            let bar = egui::Rect::from_min_max(egui::pos2(x0, y + 3.0), egui::pos2(x1, y + LANE_H - 3.0));
+            painter.rect_filled(bar, Rounding::same(3.0), colour);
+            if resp.hover_pos().is_some_and(|h| bar.expand2(vec2(2.0, 0.0)).contains(h)) {
+                hovered = Some(format!("{name}: held {}–{} ms ({} ms)", b.start, b.end, b.end - b.start));
+            }
+        }
+    }
+    let axis_y = rect.bottom() - 8.0;
+    painter.text(egui::pos2(track.left(), axis_y), egui::Align2::LEFT_CENTER, "0", egui::FontId::proportional(11.0), p.faint);
+    painter.text(egui::pos2(track.right(), axis_y), egui::Align2::RIGHT_CENTER, fmt_duration(total), egui::FontId::proportional(11.0), p.faint);
+    if let Some(text) = hovered {
+        resp.on_hover_text(text);
+    }
+    ui.add_space(6.0);
 }

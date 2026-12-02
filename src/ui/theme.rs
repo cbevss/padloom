@@ -38,6 +38,9 @@ pub struct Palette {
     pub chip: Color32,
     /// Raised small surfaces (update banner).
     pub raised: Color32,
+    /// Macro step markers: Type text, and Repeat start/end.
+    pub step_text: Color32,
+    pub step_repeat: Color32,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -72,6 +75,8 @@ impl Palette {
         capture: rgb(0x15, 0x2B, 0x2A),
         chip: rgb(0x1B, 0x1E, 0x29),
         raised: rgb(0x22, 0x26, 0x34),
+        step_text: rgb(0xE3, 0x9F, 0xD6),
+        step_repeat: rgb(0x8F, 0xD6, 0x6B),
     };
 
     /// Neutral near-black greys, no blue tint.
@@ -119,6 +124,8 @@ impl Palette {
         capture: rgb(0xDD, 0xF4, 0xEF),
         chip: rgb(0xF2, 0xF3, 0xF7),
         raised: rgb(0xE8, 0xEA, 0xF0),
+        step_text: rgb(0xB0, 0x40, 0x8F),
+        step_repeat: rgb(0x3E, 0x8A, 0x1F),
         ..Palette::DEFAULT
     };
 
@@ -369,13 +376,22 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
     changed
 }
 
+/// One choice in [`swatches`].
+pub struct Swatch<'a, T> {
+    pub value: T,
+    pub colour: Color32,
+    pub name: &'a str,
+    /// Marked with an "A": follows another setting instead of being a fixed colour.
+    pub follows: bool,
+}
+
 /// Row of round colour swatches with a ring around the selected one. Returns true when it changed.
-pub fn swatches<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, Option<Color32>, &str)]) -> bool {
+pub fn swatches<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[Swatch<'_, T>]) -> bool {
     let mut changed = false;
     let p = pal();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (v, colour, name) in options {
+        for Swatch { value: v, colour, name, follows } in options {
             let sel = *value == *v;
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
             let painter = ui.painter();
@@ -385,19 +401,13 @@ pub fn swatches<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: 
             } else if resp.hovered() {
                 painter.circle_stroke(c, 13.0, Stroke::new(1.0_f32, p.hover_stroke));
             }
-            match colour {
-                Some(col) => {
-                    painter.circle_filled(c, 9.5, *col);
-                    if col.r() > 0xF0 && col.g() > 0xF0 && col.b() > 0xF0 {
-                        painter.circle_stroke(c, 9.5, Stroke::new(1.0_f32, p.border));
-                    }
-                }
-                None => {
-                    // "Match accent": half accent, half outline.
-                    painter.circle_filled(c, 9.5, p.accent);
-                    painter.circle_stroke(c, 9.5, Stroke::new(1.5_f32, p.card));
-                    painter.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::new(11.0, semibold()), p.on_accent);
-                }
+            painter.circle_filled(c, 9.5, *colour);
+            if colour.r() > 0xF0 && colour.g() > 0xF0 && colour.b() > 0xF0 {
+                painter.circle_stroke(c, 9.5, Stroke::new(1.0_f32, p.border));
+            }
+            if *follows {
+                let ink = if luminance(*colour) > 0.45 { rgb(0x10, 0x12, 0x18) } else { Color32::WHITE };
+                painter.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::new(11.0, semibold()), ink);
             }
             if resp.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                 *value = *v;

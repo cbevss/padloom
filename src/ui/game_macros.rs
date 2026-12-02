@@ -1,4 +1,4 @@
-//! Game macros tab: ready-made, non-competitive macros per game that can be added to the macro library.
+//! Game macros tab: ready-made macros per game that can be added to the macro library.
 
 use super::App;
 use super::theme::*;
@@ -18,7 +18,7 @@ impl App {
 
         egui::SidePanel::left("game_list").exact_width(250.0).resizable(false).frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 26.0, right: 8.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
             ui.heading("Game macros");
-            ui.label(RichText::new("Chat, single-player cheats and shortcuts. Nothing that plays the game for you.").size(12.0).color(pal().muted));
+            ui.label(RichText::new("Chat, single-player cheats, shortcuts and offline practice macros.").size(12.0).color(pal().muted));
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, g) in library.iter().enumerate() {

@@ -191,6 +191,7 @@ pub fn step_kind(step: &MacroStep) -> &'static str {
         MacroStep::Text { .. } => "Type text",
         MacroStep::RepeatStart { .. } => "Repeat start",
         MacroStep::RepeatEnd => "Repeat end",
+        MacroStep::Note { .. } => "Note",
     }
 }
 
@@ -203,7 +204,7 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
             MacroStep::Tap { vk } | MacroStep::Down { vk } | MacroStep::Up { vk } => *vk,
             _ => 0x20,
         };
-        let opts: [MacroStep; 9] = [
+        let opts: [MacroStep; 10] = [
             MacroStep::Tap { vk },
             MacroStep::Down { vk },
             MacroStep::Up { vk },
@@ -213,6 +214,7 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
             MacroStep::Text { text: String::new() },
             MacroStep::RepeatStart { times: 2 },
             MacroStep::RepeatEnd,
+            MacroStep::Note { text: String::new() },
         ];
         for v in opts {
             let name = step_kind(&v);
@@ -260,6 +262,9 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
         }
         MacroStep::RepeatEnd => {
             ui.label(RichText::new("Goes back to the matching Repeat start").size(12.0).color(pal().faint));
+        }
+        MacroStep::Note { text } => {
+            changed |= ui.add(egui::TextEdit::singleline(text).hint_text("What the next steps do (skipped when playing)").desired_width(280.0)).changed();
         }
     }
     changed
