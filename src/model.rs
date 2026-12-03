@@ -421,7 +421,7 @@ pub struct Binding {
     pub hold_actions: Vec<Action>,
     pub hold_ms: u32,
     pub toggle: bool,
-    /// Auto clicker: keeps pressing and releasing the actions while held (or while toggled on).
+    /// Turbo: keeps pressing and releasing the actions while held (or while toggled on).
     pub turbo: bool,
     /// Wait between clicks is on; off = as fast as the engine runs (one poll on, one off).
     pub turbo_gap: bool,
@@ -512,7 +512,7 @@ pub struct StickCfg {
     /// Wheel notches per second at full deflection.
     pub scroll_speed: f32,
     pub spring_radius: f32,
-    /// Steam-style stick processing. Kept when switched off, so turning it back on restores it.
+    /// Advanced stick processing. Kept when switched off, so turning it back on restores it.
     pub adv: AdvStick,
 }
 
@@ -784,6 +784,10 @@ pub struct Config {
     pub input_glow: InputGlow,
     /// Skip Padloom's own stick dead zones (and the controller library's filter): sticks are read raw.
     pub raw_sticks: bool,
+    /// Send a virtual Xbox controller (needs the ViGEmBus driver) so turbo works on unbound buttons.
+    pub virtual_pad: bool,
+    /// PlayStation controllers show up as a virtual PS4 controller instead of an Xbox one.
+    pub virtual_ps4: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1058,6 +1062,8 @@ impl Default for Config {
             macro_max_passes: 10_000,
             macro_max_secs: 600,
             raw_sticks: false,
+            virtual_pad: false,
+            virtual_ps4: true,
             extra_codes: BTreeMap::new(),
             check_updates: true,
             overlay: OverlayCfg::default(),

@@ -420,8 +420,8 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
     section_title(ui, "Behavior");
     changed |= toggle_row(ui, "Toggle", "Press once to hold, again to release", &mut b.toggle);
     ui.add_space(6.0);
-    section_title(ui, "Auto clicker");
-    changed |= toggle_row(ui, "Auto clicker", "Keep pressing this button's actions over and over", &mut b.turbo);
+    section_title(ui, "Turbo");
+    changed |= toggle_row(ui, "Turbo", "Keep pressing this button's actions over and over", &mut b.turbo);
     if b.turbo {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Works while").color(pal().muted));
@@ -447,7 +447,7 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
             changed |= ui.add(egui::Slider::new(&mut b.turbo_count, 1..=1000).logarithmic(true).suffix(" clicks")).changed();
         }
         if b.actions.is_empty() {
-            ui.label(RichText::new("Add an action under On press for the auto clicker to repeat.").size(12.0).color(pal().danger));
+            ui.label(RichText::new("No action: turbo repeats this button itself on the virtual controller (Settings → Virtual controller).").size(12.0).color(pal().muted));
         }
     }
     ui.add_space(6.0);
@@ -500,7 +500,7 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
         ui.vertical(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(60.0);
             if cfg.adv.enabled {
-                ui.label(RichText::new("Dead zones are set in Steam-style settings below.").color(pal().muted).size(12.0));
+                ui.label(RichText::new("Dead zones are set in Advanced stick settings below.").color(pal().muted).size(12.0));
             } else {
                 ui.label(RichText::new("Dead zone").color(pal().muted).size(12.0));
                 changed |= ui.add(egui::Slider::new(&mut cfg.deadzone, 0.0..=0.6).max_decimals(2)).changed();
@@ -512,7 +512,7 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
         });
     });
     ui.add_space(6.0);
-    changed |= steam_editor(ui, cap, &mut cfg.adv, xy, id.with("steam"));
+    changed |= adv_editor(ui, cap, &mut cfg.adv, xy, id.with("adv"));
     ui.add_space(6.0);
     match cfg.mode {
         StickMode::Off => {
@@ -644,16 +644,16 @@ fn pct(ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32) -> bool {
     c
 }
 
-/// Steam Input's joystick settings: sensitivity, output, dead zones, outer ring and haptics.
+/// Advanced joystick settings: sensitivity, output, dead zones, outer ring and haptics.
 /// Switching it off keeps every value, so switching it on again restores them.
-fn steam_editor(ui: &mut egui::Ui, cap: &mut Capture, a: &mut AdvStick, xy: [f32; 2], id: egui::Id) -> bool {
+fn adv_editor(ui: &mut egui::Ui, cap: &mut Capture, a: &mut AdvStick, xy: [f32; 2], id: egui::Id) -> bool {
     let mut changed = false;
-    section_title(ui, "Steam-style stick settings");
-    changed |= toggle_row(ui, "Use Steam-style settings", "Turning this off goes back to the simple dead zone; both keep their values", &mut a.enabled);
+    section_title(ui, "Advanced stick settings");
+    changed |= toggle_row(ui, "Use advanced settings", "Turning this off goes back to the simple dead zone; both keep their values", &mut a.enabled);
     if !a.enabled {
         return changed;
     }
-    let (ox, oy, dist) = mapping::steam_process(xy[0], xy[1], a);
+    let (ox, oy, dist) = mapping::adv_process(xy[0], xy[1], a);
     ui.label(RichText::new(format!("Output  x {ox:+.2}   y {oy:+.2}   distance {dist:.2}")).monospace().color(pal().teal).size(12.0));
 
     egui::CollapsingHeader::new(RichText::new("Sensitivity").family(semibold())).id_salt(id.with("sens")).default_open(true).show(ui, |ui| {
@@ -706,7 +706,7 @@ fn steam_editor(ui: &mut egui::Ui, cap: &mut Capture, a: &mut AdvStick, xy: [f32
         ui.label(RichText::new("Haptic intensity: a short rumble when the stick reaches the outer ring.").size(12.0).color(pal().faint));
         changed |= segmented(ui, &mut a.haptics, &[(Haptics::Off, "Off"), (Haptics::Low, "Low"), (Haptics::Medium, "Medium"), (Haptics::High, "High")]);
     });
-    if ui.small_button("Reset Steam-style settings").clicked() {
+    if ui.small_button("Reset advanced settings").clicked() {
         *a = AdvStick { enabled: true, ..Default::default() };
         changed = true;
     }

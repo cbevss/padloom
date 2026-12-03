@@ -393,10 +393,10 @@ fn response(a: &AdvStick, n: f32) -> f32 {
     n.clamp(0.0, 1.0).powf(p)
 }
 
-/// Steam-style stick processing: dead zone shape, inner/outer, anti-deadzone, response curve,
+/// Advanced stick processing: dead zone shape, inner/outer, anti-deadzone, response curve,
 /// scales, inversion and output axis. Returns (x, y) in -1..=1 plus the post-deadzone distance
 /// used by the outer ring.
-pub fn steam_process(x: f32, y: f32, a: &AdvStick) -> (f32, f32, f32) {
+pub fn adv_process(x: f32, y: f32, a: &AdvStick) -> (f32, f32, f32) {
     let (x, y) = (if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
     let (lo, hi) = (a.inner.clamp(0.0, 0.9), a.outer.clamp(0.05, 1.0).max(a.inner + 0.05));
     let per_axis = |v: f32| v.signum() * response(a, anti(rescale(v.abs(), lo, hi), a));
@@ -512,6 +512,9 @@ pub struct PadRuntime {
     fx: Vec<SetEffect>,
     /// Ignore stick dead zones (Settings → raw sticks).
     pub raw_sticks: bool,
+    /// What the virtual controller should show this tick: inputs with nothing bound pass through,
+    /// and unbound buttons with turbo on pulse.
+    pub virt: PadSnapshot,
 }
 
 const TRIGGER_HYSTERESIS: f32 = 0.03;
@@ -527,7 +530,7 @@ impl PadRuntime {
             c.deadzone = 0.0;
         }
         if c.adv.enabled {
-            // Steam processing already shaped the input; the mode just uses it as is.
+            // Advanced processing already shaped the input; the mode just uses it as is.
             c.outer = 1.0;
             c.curve = Curve::Linear;
             c.invert_y = false;
@@ -545,7 +548,7 @@ impl PadRuntime {
             let a = &set.sticks[side].adv;
             if a.enabled {
                 let [x, y] = snap.sticks[side];
-                let (ox, oy, dist) = steam_process(x, y, a);
+                let (ox, oy, dist) = adv_process(x, y, a);
                 snap.sticks[side] = [ox, oy];
                 ring_on[side] = if a.ring_invert { dist < a.ring_radius } else { dist >= a.ring_radius && dist > 0.0 };
                 if ring_on[side] && !self.ring_was[side] && a.haptics != Haptics::Off {
@@ -564,7 +567,9 @@ impl PadRuntime {
             let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
 
             for (i, b) in Btn::ALL.into_iter().enumerate() {
-                self.buttons[i].update(snap.buttons[i], set.button(b), now, &mut ctx);
+                // An unbound button with turbo still runs, so it can pulse the virtual controller.
+                let bind = set.buttons.get(&b).filter(|x| !x.is_empty() || x.turbo);
+                self.buttons[i].update(snap.buttons[i], bind, now, &mut ctx);
             }
 
             for side in 0..2 {
@@ -660,6 +665,33 @@ impl PadRuntime {
         self.mouse_acc[1] -= my as f32;
         if mx != 0 || my != 0 {
             mux.sink.mouse_move(mx, my);
+        }
+
+        self.virt = PadSnapshot::default();
+        for (i, b) in Btn::ALL.into_iter().enumerate() {
+            self.virt.buttons[i] = match set.buttons.get(&b) {
+                Some(x) if !x.is_empty() => false,
+                Some(x) if x.turbo => {
+                    let v = &self.buttons[i];
+                    matches!(v.phase, Phase::Active { .. }) && v.turbo_down
+                }
+                _ => snap.buttons[i],
+            };
+        }
+        for side in 0..2 {
+            let t = &set.triggers[side];
+            if t.binding.is_empty() && t.full_binding.is_empty() {
+                self.virt.triggers[side] = snap.triggers[side];
+            }
+            let c = &set.sticks[side];
+            let unbound = match c.mode {
+                StickMode::Off => true,
+                StickMode::Keys => [&c.up, &c.down, &c.left, &c.right].iter().all(|b| b.is_empty()),
+                _ => false,
+            };
+            if unbound {
+                self.virt.sticks[side] = snap.sticks[side];
+            }
         }
 
         for e in fx.drain(..) {
@@ -820,24 +852,24 @@ mod tests {
     }
 
     #[test]
-    fn steam_deadzone_shapes() {
+    fn adv_deadzone_shapes() {
         let mut a = AdvStick { enabled: true, inner: 0.2, outer: 1.0, ..Default::default() };
-        assert_eq!(steam_process(0.13, 0.13, &a).0, 0.0, "circle: 0.18 from centre is inside 0.2");
+        assert_eq!(adv_process(0.13, 0.13, &a).0, 0.0, "circle: 0.18 from centre is inside 0.2");
         a.shape = DeadzoneShape::Square;
-        assert_eq!(steam_process(0.19, 0.19, &a).0, 0.0, "square hides the diagonal corner");
+        assert_eq!(adv_process(0.19, 0.19, &a).0, 0.0, "square hides the diagonal corner");
         a.shape = DeadzoneShape::Cross;
-        let (x, y, _) = steam_process(0.6, 0.1, &a);
+        let (x, y, _) = adv_process(0.6, 0.1, &a);
         assert!(x > 0.4 && y == 0.0, "cross kills drift on the other axis");
         a.shape = DeadzoneShape::Circle;
         a.anti_deadzone = 0.3;
-        let (x, _, _) = steam_process(0.25, 0.0, &a);
+        let (x, _, _) = adv_process(0.25, 0.0, &a);
         assert!(x >= 0.3, "anti-deadzone floor: {x}");
         a.anti_deadzone_buffer = 0.1;
-        assert_eq!(steam_process(0.25, 0.0, &a).0, 0.0, "inside the buffer sends nothing");
+        assert_eq!(adv_process(0.25, 0.0, &a).0, 0.0, "inside the buffer sends nothing");
         a = AdvStick { enabled: true, inner: 0.0, h_scale: 0.5, invert_y: true, output_axis: OutputAxis::Both, ..Default::default() };
-        let (x, y, _) = steam_process(1.0, 0.0, &a);
+        let (x, y, _) = adv_process(1.0, 0.0, &a);
         assert!((x - 0.5).abs() < 0.06 && y == 0.0);
-        let (_, y, _) = steam_process(0.0, 0.9, &a);
+        let (_, y, _) = adv_process(0.0, 0.9, &a);
         assert!(y < 0.0);
     }
 
@@ -852,6 +884,27 @@ mod tests {
         far.sticks[0] = [1.0, 0.0];
         let log = run(&p, &[(0.0, PadSnapshot::default()), (0.01, far), (0.02, PadSnapshot::default())]);
         assert_eq!(log, vec!["+16", "-16"]);
+    }
+
+    #[test]
+    fn virtual_pad_turbo_and_passthrough() {
+        let mut p = profile_with(Btn::A, Binding { turbo: true, turbo_gap_ms: 10, ..Binding::default() });
+        p.sets[0].buttons.insert(Btn::B, key(0x42));
+        let mut rt = PadRuntime::default();
+        let mut mux = Mux::new(Rec::default());
+        let mut s = PadSnapshot::default();
+        s.buttons[0] = true;
+        s.buttons[1] = true;
+        s.buttons[2] = true;
+        let mut seen = Vec::new();
+        for i in 0..20 {
+            rt.tick(&s, &p, i as f64 * 0.006, 0.006, &mut mux);
+            seen.push(rt.virt.buttons[0]);
+            assert!(!rt.virt.buttons[1], "a bound button is kept from the virtual pad");
+            assert!(rt.virt.buttons[2], "an unbound button passes through");
+        }
+        assert!(seen.iter().any(|x| *x) && seen.iter().any(|x| !*x), "unbound turbo pulses: {seen:?}");
+        assert!(mux.sink.log.iter().all(|e| e.ends_with("66")), "turbo with no action sends no keys: {:?}", mux.sink.log);
     }
 
     #[test]

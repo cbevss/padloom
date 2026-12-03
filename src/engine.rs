@@ -34,6 +34,18 @@ pub struct Status {
     pub recent_exes: Vec<String>,
     pub error: Option<String>,
     pub running: bool,
+    /// Virtual controller state, shown in Settings.
+    pub virt: VirtState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum VirtState {
+    #[default]
+    Off,
+    /// The ViGEmBus driver isn't installed (or couldn't be reached).
+    NoDriver,
+    /// Running with this many virtual controllers.
+    On(usize),
 }
 
 pub struct Shared {
@@ -199,6 +211,210 @@ fn pulse_rumble(gilrs: &mut Gilrs, id: GamepadId, strength: f32) {
     }
 }
 
+/// Padloom's virtual Xbox controllers report this ID, so Padloom can ignore them as input.
+const VIRT_ID: vigem_client::TargetId = vigem_client::TargetId { vendor: 0x1209, product: 0x504C };
+/// Virtual PS4 controllers must look like a real DualShock 4 for games to show PlayStation prompts.
+const DS4_ID: vigem_client::TargetId = vigem_client::TargetId { vendor: 0x054C, product: 0x05C4 };
+
+fn pressed(s: &PadSnapshot, b: Btn) -> bool {
+    Btn::ALL.iter().position(|x| *x == b).is_some_and(|i| s.buttons[i])
+}
+
+fn to_xgamepad(s: &PadSnapshot) -> vigem_client::XGamepad {
+    use vigem_client::XButtons as X;
+    let map = [
+        (Btn::A, X::A), (Btn::B, X::B), (Btn::X, X::X), (Btn::Y, X::Y), (Btn::LB, X::LB), (Btn::RB, X::RB),
+        (Btn::Back, X::BACK), (Btn::Start, X::START), (Btn::Guide, X::GUIDE), (Btn::LStick, X::LTHUMB),
+        (Btn::RStick, X::RTHUMB), (Btn::DUp, X::UP), (Btn::DDown, X::DOWN), (Btn::DLeft, X::LEFT), (Btn::DRight, X::RIGHT),
+    ];
+    let mut raw = 0u16;
+    for (b, bit) in map {
+        if pressed(s, b) {
+            raw |= bit;
+        }
+    }
+    let axis = |v: f32| (finite(v) * 32767.0) as i16;
+    let trig = |v: f32| (finite(v).max(0.0) * 255.0) as u8;
+    vigem_client::XGamepad {
+        buttons: vigem_client::XButtons { raw },
+        left_trigger: trig(s.triggers[0]),
+        right_trigger: trig(s.triggers[1]),
+        thumb_lx: axis(s.sticks[0][0]),
+        thumb_ly: axis(s.sticks[0][1]),
+        thumb_rx: axis(s.sticks[1][0]),
+        thumb_ry: axis(s.sticks[1][1]),
+    }
+}
+
+/// DualShock 4 report: the low nibble of `buttons` is the d-pad hat (8 = centred), then
+/// Square, Cross, Circle, Triangle, L1, R1, L2, R2, Share, Options, L3, R3. Stick Y is 0 at the top.
+fn to_ds4(s: &PadSnapshot) -> vigem_client::DS4Report {
+    let (u, d, l, r) = (pressed(s, Btn::DUp), pressed(s, Btn::DDown), pressed(s, Btn::DLeft), pressed(s, Btn::DRight));
+    let hat: u16 = match (u && !d, d && !u, r && !l, l && !r) {
+        (true, _, false, false) => 0,
+        (true, _, true, _) => 1,
+        (false, false, true, _) => 2,
+        (_, true, true, _) => 3,
+        (_, true, false, false) => 4,
+        (_, true, _, true) => 5,
+        (false, false, _, true) => 6,
+        (true, _, _, true) => 7,
+        _ => 8,
+    };
+    let map = [
+        (Btn::X, 4), (Btn::A, 5), (Btn::B, 6), (Btn::Y, 7), (Btn::LB, 8), (Btn::RB, 9),
+        (Btn::Back, 12), (Btn::Start, 13), (Btn::LStick, 14), (Btn::RStick, 15),
+    ];
+    let mut buttons = hat;
+    for (b, bit) in map {
+        if pressed(s, b) {
+            buttons |= 1 << bit;
+        }
+    }
+    let trig = |v: f32| (finite(v).max(0.0) * 255.0) as u8;
+    let (tl, tr) = (trig(s.triggers[0]), trig(s.triggers[1]));
+    if tl > 0 {
+        buttons |= 1 << 10;
+    }
+    if tr > 0 {
+        buttons |= 1 << 11;
+    }
+    let special = pressed(s, Btn::Guide) as u8 | (pressed(s, Btn::Touchpad) as u8) << 1;
+    let axis = |v: f32| ((finite(v) + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
+    vigem_client::DS4Report {
+        thumb_lx: axis(s.sticks[0][0]),
+        thumb_ly: axis(-s.sticks[0][1]),
+        thumb_rx: axis(s.sticks[1][0]),
+        thumb_ry: axis(-s.sticks[1][1]),
+        buttons,
+        special,
+        trigger_l: tl,
+        trigger_r: tr,
+    }
+}
+
+type Cl = Arc<vigem_client::Client>;
+
+enum VPad {
+    Xbox(vigem_client::Xbox360Wired<Cl>),
+    Ps4(vigem_client::DualShock4Wired<Cl>),
+}
+
+impl VPad {
+    fn update(&mut self, s: &PadSnapshot) {
+        let _ = match self {
+            VPad::Xbox(p) => p.update(&to_xgamepad(s)),
+            VPad::Ps4(p) => p.update(&to_ds4(s)),
+        };
+    }
+    fn unplug(&mut self) {
+        let _ = match self {
+            VPad::Xbox(p) => p.unplug(),
+            VPad::Ps4(p) => p.unplug(),
+        };
+    }
+}
+
+/// Owns the connection to the ViGEmBus driver and one virtual pad per real controller.
+#[derive(Default)]
+struct Virtual {
+    client: Option<Cl>,
+    failed: bool,
+    pads: HashMap<GamepadId, VPad>,
+    /// Controller-library IDs that are really our own virtual PS4 pads (they can't be told apart by ID).
+    own: std::collections::HashSet<GamepadId>,
+    /// Virtual PS4 pads plugged in whose controller-library ID hasn't been seen yet, with when.
+    ps4_pending: Vec<Instant>,
+}
+
+impl Virtual {
+    fn state(&self, on: bool) -> VirtState {
+        match (on, self.failed) {
+            (false, _) => VirtState::Off,
+            (true, true) => VirtState::NoDriver,
+            (true, false) => VirtState::On(self.pads.len()),
+        }
+    }
+
+    /// True if this connected controller is one of Padloom's own virtual pads.
+    fn is_own(&mut self, id: GamepadId, gp: &Gamepad<'_>, known: bool) -> bool {
+        let (v, p) = (gp.vendor_id(), gp.product_id());
+        if v == Some(VIRT_ID.vendor) && p == Some(VIRT_ID.product) {
+            return true;
+        }
+        if self.own.contains(&id) {
+            return true;
+        }
+        // A new DualShock 4 that appears just after we plugged one in is ours.
+        self.ps4_pending.retain(|t| t.elapsed() < Duration::from_secs(3));
+        if !known && v == Some(DS4_ID.vendor) && p == Some(DS4_ID.product) && !self.ps4_pending.is_empty() {
+            self.ps4_pending.remove(0);
+            self.own.insert(id);
+            return true;
+        }
+        false
+    }
+
+    fn send(&mut self, id: GamepadId, ps4: bool, s: &PadSnapshot) {
+        if self.failed {
+            return;
+        }
+        // Switching between Xbox and PS4 output replaces the pad.
+        if self.pads.get(&id).is_some_and(|p| matches!(p, VPad::Ps4(_)) != ps4) {
+            self.remove(id);
+        }
+        if self.client.is_none() {
+            match vigem_client::Client::connect() {
+                Ok(c) => self.client = Some(Arc::new(c)),
+                Err(_) => {
+                    self.failed = true;
+                    return;
+                }
+            }
+        }
+        if !self.pads.contains_key(&id) {
+            let Some(c) = &self.client else { return };
+            let pad = if ps4 {
+                let mut p = vigem_client::DualShock4Wired::new(c.clone(), DS4_ID);
+                let ok = p.plugin().is_ok() && p.wait_ready().is_ok();
+                self.ps4_pending.push(Instant::now());
+                ok.then_some(VPad::Ps4(p))
+            } else {
+                let mut p = vigem_client::Xbox360Wired::new(c.clone(), VIRT_ID);
+                (p.plugin().is_ok() && p.wait_ready().is_ok()).then_some(VPad::Xbox(p))
+            };
+            match pad {
+                Some(p) => {
+                    self.pads.insert(id, p);
+                }
+                None => {
+                    self.failed = true;
+                    return;
+                }
+            }
+        }
+        if let Some(p) = self.pads.get_mut(&id) {
+            p.update(s);
+        }
+    }
+
+    fn remove(&mut self, id: GamepadId) {
+        if let Some(mut p) = self.pads.remove(&id) {
+            p.unplug();
+        }
+        self.own.remove(&id);
+    }
+
+    fn clear(&mut self) {
+        for (_, mut p) in self.pads.drain() {
+            p.unplug();
+        }
+        self.client = None;
+        self.failed = false;
+        self.ps4_pending.clear();
+    }
+}
+
 fn next_event(gilrs: &mut Gilrs, raw: bool) -> Option<gilrs::Event> {
     use gilrs::ev::filter::{Filter, axis_dpad_to_button};
     if !raw {
@@ -242,6 +458,7 @@ fn run(shared: Arc<Shared>) {
     let mut hot_prev: HashMap<String, bool> = HashMap::new();
     let mut hot_enabled = true;
     let mut fg_padloom = false;
+    let mut virt = Virtual::default();
 
     lock(&shared.status).running = true;
 
@@ -251,6 +468,7 @@ fn run(shared: Arc<Shared>) {
                 if let Some(mut rt) = pads.remove(&ev.id) {
                     rt.release_all(&mut mux);
                 }
+                virt.remove(ev.id);
             }
         }
 
@@ -261,7 +479,12 @@ fn run(shared: Arc<Shared>) {
 
         let gen_now = shared.generation.load(Ordering::Relaxed);
         if gen_now != last_gen {
+            let was_virtual = config.virtual_pad;
             config = shared.config();
+            if was_virtual != config.virtual_pad || !config.virtual_pad {
+                // Turning it off unplugs the pads; turning it on (again) retries the driver.
+                virt.clear();
+            }
             if config.raw_sticks != raw {
                 // Reopen the controller backend with or without its stick filtering.
                 for rt in pads.values_mut() {
@@ -350,7 +573,12 @@ fn run(shared: Arc<Shared>) {
         }
 
         let mut statuses = Vec::new();
-        let connected: Vec<GamepadId> = gilrs.gamepads().map(|(id, _)| id).collect();
+        // Skip Padloom's own virtual controllers so they never feed back into the mapping.
+        let connected: Vec<GamepadId> = gilrs
+            .gamepads()
+            .filter(|(id, gp)| !virt.is_own(*id, gp, pads.contains_key(id)))
+            .map(|(id, _)| id)
+            .collect();
         for id in connected {
             let gp = gilrs.gamepad(id);
             let mut extra_pressed = Vec::new();
@@ -364,10 +592,17 @@ fn run(shared: Arc<Shared>) {
             if let Some(strength) = rt.rumble.take() {
                 pulse_rumble(&mut gilrs, id, strength);
             }
+            let mut mapped = false;
             if config.enabled {
                 if let Some(p) = &profile {
                     rt.tick(&snap, p, now, dt, &mut mux);
+                    mapped = true;
                 }
+            }
+            if config.virtual_pad {
+                // With mapping off the virtual controller just mirrors the real one.
+                let ps4 = config.virtual_ps4 && kind == ControllerKind::PlayStation;
+                virt.send(id, ps4, if mapped { &rt.virt } else { &snap });
             }
             statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }
@@ -382,6 +617,7 @@ fn run(shared: Arc<Shared>) {
             st.effective_profile = pname;
             st.auto_matched = auto_matched.clone();
             st.recent_exes = recent.iter().cloned().collect();
+            st.virt = virt.state(config.virtual_pad);
         }
 
         let period = Duration::from_secs_f64(1.0 / config.poll_hz.clamp(60, 1000) as f64);
@@ -395,5 +631,6 @@ fn run(shared: Arc<Shared>) {
         rt.release_all(&mut mux);
     }
     mux.release_all();
+    virt.clear();
     lock(&shared.status).running = false;
 }

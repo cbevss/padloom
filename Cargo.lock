@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "padloom"
-version = "1.13.1"
+version = "1.14.0"
 dependencies = [
  "eframe",
  "gilrs",
@@ -2173,13 +2173,14 @@ dependencies = [
  "sha2",
  "tray-icon",
  "ureq",
+ "vigem-client",
  "windows-sys 0.59.0",
  "winresource",
 ]
 
 [[package]]
 name = "padloom-setup"
-version = "1.13.1"
+version = "1.14.0"
 dependencies = [
  "eframe",
  "ico",
@@ -3148,6 +3149,15 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vigem-client"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b857e6f99efe1e1eb1e4dfb035de8ae7ec8ec56bd1928edcbd7c6e4427634d52"
+dependencies = [
+ "winapi",
+]
 
 [[package]]
 name = "walkdir"

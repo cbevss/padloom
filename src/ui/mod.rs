@@ -91,7 +91,7 @@ pub struct SnapshotJob {
     export: bool,
     /// Controller page without the settings popup.
     closed: bool,
-    /// Turn on the auto clicker and Steam-style stick settings so they show.
+    /// Turn on turbo and the advanced stick settings so they show.
     snapshot_extras: bool,
 }
 
@@ -296,7 +296,12 @@ impl App {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(1.0);
-                    ui.label(RichText::new(crate::APP_NAME).size(17.0).family(semibold()));
+                    // Two-tone name like the intro: "Pad" in the text colour, "loom" in violet.
+                    let mut name = egui::text::LayoutJob::default();
+                    for (part, colour) in [("Pad", pal().text), ("loom", pal().accent)] {
+                        name.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(17.0, semibold()), color: colour, ..Default::default() });
+                    }
+                    ui.label(name);
                     ui.label(RichText::new("Controller mapper").size(11.5).color(pal().faint));
                 });
             });
@@ -1023,6 +1028,35 @@ impl App {
                         "Sticks are read raw: no Padloom dead zone or filtering, only the controller's own",
                         &mut cfg.raw_sticks,
                     );
+                    toggle_row(
+                        ui,
+                        "Virtual controller",
+                        "Games see a virtual controller. Unbound buttons pass through, and turbo on an unbound button repeats that button",
+                        &mut cfg.virtual_pad,
+                    );
+                    if cfg.virtual_pad {
+                        toggle_row(
+                            ui,
+                            "PlayStation controllers as PS4",
+                            "DualSense and DualShock 4 show up as a virtual PS4 controller, so games show PlayStation buttons. Others show up as Xbox",
+                            &mut cfg.virtual_ps4,
+                        );
+                        let (text, colour) = match &self.shared.status().virt {
+                            crate::engine::VirtState::NoDriver => ("The ViGEmBus driver isn't installed. Install it, then turn this off and on again.", pal().danger),
+                            crate::engine::VirtState::On(0) => ("Ready. Connect a controller.", pal().muted),
+                            crate::engine::VirtState::On(_) => ("Running. Hide your real controller with HidHide so games don't see it twice.", pal().muted),
+                            crate::engine::VirtState::Off => ("Starting…", pal().muted),
+                        };
+                        ui.label(RichText::new(text).size(12.0).color(colour));
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Get ViGEmBus").clicked() {
+                                platform::open_url("https://github.com/nefarius/ViGEmBus/releases/latest");
+                            }
+                            if ui.small_button("Get HidHide").clicked() {
+                                platform::open_url("https://github.com/nefarius/HidHide/releases/latest");
+                            }
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Polling rate");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
