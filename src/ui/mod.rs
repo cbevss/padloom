@@ -1,5 +1,6 @@
 mod controller;
 mod editor;
+mod guide;
 mod intro;
 mod game_macros;
 mod macros;
@@ -1064,7 +1065,7 @@ impl App {
                             (crate::engine::VirtState::On(0), _) => ("Ready. Connect a controller.", pal().muted),
                             (crate::engine::VirtState::On(_), _) if !hidhide => ("Running. Install HidHide too so games don't see your controller twice.", pal().muted),
                             (crate::engine::VirtState::On(_), _) => match &self.shared.status().hide {
-                                crate::hidhide::HideState::Hidden(n) if *n > 0 => ("Running. Real controller hidden from games ✓ (replug it once if a game still sees it).", pal().muted),
+                                crate::hidhide::HideState::Hidden(n) if *n > 0 => ("Running. Your real controller is hidden from games (replug it once if a game still sees it).", pal().muted),
                                 crate::hidhide::HideState::Failed(_) => ("Running, but your real controller couldn't be hidden.", pal().danger),
                                 crate::hidhide::HideState::Working => ("Running. Hiding your real controller…", pal().muted),
                                 _ => ("Running.", pal().muted),
@@ -1099,6 +1100,19 @@ impl App {
                                 }
                             }
                         });
+                    }
+                    {
+                        let st = self.shared.status();
+                        let (vigem, hidhide) = *self.driver_status.get_or_insert_with(crate::drivers::status);
+                        let progress = guide::Progress {
+                            vigem,
+                            hidhide,
+                            running: cfg.virtual_pad && matches!(st.virt, crate::engine::VirtState::On(n) if n > 0),
+                            hidden: matches!(st.hide, crate::hidhide::HideState::Hidden(n) if n > 0),
+                            ps4_output: cfg.virtual_ps4,
+                        };
+                        ui.add_space(4.0);
+                        guide::virtual_guide(ui, st.pads.first().map(|p| p.kind), &progress);
                     }
                     ui.horizontal(|ui| {
                         ui.label("Polling rate");

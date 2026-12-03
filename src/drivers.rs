@@ -2,7 +2,7 @@
 //! HidHide (hides the real controller from games). Both come from their official GitHub releases,
 //! are checked against GitHub's SHA-256, and run silently behind one Windows admin prompt.
 
-use crate::updater::{agent, download, parse_sha_file, sha256_hex};
+use crate::updater::{download, sha256_hex};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -13,12 +13,25 @@ const LIMIT: u64 = 64 * 1024 * 1024;
 struct Driver {
     name: &'static str,
     service: &'static str,
-    repo: &'static str,
+    /// Pinned official release. GitHub doesn't publish checksums for these, so the SHA-256 of
+    /// the signed installer is checked in here instead.
+    url: &'static str,
+    sha256: &'static str,
 }
 
 const DRIVERS: [Driver; 2] = [
-    Driver { name: "ViGEmBus", service: "ViGEmBus", repo: "nefarius/ViGEmBus" },
-    Driver { name: "HidHide", service: "HidHide", repo: "nefarius/HidHide" },
+    Driver {
+        name: "ViGEmBus",
+        service: "ViGEmBus",
+        url: "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe",
+        sha256: "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a",
+    },
+    Driver {
+        name: "HidHide",
+        service: "HidHide",
+        url: "https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe",
+        sha256: "f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6",
+    },
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -45,32 +58,6 @@ pub fn status() -> (bool, bool) {
     (installed(DRIVERS[0].service), installed(DRIVERS[1].service))
 }
 
-/// Finds the latest release's 64-bit installer and its SHA-256.
-fn latest(d: &Driver) -> Result<(String, String, String), String> {
-    let url = format!("https://api.github.com/repos/{}/releases/latest", d.repo);
-    let json: serde_json::Value = agent()?
-        .get(&url)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("Couldn't reach GitHub for {}: {e}", d.name))?
-        .into_json()
-        .map_err(|e| format!("Bad response for {}: {e}", d.name))?;
-    let assets = json["assets"].as_array().ok_or(format!("{} release has no files", d.name))?;
-    let pick = assets
-        .iter()
-        .filter(|a| a["name"].as_str().is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe")))
-        .max_by_key(|a| a["name"].as_str().is_some_and(|n| n.contains("x64")) as u8)
-        .ok_or(format!("{} release has no installer", d.name))?;
-    let name = pick["name"].as_str().unwrap_or_default().to_string();
-    let link = pick["browser_download_url"].as_str().ok_or(format!("{} installer has no link", d.name))?.to_string();
-    let sha = pick["digest"]
-        .as_str()
-        .and_then(|x| x.strip_prefix("sha256:"))
-        .and_then(parse_sha_file)
-        .ok_or(format!("{} installer has no checksum", d.name))?;
-    Ok((name, link, sha))
-}
-
 fn run(state: &Shared) -> Result<(), String> {
     let set = |m: String| *state.lock().unwrap_or_else(|e| e.into_inner()) = Progress::Working(m);
     let dir = std::env::temp_dir().join("PadloomDrivers");
@@ -78,12 +65,11 @@ fn run(state: &Shared) -> Result<(), String> {
     let mut files = Vec::new();
     for d in DRIVERS.iter().filter(|d| !installed(d.service)) {
         set(format!("Downloading {}…", d.name));
-        let (name, link, sha) = latest(d)?;
-        let data = download(&link, LIMIT)?;
-        if sha256_hex(&data) != sha {
+        let data = download(d.url, LIMIT)?;
+        if !sha256_hex(&data).eq_ignore_ascii_case(d.sha256) {
             return Err(format!("{} download didn't match its checksum", d.name));
         }
-        let path = dir.join(&name);
+        let path = dir.join(d.url.rsplit('/').next().unwrap_or("setup.exe"));
         std::fs::write(&path, data).map_err(|e| format!("Couldn't save {}: {e}", d.name))?;
         files.push(path);
     }

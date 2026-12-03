@@ -123,7 +123,8 @@ fn main() -> eframe::Result<()> {
         }
         let viewport = egui::ViewportBuilder::default()
             .with_title("Padloom snapshot")
-            .with_inner_size([1280.0, 800.0])
+            // PADLOOM_SNAPSHOT_HEIGHT makes the window taller, to capture long pages.
+            .with_inner_size([1280.0, std::env::var("PADLOOM_SNAPSHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(800.0)])
             .with_position([-6000.0, 100.0])
             .with_active(false);
         let options = eframe::NativeOptions { viewport, ..Default::default() };

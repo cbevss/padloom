@@ -605,7 +605,7 @@ fn run(shared: Arc<Shared>) {
             }
             if config.virtual_pad {
                 // With mapping off the virtual controller just mirrors the real one.
-                let ps4 = config.virtual_ps4 && kind == ControllerKind::PlayStation;
+                let ps4 = config.virtual_ps4 && matches!(kind, ControllerKind::PlayStation | ControllerKind::PlayStation4);
                 virt.send(id, ps4, if mapped { &rt.virt } else { &snap });
             }
             statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
