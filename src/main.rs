@@ -2,6 +2,7 @@
 
 mod amgp;
 mod bundle;
+mod drivers;
 mod engine;
 mod icon;
 mod keys;

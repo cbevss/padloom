@@ -101,7 +101,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
-fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     let resp = agent()?.get(url).call().map_err(|e| format!("Download failed: {e}"))?;
     let mut buf = Vec::new();
     resp.into_reader().take(limit + 1).read_to_end(&mut buf).map_err(|e| format!("Download failed: {e}"))?;

@@ -481,8 +481,8 @@ fn run(shared: Arc<Shared>) {
         if gen_now != last_gen {
             let was_virtual = config.virtual_pad;
             config = shared.config();
-            if was_virtual != config.virtual_pad || !config.virtual_pad {
-                // Turning it off unplugs the pads; turning it on (again) retries the driver.
+            if was_virtual != config.virtual_pad || !config.virtual_pad || virt.failed {
+                // Turning it off unplugs the pads; any settings change retries a driver that failed.
                 virt.clear();
             }
             if config.raw_sticks != raw {

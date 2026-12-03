@@ -154,7 +154,7 @@ pub fn paint(ctx: &egui::Context, t: f32, logo: Pos2, logo_size: f32) -> bool {
     let leave = ease_in_out(phase(t, LEAVE));
     let bg = pal().bg;
     p.rect_filled(screen, 0.0, bg.gamma_multiply(1.0 - leave));
-    let violet = pal().accent;
+    let violet = BRAND_VIOLET;
     let alpha = 1.0 - phase(t, (LENGTH - 0.15, LENGTH));
 
     // Word layout: centred, about half the window wide.

@@ -43,6 +43,9 @@ pub struct App {
     hwnd: Arc<AtomicIsize>,
     tray: Option<tray::Tray>,
     tray_error: Option<String>,
+    /// Driver install progress, and the last checked (ViGEmBus, HidHide) installed state.
+    drivers: crate::drivers::Shared,
+    driver_status: Option<(bool, bool)>,
     logo: egui::TextureHandle,
     page: Page,
     edit: Profile,
@@ -175,9 +178,11 @@ impl App {
                 Err(e) => (None, Some(e)),
             }
         };
-        let logo_px = 96;
+        // Rendered large and mipmapped so it stays sharp when drawn small on any display scale.
+        let logo_px = 256;
         let img = egui::ColorImage::from_rgba_unmultiplied([logo_px, logo_px], &icon::render(logo_px as u32));
-        let logo = cc.egui_ctx.load_texture("logo", img, egui::TextureOptions::LINEAR);
+        let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+        let logo = cc.egui_ctx.load_texture("logo", img, opts);
         let cfg = shared.config();
         let edit = shared.profiles.lock().ok().and_then(|m| m.get(&cfg.active_profile).map(|p| (**p).clone())).unwrap_or_default();
         let update: SharedUpdate = Arc::new(std::sync::Mutex::new(UpdateState::Idle));
@@ -206,6 +211,8 @@ impl App {
             hwnd,
             tray,
             tray_error,
+            drivers: Default::default(),
+            driver_status: None,
             logo,
             page: Page::Controller,
             edit,
@@ -298,7 +305,7 @@ impl App {
                     ui.add_space(1.0);
                     // Two-tone name like the intro: "Pad" in the text colour, "loom" in violet.
                     let mut name = egui::text::LayoutJob::default();
-                    for (part, colour) in [("Pad", pal().text), ("loom", pal().accent)] {
+                    for (part, colour) in [("Pad", pal().text), ("loom", BRAND_VIOLET)] {
                         name.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(17.0, semibold()), color: colour, ..Default::default() });
                     }
                     ui.label(name);
@@ -1041,19 +1048,47 @@ impl App {
                             "DualSense and DualShock 4 show up as a virtual PS4 controller, so games show PlayStation buttons. Others show up as Xbox",
                             &mut cfg.virtual_ps4,
                         );
-                        let (text, colour) = match &self.shared.status().virt {
-                            crate::engine::VirtState::NoDriver => ("The ViGEmBus driver isn't installed. Install it, then turn this off and on again.", pal().danger),
-                            crate::engine::VirtState::On(0) => ("Ready. Connect a controller.", pal().muted),
-                            crate::engine::VirtState::On(_) => ("Running. Hide your real controller with HidHide so games don't see it twice.", pal().muted),
-                            crate::engine::VirtState::Off => ("Starting…", pal().muted),
+                        let progress = self.drivers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if self.driver_status.is_none() || progress == crate::drivers::Progress::Done {
+                            self.driver_status = Some(crate::drivers::status());
+                            if progress == crate::drivers::Progress::Done {
+                                *self.drivers.lock().unwrap_or_else(|e| e.into_inner()) = crate::drivers::Progress::Idle;
+                                // Retry the driver now that it's installed.
+                                self.shared.set_config(cfg.clone());
+                            }
+                        }
+                        let (vigem, hidhide) = self.driver_status.unwrap_or_default();
+                        let (text, colour) = match (&self.shared.status().virt, vigem) {
+                            (_, false) => ("The drivers aren't installed yet.", pal().danger),
+                            (crate::engine::VirtState::NoDriver, true) => ("ViGEmBus is installed but not running. Restart your PC, then try again.", pal().danger),
+                            (crate::engine::VirtState::On(0), _) => ("Ready. Connect a controller.", pal().muted),
+                            (crate::engine::VirtState::On(_), _) if !hidhide => ("Running. Install HidHide too so games don't see your controller twice.", pal().muted),
+                            (crate::engine::VirtState::On(_), _) => ("Running.", pal().muted),
+                            (crate::engine::VirtState::Off, _) => ("Starting…", pal().muted),
                         };
                         ui.label(RichText::new(text).size(12.0).color(colour));
                         ui.horizontal(|ui| {
-                            if ui.small_button("Get ViGEmBus").clicked() {
-                                platform::open_url("https://github.com/nefarius/ViGEmBus/releases/latest");
-                            }
-                            if ui.small_button("Get HidHide").clicked() {
-                                platform::open_url("https://github.com/nefarius/HidHide/releases/latest");
+                            match &progress {
+                                crate::drivers::Progress::Working(m) => {
+                                    ui.spinner();
+                                    ui.label(RichText::new(m).size(12.0).color(pal().muted));
+                                }
+                                _ if vigem && hidhide => {
+                                    ui.label(RichText::new("ViGEmBus and HidHide are installed.").size(12.0).color(pal().faint));
+                                }
+                                _ => {
+                                    let missing = match (vigem, hidhide) {
+                                        (false, false) => "Install drivers",
+                                        (false, true) => "Install ViGEmBus",
+                                        _ => "Install HidHide",
+                                    };
+                                    if ui.button(missing).on_hover_text("Downloads the official installers from GitHub and runs them. Windows asks once for admin permission.").clicked() {
+                                        crate::drivers::install(self.drivers.clone(), ui.ctx().clone());
+                                    }
+                                    if let crate::drivers::Progress::Failed(e) = &progress {
+                                        ui.label(RichText::new(e).size(12.0).color(pal().danger));
+                                    }
+                                }
                             }
                         });
                     }

@@ -2,6 +2,9 @@ use crate::model::{AccentColour, InputGlow, ThemeMode};
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle, Vec2};
 use std::sync::RwLock;
 
+/// The violet from the app icon. The brand name and the intro always use it, whatever the accent is.
+pub const BRAND_VIOLET: Color32 = Color32::from_rgb(0x7C, 0x6C, 0xFF);
+
 /// Every colour the app draws with. Swapped at runtime by [`sync`] when the theme settings change.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Palette {
