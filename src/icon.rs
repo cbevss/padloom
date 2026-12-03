@@ -1,5 +1,6 @@
 //! Procedural app icon. Shared by build.rs (exe .ico) and the app (window, tray, sidebar logo).
-//! A violet squircle with a white gamepad glyph, a cut-out d-pad and two teal face buttons.
+//! A graphite squircle with two interlocking rings: two thumbsticks woven together, one white and
+//! one violet, each passing over the other once (the "loom").
 
 #[derive(Clone, Copy)]
 struct Rgb(f32, f32, f32);
@@ -12,21 +13,8 @@ fn hex(v: u32) -> Rgb {
     Rgb(((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0)
 }
 
-fn sd_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
-    let qx = (px - cx).abs() - hw + r;
-    let qy = (py - cy).abs() - hh + r;
-    let ox = qx.max(0.0);
-    let oy = qy.max(0.0);
-    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
-}
-
 fn sd_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r
-}
-
-fn smooth_union(a: f32, b: f32, k: f32) -> f32 {
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
-    b + (a - b) * h - k * h * (1.0 - h)
 }
 
 /// Superellipse "squircle" approximated as a distance in normalized units.
@@ -49,15 +37,23 @@ fn over(dst: &mut [f32; 4], c: Rgb, a: f32) {
     dst[3] = out_a;
 }
 
+fn ring(x: f32, y: f32, cx: f32, cy: f32, r: f32, w: f32) -> f32 {
+    sd_circle(x, y, cx, cy, r).abs() - w
+}
+
 /// Renders the icon as straight-alpha RGBA8, `size` x `size`.
 pub fn render(size: u32) -> Vec<u8> {
-    let top = hex(0x8B7BFF);
-    let bottom = hex(0x4A34D6);
-    let teal = hex(0x2EE6C5);
-    let white = Rgb(1.0, 1.0, 1.0);
+    let top = hex(0x2E3034);
+    let bottom = hex(0x121315);
+    let edge = hex(0x45484E);
+    let violet_a = hex(0x9C8FFF);
+    let violet_b = hex(0x6A55F5);
+    let white = hex(0xF4F5F7);
     let s = size as f32;
     let px_unit = 1.0 / s;
     let cov = |d: f32| (0.5 - d / px_unit).clamp(0.0, 1.0);
+    let (r, w) = (0.165, 0.042);
+    let (lx, rx, cy) = (0.395, 0.605, 0.5);
     let mut out = Vec::with_capacity((size * size * 4) as usize);
 
     for yi in 0..size {
@@ -66,25 +62,28 @@ pub fn render(size: u32) -> Vec<u8> {
             let y = (yi as f32 + 0.5) / s;
             let mut c = [0.0f32; 4];
 
-            let bg_t = ((x * 0.35 + y) / 1.35).clamp(0.0, 1.0);
-            let mut bg = lerp(top, bottom, bg_t);
-            let glow = (1.0 - (((x - 0.3).powi(2) + (y - 0.22).powi(2)).sqrt() / 0.55)).clamp(0.0, 1.0);
-            bg = lerp(bg, white, glow * glow * 0.18);
-            over(&mut c, bg, cov(sd_squircle(x, y, 0.46)));
+            // Tile: graphite, lit from above, with a fine lighter rim.
+            let tile = sd_squircle(x, y, 0.46);
+            let bg = lerp(top, bottom, ((y - 0.04) / 0.92).clamp(0.0, 1.0));
+            over(&mut c, edge, cov(tile));
+            over(&mut c, bg, cov(tile + px_unit.max(0.006)));
 
-            let body = sd_round_box(x, y, 0.5, 0.5, 0.29, 0.13, 0.13);
-            let grip_l = sd_circle(x, y, 0.315, 0.615, 0.115);
-            let grip_r = sd_circle(x, y, 0.685, 0.615, 0.115);
-            let pad = smooth_union(smooth_union(body, grip_l, 0.07), grip_r, 0.07);
-            over(&mut c, white, cov(pad));
-
-            let dpad_h = sd_round_box(x, y, 0.345, 0.5, 0.075, 0.024, 0.012);
-            let dpad_v = sd_round_box(x, y, 0.345, 0.5, 0.024, 0.075, 0.012);
-            over(&mut c, bg, cov(dpad_h.min(dpad_v)));
-
-            let b1 = sd_circle(x, y, 0.625, 0.462, 0.034);
-            let b2 = sd_circle(x, y, 0.695, 0.538, 0.034);
-            over(&mut c, teal, cov(b1.min(b2)));
+            let violet = lerp(violet_a, violet_b, (((x - 0.44) / 0.33 + (y - 0.33) / 0.66) * 0.5).clamp(0.0, 1.0));
+            let dl = ring(x, y, lx, cy, r, w);
+            let dr = ring(x, y, rx, cy, r, w);
+            // A thin gap in the tile colour around whichever ring passes on top.
+            let gap = 0.018;
+            if y < cy {
+                // Upper crossing: white over violet.
+                over(&mut c, violet, cov(dr));
+                over(&mut c, bg, cov(dl - gap));
+                over(&mut c, white, cov(dl));
+            } else {
+                // Lower crossing: violet over white.
+                over(&mut c, white, cov(dl));
+                over(&mut c, bg, cov(dr - gap));
+                over(&mut c, violet, cov(dr));
+            }
 
             for v in c {
                 out.push((v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);

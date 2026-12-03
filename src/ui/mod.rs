@@ -1,5 +1,6 @@
 mod controller;
 mod editor;
+mod intro;
 mod game_macros;
 mod macros;
 mod overlay;
@@ -65,6 +66,11 @@ pub struct App {
     learning: Option<(Btn, Vec<u32>, Instant)>,
     /// The settings popup for `selected` is open.
     editor_open: bool,
+    /// When the page last changed, for the fade-in.
+    page_changed: Option<Instant>,
+    /// When the start-up intro began; `intro_done` once it has played or was skipped.
+    intro_start: Option<Instant>,
+    intro_done: bool,
     mac: macros::MacroUi,
     setup: Option<setup::SetupWizard>,
     game_sel: usize,
@@ -184,6 +190,9 @@ impl App {
             update,
             learning: None,
             editor_open: false,
+            page_changed: None,
+            intro_start: None,
+            intro_done: false,
             mac: macros::MacroUi::default(),
             setup: None,
             game_sel: 0,
@@ -281,29 +290,50 @@ impl App {
     fn sidebar(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
         egui::SidePanel::left("nav").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::none().fill(pal().sidebar).inner_margin(egui::Margin::symmetric(14.0, 18.0))).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(34.0)));
+                ui.add_space(4.0);
+                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(30.0)));
+                ui.add_space(2.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(crate::APP_NAME).size(18.0).family(semibold()));
-                    ui.label(RichText::new("controller mapper").size(11.0).color(pal().faint));
+                    ui.add_space(1.0);
+                    ui.label(RichText::new(crate::APP_NAME).size(17.0).family(semibold()));
+                    ui.label(RichText::new("Controller mapper").size(11.5).color(pal().faint));
                 });
             });
-            ui.add_space(22.0);
+            ui.add_space(26.0);
+            // The highlight slides to the selected page; it's painted under the items afterwards.
+            let highlight = ui.painter().add(egui::Shape::Noop);
+            let mut target = None;
             for (page, label) in [(Page::Controller, "Controller"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
-                let hovered = resp.hovered();
+                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
                 let p = ui.painter();
-                if sel || hovered {
-                    p.rect_filled(rect, Rounding::same(9.0), if sel { pal().card_hi } else { pal().card });
+                if hover > 0.0 {
+                    p.rect_filled(rect, Rounding::same(8.0), pal().card.gamma_multiply(hover));
                 }
                 if sel {
-                    p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 9.0), vec2(3.0, 18.0)), Rounding::same(2.0), pal().accent);
+                    target = Some(rect);
                 }
-                p.text(rect.left_center() + vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, if sel { semibold() } else { egui::FontFamily::Proportional }), if sel { pal().text } else { pal().muted });
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) };
+                nav_icon(p, rect.left_center() + vec2(18.0, 0.0), page, if sel { pal().accent } else { ink });
+                p.text(rect.left_center() + vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                     self.page = page;
+                    self.page_changed = Some(Instant::now());
                 }
+            }
+            if let Some(r) = target {
+                let y = ui.ctx().animate_value_with_time(egui::Id::new("nav-highlight"), r.top(), 0.18);
+                let hl = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
+                let bar = egui::Rect::from_min_size(hl.min + vec2(0.0, 10.0), vec2(3.0, 16.0));
+                ui.painter().set(
+                    highlight,
+                    egui::Shape::Vec(vec![
+                        egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi),
+                        egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent),
+                    ]),
+                );
             }
 
             // Footer: its own panel sized to its contents, laid out top-down. Everything in it must fit the
@@ -376,6 +406,41 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Plays the start-up intro once. Not when starting hidden in the tray; snapshots render one
+    /// frame of it only when PADLOOM_INTRO_T (seconds) is set.
+    fn intro_ui(&mut self, ctx: &egui::Context) {
+        if self.intro_done {
+            return;
+        }
+        let fixed = std::env::var("PADLOOM_INTRO_T").ok().and_then(|v| v.parse::<f32>().ok());
+        if self.start_hidden || (self.snapshot.is_some() && fixed.is_none()) {
+            self.intro_done = true;
+            return;
+        }
+        let start = *self.intro_start.get_or_insert_with(Instant::now);
+        let t = fixed.unwrap_or_else(|| start.elapsed().as_secs_f32());
+        let logo = egui::pos2(14.0 + 4.0 + 15.0, chrome::TITLE_H + 18.0 + 16.0);
+        if (fixed.is_none() && intro::skipped(ctx)) || !intro::paint(ctx, t, logo, 30.0) {
+            self.intro_done = true;
+        }
+    }
+
+    /// Fades a newly opened page in from the background over a short moment.
+    fn page_fade(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.page_changed else { return };
+        let k = (t.elapsed().as_secs_f32() / 0.16).min(1.0);
+        if k >= 1.0 {
+            self.page_changed = None;
+            return;
+        }
+        let ease = 1.0 - (1.0 - k).powi(3);
+        let screen = ctx.screen_rect();
+        let area = egui::Rect::from_min_max(egui::pos2(screen.left() + SIDEBAR_W, screen.top() + chrome::TITLE_H), screen.max);
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("page-fade"));
+        ctx.layer_painter(layer).rect_filled(area, 0.0, pal().bg.gamma_multiply(1.0 - ease));
+        ctx.request_repaint();
     }
 
     fn start_install(&mut self, info: updater::UpdateInfo) {
@@ -554,10 +619,10 @@ impl App {
                     };
                     let text = RichText::new(format!("{}", i + 1)).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
                     let btn = egui::Button::new(text)
-                        .min_size(vec2(34.0, 30.0))
-                        .fill(if sel { pal().accent_dim } else { pal().card })
+                        .min_size(vec2(32.0, 28.0))
+                        .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                         .stroke(if sel { Stroke::new(1.0_f32, pal().accent) } else { Stroke::new(1.0_f32, pal().border) })
-                        .rounding(Rounding::same(8.0));
+                        .rounding(Rounding::same(7.0));
                     let r = ui.add(btn);
                     if live_set == Some(i) {
                         ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
@@ -602,7 +667,9 @@ impl App {
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let target = self.setup_card(ui, status, cfg);
-                card().show(ui, |ui| {
+                // The stage matches the pictures' own backdrop so they sit seamlessly in it.
+                let stage = if pal().light { pal().card } else { Color32::from_rgb(17, 17, 20) };
+                card().fill(stage).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind, self.edge);
                     if let Some(e) = ui.ctx().data_mut(|d| {
@@ -616,7 +683,7 @@ impl App {
                             self.editor_open = true;
                         }
                     }
-                    let hint = if snap.is_some() { "Pick a button in the list below to map it. Pressed buttons light up here and in the list." } else { "Pick a button in the list below to map it. Connect a controller to see presses light up." };
+                    let hint = if snap.is_some() { "Click a button here or in the list to change what it does." } else { "Click a button here or in the list to change what it does. Connect a controller to see presses light up." };
                     ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(pal().faint)));
                 });
                 ui.add_space(12.0);
@@ -892,7 +959,7 @@ impl App {
                         });
                     };
                     ui.horizontal(|ui| {
-                        hint(ui, "Theme", "Default is the original look");
+                        hint(ui, "Theme", "Graphite or black, or light");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             // Right-to-left row: list in reverse so it reads Default, Dark, Light.
                             let opts: Vec<(ThemeMode, &str)> = ThemeMode::ALL.iter().rev().map(|m| (*m, m.label())).collect();
@@ -1095,7 +1162,7 @@ impl eframe::App for App {
         }
         if self.first_frame {
             self.first_frame = false;
-            platform::style_window(self.hwnd.load(Ordering::Relaxed), [0x34, 0x39, 0x4C]);
+            platform::style_window(self.hwnd.load(Ordering::Relaxed), [0x2C, 0x2E, 0x32]);
             if self.start_hidden {
                 self.hide_until = Some(Instant::now() + Duration::from_millis(1500));
             }
@@ -1190,6 +1257,7 @@ impl eframe::App for App {
         theme::sync(ctx, cfg.theme, cfg.accent, cfg.input_glow);
         self.title_bar(ctx);
         self.sidebar(ctx, &mut cfg, &status);
+        self.page_fade(ctx);
         match self.page {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
@@ -1201,6 +1269,7 @@ impl eframe::App for App {
         }
         self.export_dialog_ui(ctx, &cfg, &status);
         self.mark_wizard_ui(ctx);
+        self.intro_ui(ctx);
         self.edge_resize(ctx);
         self.poll_pending_import(&mut cfg);
         self.toast_ui(ctx);
@@ -1226,3 +1295,52 @@ impl eframe::App for App {
     }
 }
 
+
+/// Small line icons for the sidebar, drawn centred on `c`.
+fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
+    let st = Stroke::new(1.5_f32, col);
+    let r = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_center_size(c + vec2(x, y), vec2(w, h));
+    match page {
+        Page::Controller => {
+            p.rect_stroke(r(0.0, 0.0, 17.0, 10.0), Rounding::same(5.0), st);
+            p.circle_filled(c + vec2(-3.8, 0.0), 1.4, col);
+            p.circle_filled(c + vec2(3.8, 0.0), 1.4, col);
+        }
+        Page::Profiles => {
+            p.rect_stroke(r(1.5, -1.5, 12.0, 11.0), Rounding::same(2.5), st);
+            p.line_segment([c + vec2(-6.0, -3.0), c + vec2(-6.0, 6.0)], st);
+            p.line_segment([c + vec2(-6.0, 6.0), c + vec2(3.0, 6.0)], st);
+        }
+        Page::Macros => {
+            for (i, y) in [-4.5_f32, 0.0, 4.5].into_iter().enumerate() {
+                let x0 = if i == 1 { -1.0 } else { -7.0 };
+                p.line_segment([c + vec2(x0, y), c + vec2(7.0, y)], st);
+            }
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -2.2), c + vec2(-7.0, 2.2), c + vec2(-3.6, 0.0)], col, Stroke::NONE));
+        }
+        Page::GameMacros => {
+            let pts = [vec2(1.5, -8.0), vec2(-4.5, 1.0), vec2(0.5, 1.0), vec2(-1.5, 8.0), vec2(4.5, -1.0), vec2(-0.5, -1.0), vec2(1.5, -8.0)];
+            p.add(egui::Shape::line(pts.iter().map(|v| c + *v).collect(), st));
+        }
+        Page::Overlay => {
+            p.rect_stroke(r(-2.0, -2.0, 11.0, 9.0), Rounding::same(2.0), st);
+            p.rect_filled(r(2.5, 2.5, 11.0, 9.0), Rounding::same(2.0), col.gamma_multiply(0.35));
+            p.rect_stroke(r(2.5, 2.5, 11.0, 9.0), Rounding::same(2.0), st);
+        }
+        Page::AutoSwitch => {
+            p.line_segment([c + vec2(-7.0, -3.0), c + vec2(6.0, -3.0)], st);
+            p.line_segment([c + vec2(3.0, -6.0), c + vec2(6.5, -3.0)], st);
+            p.line_segment([c + vec2(7.0, 3.0), c + vec2(-6.0, 3.0)], st);
+            p.line_segment([c + vec2(-3.0, 6.0), c + vec2(-6.5, 3.0)], st);
+        }
+        Page::Settings => {
+            p.circle_stroke(c, 4.6, st);
+            p.circle_filled(c, 1.6, col);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * 5.6, c + d * 7.8], Stroke::new(2.0_f32, col));
+            }
+        }
+    }
+}

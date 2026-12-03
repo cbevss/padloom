@@ -48,17 +48,17 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 impl Palette {
-    /// The original look (Default theme, violet accent).
+    /// Graphite: neutral greys, the sidebar a step darker to anchor the window.
     pub const DEFAULT: Palette = Palette {
         light: false,
-        bg: rgb(0x0F, 0x11, 0x17),
-        sidebar: rgb(0x13, 0x15, 0x1D),
-        card: rgb(0x18, 0x1B, 0x25),
-        card_hi: rgb(0x1F, 0x23, 0x30),
-        border: rgb(0x27, 0x2B, 0x39),
-        text: rgb(0xE7, 0xE9, 0xF0),
-        muted: rgb(0x8B, 0x91, 0xA5),
-        faint: rgb(0x5A, 0x60, 0x74),
+        bg: rgb(0x12, 0x13, 0x14),
+        sidebar: rgb(0x0D, 0x0E, 0x0F),
+        card: rgb(0x18, 0x19, 0x1B),
+        card_hi: rgb(0x20, 0x21, 0x24),
+        border: rgb(0x26, 0x28, 0x2B),
+        text: rgb(0xED, 0xEE, 0xF0),
+        muted: rgb(0xA0, 0xA3, 0xA9),
+        faint: rgb(0x6B, 0x6E, 0x75),
         accent: rgb(0x7C, 0x6C, 0xFF),
         accent_dim: rgb(0x3A, 0x33, 0x7A),
         on_accent: Color32::WHITE,
@@ -66,24 +66,24 @@ impl Palette {
         danger: rgb(0xFF, 0x5C, 0x6C),
         face_y: rgb(0xFF, 0xC8, 0x45),
         glow: rgb(0x7C, 0x6C, 0xFF),
-        hover: rgb(0x2A, 0x2F, 0x40),
-        hover_stroke: rgb(0x3A, 0x40, 0x55),
-        inset: rgb(0x12, 0x14, 0x1B),
-        row: rgb(0x14, 0x17, 0x20),
-        extreme: rgb(0x0C, 0x0E, 0x13),
-        toggle_off: rgb(0x33, 0x38, 0x4A),
-        capture: rgb(0x15, 0x2B, 0x2A),
-        chip: rgb(0x1B, 0x1E, 0x29),
-        raised: rgb(0x22, 0x26, 0x34),
+        hover: rgb(0x24, 0x26, 0x29),
+        hover_stroke: rgb(0x36, 0x39, 0x3D),
+        inset: rgb(0x0F, 0x10, 0x11),
+        row: rgb(0x15, 0x16, 0x18),
+        extreme: rgb(0x0A, 0x0B, 0x0C),
+        toggle_off: rgb(0x35, 0x37, 0x3B),
+        capture: rgb(0x13, 0x26, 0x23),
+        chip: rgb(0x1A, 0x1B, 0x1D),
+        raised: rgb(0x22, 0x23, 0x26),
         step_text: rgb(0xE3, 0x9F, 0xD6),
         step_repeat: rgb(0x8F, 0xD6, 0x6B),
     };
 
-    /// Neutral near-black greys, no blue tint.
+    /// Black: deeper still, for dark rooms and OLED screens.
     const DARK: Palette = Palette {
         light: false,
         bg: rgb(0x0B, 0x0B, 0x0C),
-        sidebar: rgb(0x10, 0x10, 0x11),
+        sidebar: rgb(0x07, 0x07, 0x08),
         card: rgb(0x16, 0x16, 0x18),
         card_hi: rgb(0x1E, 0x1E, 0x21),
         border: rgb(0x2A, 0x2A, 0x2E),
@@ -137,9 +137,7 @@ impl Palette {
         };
         let [r, g, b] = accent.rgb(p.light);
         p.accent = rgb(r, g, b);
-        p.accent_dim = if mode == ThemeMode::Default && accent == AccentColour::Violet {
-            Palette::DEFAULT.accent_dim
-        } else if p.light {
+        p.accent_dim = if p.light {
             lerp_color(p.card, p.accent, 0.18)
         } else {
             lerp_color(p.bg, p.accent, 0.4)
@@ -222,9 +220,9 @@ fn apply_style(ctx: &egui::Context) {
     let p = pal();
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(22.0, semibold())),
-        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(24.0, semibold())),
+        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
         (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
     ]
@@ -263,14 +261,15 @@ fn apply_style(ctx: &egui::Context) {
     v.selection.bg_fill = p.accent_dim;
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
     v.window_rounding = Rounding::same(12.0);
-    v.menu_rounding = Rounding::same(10.0);
+    v.menu_rounding = Rounding::same(8.0);
     v.window_stroke = Stroke::new(1.0_f32, p.border);
-    v.popup_shadow = egui::Shadow { offset: Vec2::new(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(if p.light { 40 } else { 120 }) };
-    v.window_shadow = v.popup_shadow;
+    v.popup_shadow = egui::Shadow { offset: Vec2::new(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(if p.light { 36 } else { 110 }) };
+    style.animation_time = 0.14;
+    v.window_shadow = egui::Shadow { offset: Vec2::new(0.0, 18.0), blur: 48.0, spread: 0.0, color: Color32::from_black_alpha(if p.light { 50 } else { 160 }) };
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
 
-    let r = Rounding::same(8.0);
+    let r = Rounding::same(7.0);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.card;
     w.noninteractive.weak_bg_fill = p.card;
@@ -303,17 +302,24 @@ pub fn card() -> egui::Frame {
     egui::Frame::none()
         .fill(p.card)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .rounding(Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(16.0))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(18.0))
 }
 
+/// Section heading: sentence case, quiet but readable.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text.to_uppercase()).size(11.0).color(pal().faint).family(semibold()));
+    let mut chars = text.chars();
+    let sentence = match chars.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase().replace("ps5", "PS5").replace("ps4", "PS4"),
+        None => String::new(),
+    };
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(sentence).size(13.0).color(pal().muted).family(semibold()));
 }
 
 /// iOS-style switch.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let size = Vec2::new(38.0, 22.0);
+    let size = Vec2::new(36.0, 20.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -323,9 +329,11 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let pl = pal();
     let bg = lerp_color(pl.toggle_off, pl.accent, t);
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(11.0), bg);
-    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    p.circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE);
+    p.rect_filled(rect, Rounding::same(10.0), bg);
+    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+    let knob = if resp.hovered() { 8.0 } else { 7.5 };
+    p.circle_filled(egui::pos2(x, rect.center().y + 0.5), knob, Color32::from_black_alpha(50));
+    p.circle_filled(egui::pos2(x, rect.center().y), knob, Color32::WHITE);
     resp
 }
 
@@ -438,10 +446,8 @@ mod tests {
     #[test]
     fn default_theme_keeps_the_original_colours() {
         let p = Palette::build(ThemeMode::Default, AccentColour::Violet, InputGlow::MatchAccent);
-        assert_eq!(p, Palette::DEFAULT);
         assert_eq!(p.accent, rgb(0x7C, 0x6C, 0xFF));
-        assert_eq!(p.accent_dim, rgb(0x3A, 0x33, 0x7A));
-        assert_eq!(p.bg, rgb(0x0F, 0x11, 0x17));
+        assert_eq!(p.bg, rgb(0x12, 0x13, 0x14));
         assert_eq!(p.on_accent, Color32::WHITE);
     }
 

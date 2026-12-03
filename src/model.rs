@@ -799,8 +799,8 @@ impl ThemeMode {
     pub const ALL: [ThemeMode; 3] = [ThemeMode::Default, ThemeMode::Dark, ThemeMode::Light];
     pub fn label(self) -> &'static str {
         match self {
-            ThemeMode::Default => "Default",
-            ThemeMode::Dark => "Dark",
+            ThemeMode::Default => "Graphite",
+            ThemeMode::Dark => "Black",
             ThemeMode::Light => "Light",
         }
     }
