@@ -163,19 +163,68 @@ fn read_pad(gp: &Gamepad<'_>, config: &Config, extra_pressed: &mut Vec<u32>, raw
     s
 }
 
+/// Opens the controller backend. Raw mode turns off its dead zone and jitter filters (the d-pad
+/// conversion is still applied by hand in `next_event`).
+fn open_gilrs(shared: &Shared, raw: bool) -> Option<Gilrs> {
+    let built = gilrs::GilrsBuilder::new().with_default_filters(!raw).set_update_state(!raw).build();
+    match built {
+        Ok(g) => Some(g),
+        Err(gilrs::Error::NotImplemented(g)) => Some(g),
+        Err(e) => {
+            lock(&shared.status).error = Some(format!("Controller backend failed to start: {e}"));
+            None
+        }
+    }
+}
+
+/// Short rumble when a stick crosses its outer ring. Controllers without rumble support ignore it.
+fn pulse_rumble(gilrs: &mut Gilrs, id: GamepadId, strength: f32) {
+    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
+    let magnitude = (strength.clamp(0.0, 1.0) * u16::MAX as f32) as u16;
+    let effect = EffectBuilder::new()
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Strong { magnitude },
+            scheduling: Replay { play_for: Ticks::from_ms(70), ..Default::default() },
+            envelope: Default::default(),
+        })
+        .gamepads(&[id])
+        .finish(gilrs);
+    if let Ok(e) = effect {
+        let _ = e.play();
+        // Dropping the effect stops it, so keep it alive until it has played.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            drop(e);
+        });
+    }
+}
+
+fn next_event(gilrs: &mut Gilrs, raw: bool) -> Option<gilrs::Event> {
+    use gilrs::ev::filter::{Filter, axis_dpad_to_button};
+    if !raw {
+        return gilrs.next_event();
+    }
+    loop {
+        let ev = gilrs.next_event();
+        let filtered = ev.filter_ev(&axis_dpad_to_button, gilrs);
+        match filtered {
+            Some(e) if e.is_dropped() => continue,
+            Some(e) => {
+                gilrs.update(&e);
+                return Some(e);
+            }
+            None => return None,
+        }
+    }
+}
+
 pub fn spawn(shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new().name("padloom-engine".into()).spawn(move || run(shared)).expect("spawn engine thread")
 }
 
 fn run(shared: Arc<Shared>) {
-    let mut gilrs = match Gilrs::new() {
-        Ok(g) => g,
-        Err(gilrs::Error::NotImplemented(g)) => g,
-        Err(e) => {
-            lock(&shared.status).error = Some(format!("Controller backend failed to start: {e}"));
-            return;
-        }
-    };
+    let mut raw = shared.config().raw_sticks;
+    let Some(mut gilrs) = open_gilrs(&shared, raw) else { return };
 
     let mut mux = Mux::new(WinSink { macros: shared.macros.clone() });
     let mut pads: HashMap<GamepadId, PadRuntime> = HashMap::new();
@@ -197,7 +246,7 @@ fn run(shared: Arc<Shared>) {
     lock(&shared.status).running = true;
 
     while !shared.stop.load(Ordering::Relaxed) {
-        while let Some(ev) = gilrs.next_event() {
+        while let Some(ev) = next_event(&mut gilrs, raw) {
             if let EventType::Disconnected = ev.event {
                 if let Some(mut rt) = pads.remove(&ev.id) {
                     rt.release_all(&mut mux);
@@ -213,6 +262,19 @@ fn run(shared: Arc<Shared>) {
         let gen_now = shared.generation.load(Ordering::Relaxed);
         if gen_now != last_gen {
             config = shared.config();
+            if config.raw_sticks != raw {
+                // Reopen the controller backend with or without its stick filtering.
+                for rt in pads.values_mut() {
+                    rt.release_all(&mut mux);
+                }
+                pads.clear();
+                drop(gilrs);
+                raw = config.raw_sticks;
+                match open_gilrs(&shared, raw) {
+                    Some(g) => gilrs = g,
+                    None => return,
+                }
+            }
             crate::output::set_limits(config.macro_max_passes, config.macro_max_secs);
         }
 
@@ -298,6 +360,10 @@ fn run(shared: Arc<Shared>) {
             let kind = ControllerKind::detect(gp.vendor_id(), gp.product_id(), &name);
             let edge = kind == ControllerKind::PlayStation && ControllerKind::is_edge(gp.vendor_id(), gp.product_id(), &name);
             let rt = pads.entry(id).or_default();
+            rt.raw_sticks = raw;
+            if let Some(strength) = rt.rumble.take() {
+                pulse_rumble(&mut gilrs, id, strength);
+            }
             if config.enabled {
                 if let Some(p) = &profile {
                     rt.tick(&snap, p, now, dt, &mut mux);

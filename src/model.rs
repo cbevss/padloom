@@ -421,8 +421,18 @@ pub struct Binding {
     pub hold_actions: Vec<Action>,
     pub hold_ms: u32,
     pub toggle: bool,
+    /// Auto clicker: keeps pressing and releasing the actions while held (or while toggled on).
     pub turbo: bool,
-    pub turbo_hz: f32,
+    /// Wait between clicks is on; off = as fast as the engine runs (one poll on, one off).
+    pub turbo_gap: bool,
+    /// Time each press and each release lasts, in ms.
+    pub turbo_gap_ms: u32,
+    /// Wait before clicking starts is on (the first press is held until then).
+    pub turbo_start: bool,
+    pub turbo_start_ms: u32,
+    /// Stop after a number of clicks (until the button is pressed again).
+    pub turbo_limit: bool,
+    pub turbo_count: u32,
 }
 
 impl Default for Binding {
@@ -433,7 +443,12 @@ impl Default for Binding {
             hold_ms: 350,
             toggle: false,
             turbo: false,
-            turbo_hz: 10.0,
+            turbo_gap: true,
+            turbo_gap_ms: 50,
+            turbo_start: false,
+            turbo_start_ms: 300,
+            turbo_limit: false,
+            turbo_count: 10,
         }
     }
 }
@@ -497,6 +512,114 @@ pub struct StickCfg {
     /// Wheel notches per second at full deflection.
     pub scroll_speed: f32,
     pub spring_radius: f32,
+    /// Steam-style stick processing. Kept when switched off, so turning it back on restores it.
+    pub adv: AdvStick,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeadzoneShape {
+    Circle,
+    Square,
+    Cross,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResponseCurve {
+    Linear,
+    Aggressive,
+    Relaxed,
+    Wide,
+    ExtraWide,
+    Custom,
+}
+
+impl ResponseCurve {
+    pub const ALL: [ResponseCurve; 6] = [Self::Linear, Self::Aggressive, Self::Relaxed, Self::Wide, Self::ExtraWide, Self::Custom];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear (default)",
+            Self::Aggressive => "Aggressive",
+            Self::Relaxed => "Relaxed",
+            Self::Wide => "Wide",
+            Self::ExtraWide => "Extra wide",
+            Self::Custom => "Custom curve",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AxisStyle {
+    Circular,
+    PerAxis,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutputAxis {
+    Both,
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Haptics {
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct AdvStick {
+    pub enabled: bool,
+    // Sensitivity
+    pub h_scale: f32,
+    pub v_scale: f32,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    pub curve: ResponseCurve,
+    /// Custom curve exponent x100 (100 = linear).
+    pub custom_curve: u32,
+    pub axis_style: AxisStyle,
+    // Output
+    pub output_axis: OutputAxis,
+    // Deadzones
+    pub shape: DeadzoneShape,
+    pub inner: f32,
+    pub outer: f32,
+    pub anti_deadzone: f32,
+    pub anti_deadzone_buffer: f32,
+    // Outer ring
+    pub ring: Binding,
+    pub ring_radius: f32,
+    pub ring_invert: bool,
+    // Haptics
+    pub haptics: Haptics,
+}
+
+impl Default for AdvStick {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            h_scale: 1.0,
+            v_scale: 1.0,
+            invert_x: false,
+            invert_y: false,
+            curve: ResponseCurve::Linear,
+            custom_curve: 100,
+            axis_style: AxisStyle::Circular,
+            output_axis: OutputAxis::Both,
+            shape: DeadzoneShape::Circle,
+            inner: 0.1,
+            outer: 0.95,
+            anti_deadzone: 0.0,
+            anti_deadzone_buffer: 0.0,
+            ring: Binding::default(),
+            ring_radius: 0.9,
+            ring_invert: false,
+            haptics: Haptics::Off,
+        }
+    }
 }
 
 impl Default for StickCfg {
@@ -517,6 +640,7 @@ impl Default for StickCfg {
             invert_y: false,
             scroll_speed: 18.0,
             spring_radius: 300.0,
+            adv: AdvStick::default(),
         }
     }
 }
@@ -658,6 +782,8 @@ pub struct Config {
     pub accent: AccentColour,
     /// Colour pressed inputs light up in on the Controller tab.
     pub input_glow: InputGlow,
+    /// Skip Padloom's own stick dead zones (and the controller library's filter): sticks are read raw.
+    pub raw_sticks: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -931,6 +1057,7 @@ impl Default for Config {
             last_edge: false,
             macro_max_passes: 10_000,
             macro_max_secs: 600,
+            raw_sticks: false,
             extra_codes: BTreeMap::new(),
             check_updates: true,
             overlay: OverlayCfg::default(),

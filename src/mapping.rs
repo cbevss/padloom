@@ -189,6 +189,8 @@ pub struct VInput {
     toggled: bool,
     turbo_down: bool,
     turbo_t: f64,
+    turbo_since: f64,
+    turbo_clicks: u32,
     tap_release_at: Option<f64>,
     tap_actions: Vec<Action>,
 }
@@ -220,6 +222,8 @@ impl VInput {
         self.phase = Phase::Active { hold };
         self.turbo_down = true;
         self.turbo_t = now;
+        self.turbo_since = now;
+        self.turbo_clicks = 1;
         let acts = self.engaged_actions().to_vec();
         pulse_down(&acts, ctx, true);
     }
@@ -281,15 +285,18 @@ impl VInput {
         }
 
         if let (Phase::Active { .. }, Some(b)) = (self.phase, &self.bound) {
-            if b.turbo {
-                let half = 0.5 / (b.turbo_hz.clamp(1.0, 60.0) as f64);
-                if now - self.turbo_t >= half {
+            let start = if b.turbo_start { b.turbo_start_ms.min(60_000) as f64 / 1000.0 } else { 0.0 };
+            if b.turbo && now - self.turbo_since >= start {
+                let half = if b.turbo_gap { b.turbo_gap_ms.clamp(1, 60_000) as f64 / 1000.0 } else { 0.0 };
+                let done = b.turbo_limit && self.turbo_clicks >= b.turbo_count.max(1) && !self.turbo_down;
+                if !done && now - self.turbo_t >= half && now > self.turbo_t {
                     self.turbo_t = now;
                     let acts = self.engaged_actions().to_vec();
                     if self.turbo_down {
                         pulse_up(&acts, ctx);
                     } else {
                         pulse_down(&acts, ctx, false);
+                        self.turbo_clicks += 1;
                     }
                     self.turbo_down = !self.turbo_down;
                 }
@@ -353,6 +360,89 @@ pub fn radial(x: f32, y: f32, deadzone: f32, outer: f32) -> (f32, f32, f32) {
     (x / mag, y / mag, n)
 }
 
+fn rescale(v: f32, lo: f32, hi: f32) -> f32 {
+    if v <= lo {
+        0.0
+    } else {
+        ((v - lo) / (hi - lo).max(0.01)).clamp(0.0, 1.0)
+    }
+}
+
+/// Anti-deadzone: inputs up to the buffer send nothing, anything past it starts at the floor.
+fn anti(n: f32, a: &AdvStick) -> f32 {
+    if n <= 0.0 {
+        return 0.0;
+    }
+    let b = a.anti_deadzone_buffer.clamp(0.0, 0.95);
+    if n <= b {
+        return 0.0;
+    }
+    let floor = a.anti_deadzone.clamp(0.0, 0.95);
+    floor + (1.0 - floor) * (n - b) / (1.0 - b)
+}
+
+fn response(a: &AdvStick, n: f32) -> f32 {
+    let p = match a.curve {
+        ResponseCurve::Linear => 1.0,
+        ResponseCurve::Aggressive => 0.6,
+        ResponseCurve::Relaxed => 1.5,
+        ResponseCurve::Wide => 2.0,
+        ResponseCurve::ExtraWide => 3.0,
+        ResponseCurve::Custom => a.custom_curve.clamp(10, 1000) as f32 / 100.0,
+    };
+    n.clamp(0.0, 1.0).powf(p)
+}
+
+/// Steam-style stick processing: dead zone shape, inner/outer, anti-deadzone, response curve,
+/// scales, inversion and output axis. Returns (x, y) in -1..=1 plus the post-deadzone distance
+/// used by the outer ring.
+pub fn steam_process(x: f32, y: f32, a: &AdvStick) -> (f32, f32, f32) {
+    let (x, y) = (if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
+    let (lo, hi) = (a.inner.clamp(0.0, 0.9), a.outer.clamp(0.05, 1.0).max(a.inner + 0.05));
+    let per_axis = |v: f32| v.signum() * response(a, anti(rescale(v.abs(), lo, hi), a));
+    let (mut ox, mut oy, dist) = match a.shape {
+        DeadzoneShape::Cross => {
+            // Each axis has its own dead band, so small drift on one axis never leaks into the other.
+            let (nx, ny) = (rescale(x.abs(), lo, hi), rescale(y.abs(), lo, hi));
+            let dist = nx.hypot(ny).min(1.0);
+            if a.axis_style == AxisStyle::PerAxis {
+                (per_axis(x), per_axis(y), dist)
+            } else {
+                let m = dist;
+                let k = if m > 0.0 { response(a, anti(m, a)) / m } else { 0.0 };
+                (x.signum() * nx * k, y.signum() * ny * k, dist)
+            }
+        }
+        DeadzoneShape::Circle | DeadzoneShape::Square => {
+            let m = if a.shape == DeadzoneShape::Circle { x.hypot(y) } else { x.abs().max(y.abs()) };
+            let n = rescale(m, lo, hi);
+            if n <= 0.0 {
+                (0.0, 0.0, 0.0)
+            } else if a.axis_style == AxisStyle::PerAxis {
+                let (ux, uy) = (x / m, y / m);
+                (ux.signum() * response(a, anti(ux.abs() * n, a)), uy.signum() * response(a, anti(uy.abs() * n, a)), n)
+            } else {
+                let k = response(a, anti(n, a)) / m;
+                (x * k, y * k, n)
+            }
+        }
+    };
+    ox *= a.h_scale.clamp(0.0, 3.0);
+    oy *= a.v_scale.clamp(0.0, 3.0);
+    if a.invert_x {
+        ox = -ox;
+    }
+    if a.invert_y {
+        oy = -oy;
+    }
+    match a.output_axis {
+        OutputAxis::Both => {}
+        OutputAxis::Horizontal => oy = 0.0,
+        OutputAxis::Vertical => ox = 0.0,
+    }
+    (ox.clamp(-1.0, 1.0), oy.clamp(-1.0, 1.0), dist)
+}
+
 pub fn curve(c: Curve, n: f32) -> f32 {
     let n = n.clamp(0.0, 1.0);
     match c {
@@ -410,12 +500,18 @@ pub struct PadRuntime {
     buttons: [VInput; BTN_COUNT],
     triggers: [[VInput; 2]; 2],
     dirs: [[VInput; 4]; 2],
+    rings: [VInput; 2],
+    ring_was: [bool; 2],
+    /// Rumble strength requested this tick (outer ring haptics), for the engine to play.
+    pub rumble: Option<f32>,
     pub sets: SetState,
     mouse_acc: [f32; 2],
     scroll_acc: [[f32; 2]; 2],
     ramp: [f32; 2],
     spring_active: [bool; 2],
     fx: Vec<SetEffect>,
+    /// Ignore stick dead zones (Settings → raw sticks).
+    pub raw_sticks: bool,
 }
 
 const TRIGGER_HYSTERESIS: f32 = 0.03;
@@ -425,15 +521,56 @@ impl PadRuntime {
         self.sets.current()
     }
 
+    fn stick_cfg(&self, c: &StickCfg) -> StickCfg {
+        let mut c = c.clone();
+        if self.raw_sticks || c.adv.enabled {
+            c.deadzone = 0.0;
+        }
+        if c.adv.enabled {
+            // Steam processing already shaped the input; the mode just uses it as is.
+            c.outer = 1.0;
+            c.curve = Curve::Linear;
+            c.invert_y = false;
+        }
+        c
+    }
+
     pub fn tick<S: Sink>(&mut self, snap: &PadSnapshot, profile: &Profile, now: f64, dt: f32, mux: &mut Mux<S>) {
         let set_idx = self.sets.current().min(profile.sets.len().saturating_sub(1));
         let Some(set) = profile.sets.get(set_idx) else { return };
+        let mut snap = *snap;
+        let snap = &mut snap;
+        let mut ring_on = [false; 2];
+        for side in 0..2 {
+            let a = &set.sticks[side].adv;
+            if a.enabled {
+                let [x, y] = snap.sticks[side];
+                let (ox, oy, dist) = steam_process(x, y, a);
+                snap.sticks[side] = [ox, oy];
+                ring_on[side] = if a.ring_invert { dist < a.ring_radius } else { dist >= a.ring_radius && dist > 0.0 };
+                if ring_on[side] && !self.ring_was[side] && a.haptics != Haptics::Off {
+                    self.rumble = Some(match a.haptics {
+                        Haptics::Low => 0.25,
+                        Haptics::Medium => 0.55,
+                        _ => 1.0,
+                    });
+                }
+            }
+            self.ring_was[side] = ring_on[side];
+        }
+        let snap = &*snap;
         let mut fx = std::mem::take(&mut self.fx);
         {
             let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
 
             for (i, b) in Btn::ALL.into_iter().enumerate() {
                 self.buttons[i].update(snap.buttons[i], set.button(b), now, &mut ctx);
+            }
+
+            for side in 0..2 {
+                let a = &set.sticks[side].adv;
+                let b = Some(&a.ring).filter(|b| a.enabled && !b.is_empty());
+                self.rings[side].update(ring_on[side] && b.is_some(), b, now, &mut ctx);
             }
 
             for side in 0..2 {
@@ -449,7 +586,7 @@ impl PadRuntime {
             }
 
             for side in 0..2 {
-                let cfg = &set.sticks[side];
+                let cfg = &self.stick_cfg(&set.sticks[side]);
                 let [x, y] = snap.sticks[side];
                 let dirs = if cfg.mode == StickMode::Keys { stick_dirs(x, y, cfg) } else { [false; 4] };
                 let binds = [&cfg.up, &cfg.down, &cfg.left, &cfg.right];
@@ -463,7 +600,7 @@ impl PadRuntime {
         let mut move_x = 0.0f32;
         let mut move_y = 0.0f32;
         for side in 0..2 {
-            let cfg = &set.sticks[side];
+            let cfg = &self.stick_cfg(&set.sticks[side]);
             let [x, y] = snap.sticks[side];
             let (ux, uy, n) = radial(x, y, cfg.deadzone, cfg.outer);
             let k = curve(cfg.curve, n);
@@ -644,7 +781,7 @@ mod tests {
 
     #[test]
     fn turbo_pulses() {
-        let p = profile_with(Btn::A, Binding { turbo: true, turbo_hz: 10.0, ..key(0x41) });
+        let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap_ms: 50, ..key(0x41) });
         let dn = snap_btn(Btn::A, true);
         let seq: Vec<(f64, PadSnapshot)> = (0..=55).map(|i| (i as f64 * 0.004, dn)).collect();
         let log = run(&p, &seq);
@@ -652,6 +789,77 @@ mod tests {
         for (i, e) in log.iter().enumerate() {
             assert_eq!(e, if i % 2 == 0 { "+65" } else { "-65" });
         }
+    }
+
+    #[test]
+    fn turbo_fastest_and_start_delay() {
+        let dn = snap_btn(Btn::A, true);
+        let seq: Vec<(f64, PadSnapshot)> = (0..10).map(|i| (i as f64 * 0.001, dn)).collect();
+        let fast = profile_with(Btn::A, Binding { turbo: true, turbo_gap: false, ..key(0x41) });
+        assert_eq!(run(&fast, &seq).len(), 10, "one change per poll");
+        let late = profile_with(Btn::A, Binding { turbo: true, turbo_gap: false, turbo_start: true, turbo_start_ms: 100, ..key(0x41) });
+        let seq: Vec<(f64, PadSnapshot)> = (0..=110).map(|i| (i as f64 * 0.001, dn)).collect();
+        let log = run(&late, &seq);
+        assert_eq!(log[0], "+65");
+        assert!((10..=12).contains(&log.len()), "held until 100 ms, then clicks: {log:?}");
+    }
+
+    #[test]
+    fn turbo_toggle_keeps_clicking_after_release() {
+        let p = profile_with(Btn::A, Binding { turbo: true, toggle: true, turbo_gap_ms: 10, ..key(0x41) });
+        let (dn, up) = (snap_btn(Btn::A, true), snap_btn(Btn::A, false));
+        let mut seq = vec![(0.0, dn), (0.005, up)];
+        seq.extend((1..=10).map(|i| (0.005 + i as f64 * 0.01, up)));
+        let n = run(&p, &seq).len();
+        assert!(n >= 9, "kept clicking: {n}");
+        seq.push((0.2, dn));
+        seq.push((0.21, up));
+        seq.push((0.5, up));
+        let log = run(&p, &seq);
+        assert!(log.last().unwrap().starts_with('-'), "second press stops and releases");
+    }
+
+    #[test]
+    fn steam_deadzone_shapes() {
+        let mut a = AdvStick { enabled: true, inner: 0.2, outer: 1.0, ..Default::default() };
+        assert_eq!(steam_process(0.13, 0.13, &a).0, 0.0, "circle: 0.18 from centre is inside 0.2");
+        a.shape = DeadzoneShape::Square;
+        assert_eq!(steam_process(0.19, 0.19, &a).0, 0.0, "square hides the diagonal corner");
+        a.shape = DeadzoneShape::Cross;
+        let (x, y, _) = steam_process(0.6, 0.1, &a);
+        assert!(x > 0.4 && y == 0.0, "cross kills drift on the other axis");
+        a.shape = DeadzoneShape::Circle;
+        a.anti_deadzone = 0.3;
+        let (x, _, _) = steam_process(0.25, 0.0, &a);
+        assert!(x >= 0.3, "anti-deadzone floor: {x}");
+        a.anti_deadzone_buffer = 0.1;
+        assert_eq!(steam_process(0.25, 0.0, &a).0, 0.0, "inside the buffer sends nothing");
+        a = AdvStick { enabled: true, inner: 0.0, h_scale: 0.5, invert_y: true, output_axis: OutputAxis::Both, ..Default::default() };
+        let (x, y, _) = steam_process(1.0, 0.0, &a);
+        assert!((x - 0.5).abs() < 0.06 && y == 0.0);
+        let (_, y, _) = steam_process(0.0, 0.9, &a);
+        assert!(y < 0.0);
+    }
+
+    #[test]
+    fn outer_ring_fires() {
+        let mut p = profile_with(Btn::A, key(0x41));
+        let a = &mut p.sets[0].sticks[0].adv;
+        a.enabled = true;
+        a.ring = key(0x10);
+        a.ring_radius = 0.8;
+        let mut far = PadSnapshot::default();
+        far.sticks[0] = [1.0, 0.0];
+        let log = run(&p, &[(0.0, PadSnapshot::default()), (0.01, far), (0.02, PadSnapshot::default())]);
+        assert_eq!(log, vec!["+16", "-16"]);
+    }
+
+    #[test]
+    fn turbo_click_limit() {
+        let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap: false, turbo_limit: true, turbo_count: 3, ..key(0x41) });
+        let dn = snap_btn(Btn::A, true);
+        let seq: Vec<(f64, PadSnapshot)> = (0..40).map(|i| (i as f64 * 0.001, dn)).collect();
+        assert_eq!(run(&p, &seq), vec!["+65", "-65", "+65", "-65", "+65", "-65"]);
     }
 
     #[test]

@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "padloom"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "eframe",
  "gilrs",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "padloom-setup"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "eframe",
  "ico",

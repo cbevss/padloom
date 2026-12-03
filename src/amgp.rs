@@ -281,7 +281,7 @@ fn parse_button(node: roxmltree::Node, ctx: &str, warn: &mut Vec<String>) -> But
     if child_text(node, "turbo").as_deref() == Some("true") {
         b.turbo = true;
         if let Some(ms) = child_num(node, "turbointerval").filter(|v| *v > 0) {
-            b.turbo_hz = (1000.0 / ms as f32).clamp(1.0, 30.0);
+            b.turbo_gap_ms = (ms / 2).max(1) as u32;
         }
     }
     if let Some(sel) = child_num(node, "setselect").filter(|v| *v >= 1) {
@@ -546,7 +546,7 @@ impl Writer<'_> {
         }
         if b.turbo {
             self.line(d + 1, "<turbo>true</turbo>");
-            self.line(d + 1, &format!("<turbointerval>{}</turbointerval>", (1000.0 / b.turbo_hz.max(1.0)).round() as u32));
+            self.line(d + 1, &format!("<turbointerval>{}</turbointerval>", if b.turbo_gap { b.turbo_gap_ms.saturating_mul(2).max(2) } else { 2 }));
         }
         self.line(d + 1, "<slots>");
         let mut set_sel = self.action_slots(d + 2, &b.actions, ctx);
@@ -756,7 +756,7 @@ mod tests {
         p.sets[0].buttons.insert(Btn::A, k(0x20));
         p.sets[0].buttons.insert(Btn::Touchpad, k(0x49));
         p.sets[0].buttons.insert(Btn::DUp, k(0x26));
-        p.sets[0].buttons.insert(Btn::RB, Binding { turbo: true, turbo_hz: 10.0, ..k(0x01) });
+        p.sets[0].buttons.insert(Btn::RB, Binding { turbo: true, ..k(0x01) });
         p.sets[0].buttons.insert(Btn::LB, Binding { actions: vec![Action::Set { index: 1, mode: SetMode::Hold }], ..Default::default() });
         p.sets[0].triggers[1].binding = k(0x11);
         p.sets[0].sticks[0].mode = StickMode::Keys;

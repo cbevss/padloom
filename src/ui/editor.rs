@@ -419,9 +419,36 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
     ui.add_space(6.0);
     section_title(ui, "Behavior");
     changed |= toggle_row(ui, "Toggle", "Press once to hold, again to release", &mut b.toggle);
-    changed |= toggle_row(ui, "Turbo", "Repeat while held", &mut b.turbo);
+    ui.add_space(6.0);
+    section_title(ui, "Auto clicker");
+    changed |= toggle_row(ui, "Auto clicker", "Keep pressing this button's actions over and over", &mut b.turbo);
     if b.turbo {
-        changed |= ui.add(egui::Slider::new(&mut b.turbo_hz, 1.0..=30.0).suffix(" presses/s").max_decimals(1)).changed();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Works while").color(pal().muted));
+            changed |= segmented(ui, &mut b.toggle, &[(false, "Held"), (true, "Toggled on")]);
+        });
+        let how = if b.toggle { "Press once to start clicking, press again to stop." } else { "Clicks for as long as you hold the button." };
+        ui.label(RichText::new(how).size(12.0).color(pal().muted));
+        ui.add_space(4.0);
+        changed |= toggle_row(ui, "Delay between clicks", "Off = as fast as possible", &mut b.turbo_gap);
+        if b.turbo_gap {
+            changed |= ui.add(egui::Slider::new(&mut b.turbo_gap_ms, 1..=2000).logarithmic(true).suffix(" ms")).changed();
+            let per_s = 1000.0 / (2.0 * b.turbo_gap_ms.max(1) as f32);
+            ui.label(RichText::new(format!("About {per_s:.1} clicks a second")).size(12.0).color(pal().faint));
+        } else {
+            ui.label(RichText::new("Clicks once every two polls (Settings → Polling rate).").size(12.0).color(pal().faint));
+        }
+        changed |= toggle_row(ui, "Delay before start", "Hold the first press, then start clicking", &mut b.turbo_start);
+        if b.turbo_start {
+            changed |= ui.add(egui::Slider::new(&mut b.turbo_start_ms, 10..=5000).logarithmic(true).suffix(" ms")).changed();
+        }
+        changed |= toggle_row(ui, "Stop after a number of clicks", "Press the button again to go again", &mut b.turbo_limit);
+        if b.turbo_limit {
+            changed |= ui.add(egui::Slider::new(&mut b.turbo_count, 1..=1000).logarithmic(true).suffix(" clicks")).changed();
+        }
+        if b.actions.is_empty() {
+            ui.label(RichText::new("Add an action under On press for the auto clicker to repeat.").size(12.0).color(pal().danger));
+        }
     }
     ui.add_space(6.0);
     let hdr = if b.hold_actions.is_empty() { "Long press".to_string() } else { format!("Long press ({})", b.hold_actions.len()) };
@@ -472,14 +499,20 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
         stick_preview(ui, cfg, xy);
         ui.vertical(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(60.0);
-            ui.label(RichText::new("Dead zone").color(pal().muted).size(12.0));
-            changed |= ui.add(egui::Slider::new(&mut cfg.deadzone, 0.0..=0.6).max_decimals(2)).changed();
-            ui.label(RichText::new("Outer limit").color(pal().muted).size(12.0));
-            let lo = (cfg.deadzone + 0.05).min(1.0);
-            changed |= ui.add(egui::Slider::new(&mut cfg.outer, lo..=1.0).max_decimals(2)).changed();
+            if cfg.adv.enabled {
+                ui.label(RichText::new("Dead zones are set in Steam-style settings below.").color(pal().muted).size(12.0));
+            } else {
+                ui.label(RichText::new("Dead zone").color(pal().muted).size(12.0));
+                changed |= ui.add(egui::Slider::new(&mut cfg.deadzone, 0.0..=0.6).max_decimals(2)).changed();
+                ui.label(RichText::new("Outer limit").color(pal().muted).size(12.0));
+                let lo = (cfg.deadzone + 0.05).min(1.0);
+                changed |= ui.add(egui::Slider::new(&mut cfg.outer, lo..=1.0).max_decimals(2)).changed();
+            }
             ui.label(RichText::new(format!("x {:+.2}   y {:+.2}", xy[0], xy[1])).monospace().color(pal().faint).size(12.0));
         });
     });
+    ui.add_space(6.0);
+    changed |= steam_editor(ui, cap, &mut cfg.adv, xy, id.with("steam"));
     ui.add_space(6.0);
     match cfg.mode {
         StickMode::Off => {
@@ -597,6 +630,85 @@ pub fn trigger_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut TriggerCfg
     });
     if changed {
         cfg.full_threshold = cfg.full_threshold.max(cfg.threshold);
+    }
+    changed
+}
+
+fn pct(ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32) -> bool {
+    ui.label(RichText::new(label).color(pal().muted).size(12.0));
+    let mut p = *v * 100.0;
+    let c = ui.add(egui::Slider::new(&mut p, 0.0..=max * 100.0).suffix("%").max_decimals(0)).changed();
+    if c {
+        *v = p / 100.0;
+    }
+    c
+}
+
+/// Steam Input's joystick settings: sensitivity, output, dead zones, outer ring and haptics.
+/// Switching it off keeps every value, so switching it on again restores them.
+fn steam_editor(ui: &mut egui::Ui, cap: &mut Capture, a: &mut AdvStick, xy: [f32; 2], id: egui::Id) -> bool {
+    let mut changed = false;
+    section_title(ui, "Steam-style stick settings");
+    changed |= toggle_row(ui, "Use Steam-style settings", "Turning this off goes back to the simple dead zone; both keep their values", &mut a.enabled);
+    if !a.enabled {
+        return changed;
+    }
+    let (ox, oy, dist) = mapping::steam_process(xy[0], xy[1], a);
+    ui.label(RichText::new(format!("Output  x {ox:+.2}   y {oy:+.2}   distance {dist:.2}")).monospace().color(pal().teal).size(12.0));
+
+    egui::CollapsingHeader::new(RichText::new("Sensitivity").family(semibold())).id_salt(id.with("sens")).default_open(true).show(ui, |ui| {
+        changed |= pct(ui, "Horizontal scale", &mut a.h_scale, 3.0);
+        changed |= pct(ui, "Vertical scale", &mut a.v_scale, 3.0);
+        changed |= toggle_row(ui, "Invert horizontal axis", "", &mut a.invert_x);
+        changed |= toggle_row(ui, "Invert vertical axis", "", &mut a.invert_y);
+        ui.label(RichText::new("Stick response curve").color(pal().muted).size(12.0));
+        egui::ComboBox::from_id_salt(id.with("curve")).width(200.0).selected_text(a.curve.label()).show_ui(ui, |ui| {
+            for c in ResponseCurve::ALL {
+                changed |= ui.selectable_value(&mut a.curve, c, c.label()).changed();
+            }
+        });
+        if a.curve == ResponseCurve::Custom {
+            ui.label(RichText::new("Custom response curve (100 = linear, higher = finer control near the centre)").color(pal().muted).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut a.custom_curve, 10..=1000)).changed();
+        }
+        ui.label(RichText::new("Response axis style: apply the curve per axis, or by distance from the dead zone").color(pal().muted).size(12.0));
+        changed |= segmented(ui, &mut a.axis_style, &[(AxisStyle::Circular, "Circular"), (AxisStyle::PerAxis, "Per axis")]);
+    });
+    egui::CollapsingHeader::new(RichText::new("Output").family(semibold())).id_salt(id.with("out")).default_open(true).show(ui, |ui| {
+        ui.label(RichText::new("Output axis").color(pal().muted).size(12.0));
+        changed |= segmented(ui, &mut a.output_axis, &[(OutputAxis::Both, "Both"), (OutputAxis::Horizontal, "Horizontal only"), (OutputAxis::Vertical, "Vertical only")]);
+        ui.label(RichText::new("The stick's mode (Keys, Mouse, Scroll, Spring) decides what this output drives.").size(12.0).color(pal().faint));
+    });
+    egui::CollapsingHeader::new(RichText::new("Dead zones").family(semibold())).id_salt(id.with("dz")).default_open(true).show(ui, |ui| {
+        ui.label(RichText::new("Dead zone shape").color(pal().muted).size(12.0));
+        changed |= segmented(ui, &mut a.shape, &[(DeadzoneShape::Circle, "Circle"), (DeadzoneShape::Square, "Square"), (DeadzoneShape::Cross, "Cross")]);
+        let hint = match a.shape {
+            DeadzoneShape::Circle => "Same distance from the centre in every direction.",
+            DeadzoneShape::Square => "Smaller on the diagonals; each axis reaches full output on its own.",
+            DeadzoneShape::Cross => "Each axis has its own dead band, so drift on one axis never moves the other.",
+        };
+        ui.label(RichText::new(hint).size(12.0).color(pal().faint));
+        changed |= pct(ui, "Inner dead zone", &mut a.inner, 0.9);
+        changed |= pct(ui, "Outer dead zone (full output past this)", &mut a.outer, 1.0);
+        if a.outer < a.inner + 0.05 {
+            a.outer = (a.inner + 0.05).min(1.0);
+        }
+        changed |= pct(ui, "Output anti-deadzone (smallest output once past the dead zone)", &mut a.anti_deadzone, 0.95);
+        changed |= pct(ui, "Anti-deadzone buffer (extra dead zone before the anti-deadzone starts)", &mut a.anti_deadzone_buffer, 0.95);
+    });
+    egui::CollapsingHeader::new(RichText::new("Outer ring").family(semibold())).id_salt(id.with("ring")).default_open(false).show(ui, |ui| {
+        ui.label(RichText::new("Runs these actions while the stick is pushed past the radius.").size(12.0).color(pal().faint));
+        changed |= pct(ui, "Outer ring radius", &mut a.ring_radius, 1.0);
+        changed |= toggle_row(ui, "Invert outer ring", "Fire while inside the radius instead", &mut a.ring_invert);
+        changed |= actions_editor(ui, cap, &mut a.ring.actions, id.with("ringacts"));
+    });
+    egui::CollapsingHeader::new(RichText::new("Haptics").family(semibold())).id_salt(id.with("hap")).default_open(false).show(ui, |ui| {
+        ui.label(RichText::new("Haptic intensity: a short rumble when the stick reaches the outer ring.").size(12.0).color(pal().faint));
+        changed |= segmented(ui, &mut a.haptics, &[(Haptics::Off, "Off"), (Haptics::Low, "Low"), (Haptics::Medium, "Medium"), (Haptics::High, "High")]);
+    });
+    if ui.small_button("Reset Steam-style settings").clicked() {
+        *a = AdvStick { enabled: true, ..Default::default() };
+        changed = true;
     }
     changed
 }

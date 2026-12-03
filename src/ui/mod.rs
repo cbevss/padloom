@@ -63,6 +63,8 @@ pub struct App {
     kind: ControllerKind,
     update: SharedUpdate,
     learning: Option<(Btn, Vec<u32>, Instant)>,
+    /// The settings popup for `selected` is open.
+    editor_open: bool,
     mac: macros::MacroUi,
     setup: Option<setup::SetupWizard>,
     game_sel: usize,
@@ -81,6 +83,10 @@ pub struct SnapshotJob {
     frame: u32,
     setup: bool,
     export: bool,
+    /// Controller page without the settings popup.
+    closed: bool,
+    /// Turn on the auto clicker and Steam-style stick settings so they show.
+    snapshot_extras: bool,
 }
 
 impl SnapshotJob {
@@ -94,11 +100,12 @@ impl SnapshotJob {
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
-            "stick" => (Page::Controller, Element::Stick(Side::Left)),
+            "stick" | "stick-full" => (Page::Controller, Element::Stick(Side::Left)),
+            "button" | "button-full" => (Page::Controller, Element::Button(Btn::A)),
             "trigger" => (Page::Controller, Element::Trigger(Side::Right)),
             _ => (Page::Controller, Element::Button(Btn::A)),
         };
-        Self { path, page, selected, frame: 0, setup: view == "setup", export: view == "export" }
+        Self { path, page, selected, frame: 0, setup: view == "setup", export: view == "export", closed: view == "controller", snapshot_extras: view.ends_with("-full") }
     }
 }
 
@@ -126,6 +133,16 @@ impl App {
         if let Some(j) = &app.snapshot {
             app.page = j.page;
             app.selected = j.selected;
+            app.editor_open = j.page == Page::Controller && !j.setup && !j.closed;
+            if j.snapshot_extras {
+                let set = &mut app.edit.sets[0];
+                let mut b = set.buttons.get(&Btn::A).cloned().unwrap_or_default();
+                b.turbo = true;
+                b.turbo_start = true;
+                set.buttons.insert(Btn::A, b);
+                set.sticks[0].adv.enabled = true;
+                set.sticks[0].mode = StickMode::Mouse;
+            }
             if j.setup {
                 let kind = app.shared.config().last_kind;
                 app.setup = Some(setup::SetupWizard::new(kind, Vec::new()));
@@ -166,6 +183,7 @@ impl App {
             kind,
             update,
             learning: None,
+            editor_open: false,
             mac: macros::MacroUi::default(),
             setup: None,
             game_sel: 0,
@@ -405,10 +423,47 @@ impl App {
         let live_set = pad.as_ref().map(|p| p.set);
         let mut changed = false;
 
-        egui::SidePanel::right("editor").exact_width(370.0).resizable(false).frame(egui::Frame::none().fill(pal().sidebar).inner_margin(egui::Margin::symmetric(18.0, 18.0))).show(ctx, |ui| {
+        let mut open = self.editor_open;
+        if open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        let screen = ctx.screen_rect();
+        let win = egui::Window::new(RichText::new(self.selected.label(self.kind)).size(18.0).family(semibold()))
+            .id(egui::Id::new("button-popup"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(vec2(560.0, (screen.height() - 120.0).min(640.0)))
+            .max_height(screen.height() - 60.0)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(egui::Frame::window(&ctx.style()).fill(pal().sidebar).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(18.0)));
+        let shown = if !self.editor_open { None } else { win.show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(self.selected.label(self.kind)).size(18.0).family(semibold()));
+                let live = snap.as_ref().map(|s| controller::element_active(Some(&self.edit.sets[self.edit_set]), s, self.selected)).unwrap_or(0.0) >= 1.0;
+                let (dot, txt) = if live { (pal().teal, "Pressed") } else { (pal().faint, "Not pressed") };
+                ui.label(RichText::new("●").color(dot));
+                ui.label(RichText::new(txt).size(12.0).color(pal().muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Element::Button(b) = self.selected {
+                        ui.menu_button(RichText::new("Copy to…").color(pal().muted), |ui| {
+                            let set = &mut self.edit.sets[self.edit_set];
+                            let src = set.buttons.get(&b).cloned();
+                            for other in Btn::ALL.into_iter().filter(|o| *o != b) {
+                                if ui.button(self.kind.label(other)).clicked() {
+                                    match &src {
+                                        Some(bind) => {
+                                            set.buttons.insert(other, bind.clone());
+                                        }
+                                        None => {
+                                            set.buttons.remove(&other);
+                                        }
+                                    }
+                                    changed = true;
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    }
                     if ui.add(ghost_button("Clear")).on_hover_text("Remove this mapping").clicked() {
                         let set = &mut self.edit.sets[self.edit_set];
                         match self.selected {
@@ -483,7 +538,9 @@ impl App {
                 }
                 ui.add_space(20.0);
             });
-        });
+        }) };
+        let _ = shown;
+        self.editor_open = open;
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Controller", cfg);
@@ -548,6 +605,17 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind, self.edge);
+                    if let Some(e) = ui.ctx().data_mut(|d| {
+                        let id = egui::Id::new("picture-picked");
+                        let v = d.get_temp::<Element>(id);
+                        d.remove::<Element>(id);
+                        v
+                    }) {
+                        if !self.editor_open {
+                            self.selected = e;
+                            self.editor_open = true;
+                        }
+                    }
                     let hint = if snap.is_some() { "Pick a button in the list below to map it. Pressed buttons light up here and in the list." } else { "Pick a button in the list below to map it. Connect a controller to see presses light up." };
                     ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(pal().faint)));
                 });
@@ -586,6 +654,7 @@ impl App {
                             p.with_clip_rect(rect.shrink(2.0)).galley(gp, galley, pal().text);
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.selected = *e;
+                                self.editor_open = true;
                             }
                             if i % 2 == 1 {
                                 ui.end_row();
@@ -881,6 +950,12 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Input");
+                    toggle_row(
+                        ui,
+                        "Turn off Padloom dead zone",
+                        "Sticks are read raw: no Padloom dead zone or filtering, only the controller's own",
+                        &mut cfg.raw_sticks,
+                    );
                     ui.horizontal(|ui| {
                         ui.label("Polling rate");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -225,15 +225,22 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
     let img = fit(rect, tex.size_vec2());
     let p = ui.painter_at(rect.expand(24.0));
     p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    let click = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }).filter(|p| rect.contains(*p) && opts.slot == "main");
     for e in pictures::markable(model) {
         let Some(m) = pic.marks.get(&pictures::element_key(e)) else { continue };
         let (c, r) = spot(img, m);
+        if click.is_some_and(|pt| pt.distance(c) <= r.max(10.0)) {
+            // Clicking a part of the controller opens its settings.
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("picture-picked"), e));
+        }
         let a = element_active(set, snap, e);
         if let Element::Stick(s) = e {
-            // Sticks never glow. Tilting moves the cap; clicking (L3/R3) pushes it in slightly.
+            // Tilting only moves the cap; clicking (L3/R3) pushes it in slightly and lights it up.
             let [sx, sy] = if opts.move_sticks { snap.sticks[s.idx()] } else { [0.0, 0.0] };
             let click = if s == Side::Left { Btn::LStick } else { Btn::RStick };
             let pushed = snap.buttons[click.index()];
+            let level = super::controller::flash(ui.ctx(), opts.slot, Element::Button(click), if pushed { 1.0 } else { 0.0 });
+            let mut cap_at = (c, r);
             if sx.abs() > 0.02 || sy.abs() > 0.02 || pushed {
                 if let Some((area, sprite, fill)) = stick_sprite(ui.ctx(), model, pic, &pictures::element_key(e), m) {
                     // Cover the cap where it sits in the picture with the colour around it, then draw it moved.
@@ -243,7 +250,11 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
                     let centre = c + vec2(sx, -sy) * r * 0.32;
                     p.circle_filled(centre + vec2(0.0, r * 0.06), size.x * 0.5, Color32::from_black_alpha(70));
                     p.image(sprite.id(), Rect::from_center_size(centre, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    cap_at = (centre, size.x * 0.5);
                 }
+            }
+            if level > 0.0 {
+                p.circle_filled(cap_at.0, cap_at.1 * 0.96, opts.glow.gamma_multiply(0.85 * level));
             }
             if opts.target == Some(e) {
                 let t = ui.input(|i| i.time) as f32;
