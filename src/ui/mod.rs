@@ -1063,10 +1063,18 @@ impl App {
                             (crate::engine::VirtState::NoDriver, true) => ("ViGEmBus is installed but not running. Restart your PC, then try again.", pal().danger),
                             (crate::engine::VirtState::On(0), _) => ("Ready. Connect a controller.", pal().muted),
                             (crate::engine::VirtState::On(_), _) if !hidhide => ("Running. Install HidHide too so games don't see your controller twice.", pal().muted),
-                            (crate::engine::VirtState::On(_), _) => ("Running.", pal().muted),
+                            (crate::engine::VirtState::On(_), _) => match &self.shared.status().hide {
+                                crate::hidhide::HideState::Hidden(n) if *n > 0 => ("Running. Real controller hidden from games ✓ (replug it once if a game still sees it).", pal().muted),
+                                crate::hidhide::HideState::Failed(_) => ("Running, but your real controller couldn't be hidden.", pal().danger),
+                                crate::hidhide::HideState::Working => ("Running. Hiding your real controller…", pal().muted),
+                                _ => ("Running.", pal().muted),
+                            },
                             (crate::engine::VirtState::Off, _) => ("Starting…", pal().muted),
                         };
                         ui.label(RichText::new(text).size(12.0).color(colour));
+                        if let crate::hidhide::HideState::Failed(e) = &self.shared.status().hide {
+                            ui.label(RichText::new(e).size(12.0).color(pal().faint));
+                        }
                         ui.horizontal(|ui| {
                             match &progress {
                                 crate::drivers::Progress::Working(m) => {

@@ -4,6 +4,7 @@ mod amgp;
 mod bundle;
 mod drivers;
 mod engine;
+mod hidhide;
 mod icon;
 mod keys;
 mod mapping;

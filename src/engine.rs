@@ -36,6 +36,8 @@ pub struct Status {
     pub running: bool,
     /// Virtual controller state, shown in Settings.
     pub virt: VirtState,
+    /// Whether the real controllers are hidden from games (via HidHide).
+    pub hide: crate::hidhide::HideState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -459,6 +461,8 @@ fn run(shared: Arc<Shared>) {
     let mut hot_enabled = true;
     let mut fg_padloom = false;
     let mut virt = Virtual::default();
+    let mut hider = crate::hidhide::Hider::default();
+    crate::hidhide::cleanup_stale();
 
     lock(&shared.status).running = true;
 
@@ -609,6 +613,16 @@ fn run(shared: Arc<Shared>) {
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);
         }
+        // Hide the real controllers from games while their virtual stand-ins are running.
+        // A real first-version DualShock 4 shares its ID with the virtual PS4 pad, so it's left visible.
+        let hide_ids = (config.virtual_pad && !virt.failed && !virt.pads.is_empty()).then(|| {
+            pads.keys()
+                .filter_map(|id| gilrs.connected_gamepad(*id))
+                .filter_map(|gp| Some((gp.vendor_id()?, gp.product_id()?)))
+                .filter(|id| *id != (DS4_ID.vendor, DS4_ID.product))
+                .collect::<Vec<_>>()
+        });
+        hider.sync(hide_ids);
 
         if now_i.duration_since(publish) >= Duration::from_millis(15) {
             publish = now_i;
@@ -618,6 +632,7 @@ fn run(shared: Arc<Shared>) {
             st.auto_matched = auto_matched.clone();
             st.recent_exes = recent.iter().cloned().collect();
             st.virt = virt.state(config.virtual_pad);
+            st.hide = hider.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         }
 
         let period = Duration::from_secs_f64(1.0 / config.poll_hz.clamp(60, 1000) as f64);
@@ -632,5 +647,6 @@ fn run(shared: Arc<Shared>) {
     }
     mux.release_all();
     virt.clear();
+    hider.shutdown();
     lock(&shared.status).running = false;
 }
