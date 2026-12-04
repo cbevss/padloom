@@ -908,6 +908,28 @@ mod tests {
     }
 
     #[test]
+    fn l3_turbo_starts_at_once_and_stops_on_release() {
+        let p = profile_with(Btn::LStick, Binding { turbo: true, turbo_gap_ms: 10, ..Binding::default() });
+        let i = Btn::LStick.index();
+        let mut rt = PadRuntime::default();
+        let mut mux = Mux::new(Rec::default());
+        let mut held = PadSnapshot::default();
+        held.buttons[i] = true;
+        rt.tick(&held, &p, 0.0, 0.004, &mut mux);
+        assert!(rt.virt.buttons[i], "pressed straight away");
+        let mut seen = Vec::new();
+        for k in 1..30 {
+            rt.tick(&held, &p, k as f64 * 0.004, 0.004, &mut mux);
+            seen.push(rt.virt.buttons[i]);
+        }
+        assert!(seen.iter().any(|x| !*x) && seen.iter().any(|x| *x), "pulses while held: {seen:?}");
+        for k in 30..40 {
+            rt.tick(&PadSnapshot::default(), &p, k as f64 * 0.004, 0.004, &mut mux);
+            assert!(!rt.virt.buttons[i], "stops on release");
+        }
+    }
+
+    #[test]
     fn turbo_click_limit() {
         let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap: false, turbo_limit: true, turbo_count: 3, ..key(0x41) });
         let dn = snap_btn(Btn::A, true);

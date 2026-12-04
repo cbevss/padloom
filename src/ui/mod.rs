@@ -612,7 +612,22 @@ impl App {
                         }
                     }
                     Element::Trigger(s) => changed |= editor::trigger_editor(ui, &mut self.cap, &mut set.triggers[s.idx()], snap.as_ref(), s, id),
-                    Element::Stick(s) => changed |= editor::stick_editor(ui, &mut self.cap, &mut set.sticks[s.idx()], snap.as_ref(), s, id),
+                    Element::Stick(s) => {
+                        changed |= editor::stick_editor(ui, &mut self.cap, &mut set.sticks[s.idx()], snap.as_ref(), s, id);
+                        // Pressing the stick in (L3/R3) is a button of its own; edit it here too so turbo is easy to find.
+                        let b = if s == Side::Left { Btn::LStick } else { Btn::RStick };
+                        ui.add_space(10.0);
+                        section_title(ui, &format!("Press the stick in ({})", self.kind.label(b)));
+                        let mut bind = set.buttons.get(&b).cloned().unwrap_or_default();
+                        if editor::binding_editor(ui, &mut self.cap, &mut bind, id.with("click")) {
+                            if bind.is_empty() && !bind.toggle && !bind.turbo {
+                                set.buttons.remove(&b);
+                            } else {
+                                set.buttons.insert(b, bind);
+                            }
+                            changed = true;
+                        }
+                    }
                 }
                 ui.add_space(20.0);
             });
