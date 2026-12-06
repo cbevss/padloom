@@ -462,6 +462,8 @@ fn run(shared: Arc<Shared>) {
     let mut fg_padloom = false;
     let mut virt = Virtual::default();
     let mut hider = crate::hidhide::Hider::default();
+    let mut light_at = Instant::now() - Duration::from_secs(10);
+    let lighting = Arc::new(std::sync::atomic::AtomicBool::new(false));
     crate::hidhide::cleanup_stale();
 
     lock(&shared.status).running = true;
@@ -622,7 +624,18 @@ fn run(shared: Arc<Shared>) {
                 .filter(|id| *id != (DS4_ID.vendor, DS4_ID.product))
                 .collect::<Vec<_>>()
         });
+        let hiding = hide_ids.as_ref().is_some_and(|v| !v.is_empty());
         hider.sync(hide_ids);
+        // Hidden PlayStation controllers go dark (Steam and games can't light them), so light them
+        // ourselves every few seconds; that also catches a replug.
+        if hiding && now_i.duration_since(light_at) >= Duration::from_secs(3) && !lighting.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            light_at = now_i;
+            let busy = lighting.clone();
+            std::thread::spawn(move || {
+                crate::lighting::light_all();
+                busy.store(false, std::sync::atomic::Ordering::Release);
+            });
+        }
 
         if now_i.duration_since(publish) >= Duration::from_millis(15) {
             publish = now_i;

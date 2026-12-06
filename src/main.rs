@@ -7,6 +7,7 @@ mod engine;
 mod hidhide;
 mod icon;
 mod keys;
+mod lighting;
 mod mapping;
 mod model;
 mod output;
