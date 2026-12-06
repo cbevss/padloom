@@ -40,6 +40,107 @@ pub fn foreground_exe() -> Option<String> {
     }
 }
 
+/// Folders games install into (lower case, backslashes).
+const GAME_DIRS: &[&str] = &[
+    "\\steamapps\\common\\",
+    "\\epic games\\",
+    "\\xboxgames\\",
+    "\\riot games\\",
+    "\\ea games\\",
+    "\\ubisoft game launcher\\games\\",
+    "\\gog galaxy\\games\\",
+    "\\battle.net\\",
+];
+
+/// Launchers and helpers that live in game folders but aren't games.
+const NOT_GAMES: &[&str] = &["epicgameslauncher", "epicwebhelper", "unrealcefsubprocess", "crashreportclient", "riotclientservices", "riotclientux", "battle.net", "agent", "eadesktop", "eabackgroundservice"];
+
+/// Game name from an executable path, if it's inside a game library folder.
+fn game_from_path(path: &str) -> Option<String> {
+    let p = path.to_lowercase().replace('/', "\\");
+    if !GAME_DIRS.iter().any(|d| p.contains(d)) {
+        return None;
+    }
+    let file = path.rsplit(['\\', '/']).next()?;
+    let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
+    let lower = stem.to_lowercase();
+    if NOT_GAMES.iter().any(|n| lower == *n) || lower.contains("launcher") || lower.contains("crash") || lower.contains("helper") {
+        return None;
+    }
+    // "RocketLeague" -> "Rocket League", and drop "-Win64-Shipping" style suffixes.
+    let base = stem.split(['-', '_']).next().unwrap_or(stem);
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for ch in base.chars() {
+        if ch.is_uppercase() && prev_lower {
+            out.push(' ');
+        }
+        prev_lower = ch.is_lowercase();
+        out.push(ch);
+    }
+    Some(out)
+}
+
+/// Name of a running game, if any (checked at most every two seconds).
+pub fn running_game() -> Option<String> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, g)) = c.as_ref() {
+        if t.elapsed() < Duration::from_secs(2) {
+            return g.clone();
+        }
+    }
+    let found = scan_games();
+    *c = Some((Instant::now(), found.clone()));
+    found
+}
+
+fn scan_games() -> Option<String> {
+    use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+    let mut pids = vec![0u32; 4096];
+    let mut got = 0u32;
+    unsafe {
+        if K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut got) == 0 {
+            return None;
+        }
+        for &pid in &pids[..got as usize / 4] {
+            if pid == 0 {
+                continue;
+            }
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                continue;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+            CloseHandle(h);
+            if ok != 0 && len > 0 && (len as usize) <= buf.len() {
+                let path = OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned();
+                if let Some(g) = game_from_path(&path) {
+                    return Some(g);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod game_tests {
+    use super::game_from_path;
+
+    #[test]
+    fn names_games_and_skips_launchers() {
+        assert_eq!(game_from_path(r"D:\Epic Games\rocketleague\Binaries\Win64\RocketLeague.exe").as_deref(), Some("Rocket League"));
+        assert_eq!(game_from_path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades\x64\Hades.exe").as_deref(), Some("Hades"));
+        assert_eq!(game_from_path(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"), None);
+        assert_eq!(game_from_path(r"C:\Windows\explorer.exe"), None);
+    }
+}
+
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "Padloom";
 

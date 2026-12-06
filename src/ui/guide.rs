@@ -11,6 +11,8 @@ pub struct Progress {
     pub running: bool,
     pub hidden: bool,
     pub ps4_output: bool,
+    /// A game that's running right now, if any.
+    pub game: Option<String>,
 }
 
 fn step(ui: &mut egui::Ui, n: usize, done: bool, title: &str, body: &str) {
@@ -129,6 +131,22 @@ pub fn virtual_guide(ui: &mut egui::Ui, kind: Option<ControllerKind>, p: &Progre
                     );
                 }
                 None => {}
+            }
+            match &p.game {
+                Some(g) => step(
+                    ui,
+                    next(),
+                    false,
+                    &format!("Restart {g}"),
+                    &format!("{g} is open. Games only look for controllers when they start, so close it and open it again to pick up the virtual one."),
+                ),
+                None => step(
+                    ui,
+                    next(),
+                    false,
+                    "Open your game",
+                    "Start it after the steps above. Games only look for controllers when they start, so if one was already open, restart it.",
+                ),
             }
             step(ui, next(), false, "Test it", "Open a game or Windows' \"Set up USB game controllers\" (joy.cpl). Only one controller should be listed, and turbo buttons should flicker on and off.");
         });

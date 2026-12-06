@@ -1125,6 +1125,7 @@ impl App {
                             running: cfg.virtual_pad && matches!(st.virt, crate::engine::VirtState::On(n) if n > 0),
                             hidden: matches!(st.hide, crate::hidhide::HideState::Hidden(n) if n > 0),
                             ps4_output: cfg.virtual_ps4,
+                            game: crate::platform::running_game(),
                         };
                         ui.add_space(4.0);
                         guide::virtual_guide(ui, st.pads.first().map(|p| p.kind), &progress);
