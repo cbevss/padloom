@@ -823,6 +823,13 @@ mod tests {
     }
 
     #[test]
+    fn key_combo_presses_in_order_and_releases_in_reverse() {
+        let p = profile_with(Btn::A, Binding { actions: vec![Action::Key { vk: 0x11 }, Action::Key { vk: 0x56 }], ..Binding::default() });
+        let log = run(&p, &[(0.0, snap_btn(Btn::A, true)), (0.05, PadSnapshot::default())]);
+        assert_eq!(log, vec!["+17", "+86", "-86", "-17"], "Ctrl + V");
+    }
+
+    #[test]
     fn turbo_pulses() {
         let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap_ms: 100, ..key(0x41) });
         let dn = snap_btn(Btn::A, true);

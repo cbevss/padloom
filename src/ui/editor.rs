@@ -319,6 +319,7 @@ fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>
 pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Action>, id: egui::Id) -> bool {
     let mut changed = false;
     let mut remove = None;
+    let mut insert_after = None;
     for (i, a) in actions.iter_mut().enumerate() {
         let aid = id.with(i);
         egui::Frame::none().fill(pal().card_hi).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
@@ -358,7 +359,19 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                             }
                         });
                     }
-                    Action::Key { vk } => changed |= key_field(ui, cap, vk, aid.with("k")),
+                    Action::Key { vk } => {
+                        changed |= key_field(ui, cap, vk, aid.with("k"));
+                        if !keys::is_mouse(*vk) {
+                            let plus = egui::Button::new(RichText::new("+").size(15.0).color(pal().accent).family(semibold()))
+                                .fill(pal().accent.gamma_multiply(0.14))
+                                .stroke(Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.45)))
+                                .rounding(Rounding::same(8.0))
+                                .min_size(egui::vec2(26.0, 26.0));
+                            if ui.add(plus).on_hover_text("Add another key pressed at the same time, like Ctrl + V").clicked() {
+                                insert_after = Some(i);
+                            }
+                        }
+                    }
                     Action::Wheel { dir } => changed |= wheel_combo(ui, dir, aid.with("w")),
                     Action::MouseMove { dx, dy } => {
                         changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
@@ -388,6 +401,10 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
     }
     if let Some(i) = remove {
         actions.remove(i);
+        changed = true;
+    } else if let Some(i) = insert_after {
+        // Actions in a bind are pressed together in order, so this key joins the combo.
+        actions.insert(i + 1, Action::Key { vk: 0x56 });
         changed = true;
     }
     ui.menu_button(RichText::new("+ Add action").color(pal().accent), |ui| {
