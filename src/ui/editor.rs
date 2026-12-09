@@ -325,6 +325,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
             ui.horizontal(|ui| {
                 let kind = match a {
                     Action::Key { vk } if keys::is_mouse(*vk) => "Mouse",
+                    Action::Key { vk } if (0xAD..=0xB3).contains(vk) => "Media",
                     Action::Key { .. } => "Key",
                     Action::Wheel { .. } => "Wheel",
                     Action::MouseMove { .. } => "Move",
@@ -400,6 +401,11 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         };
         add(ui, "Keyboard key", Action::Key { vk: 0x20 });
         add(ui, "Mouse button", Action::Key { vk: 0x01 });
+        ui.menu_button("Music / media", |ui| {
+            for (vk, label) in [(0xB0, "Skip to next track"), (0xB1, "Previous track"), (0xB3, "Play / Pause"), (0xAF, "Volume up"), (0xAE, "Volume down"), (0xAD, "Mute")] {
+                add(ui, label, Action::Key { vk });
+            }
+        });
         add(ui, "Mouse wheel", Action::Wheel { dir: WheelDir::Down });
         add(ui, "Move mouse", Action::MouseMove { dx: 0, dy: 0 });
         add(ui, "Type text", Action::Text { text: String::new() });
@@ -432,8 +438,8 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
         ui.add_space(4.0);
         changed |= toggle_row(ui, "Delay between clicks", "Off = as fast as possible", &mut b.turbo_gap);
         if b.turbo_gap {
-            changed |= ui.add(egui::Slider::new(&mut b.turbo_gap_ms, 1..=2000).logarithmic(true).suffix(" ms")).changed();
-            let per_s = 1000.0 / (2.0 * b.turbo_gap_ms.max(1) as f32);
+            changed |= ui.add(egui::Slider::new(&mut b.turbo_gap_ms, 2..=2000).logarithmic(true).suffix(" ms")).changed();
+            let per_s = 1000.0 / b.turbo_gap_ms.max(2) as f32;
             ui.label(RichText::new(format!("About {per_s:.1} clicks a second")).size(12.0).color(pal().faint));
         } else {
             ui.label(RichText::new("Clicks once every two polls (Settings → Polling rate).").size(12.0).color(pal().faint));

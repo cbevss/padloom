@@ -287,7 +287,8 @@ impl VInput {
         if let (Phase::Active { .. }, Some(b)) = (self.phase, &self.bound) {
             let start = if b.turbo_start { b.turbo_start_ms.min(60_000) as f64 / 1000.0 } else { 0.0 };
             if b.turbo && now - self.turbo_since >= start {
-                let half = if b.turbo_gap { b.turbo_gap_ms.clamp(1, 60_000) as f64 / 1000.0 } else { 0.0 };
+                // Like Steam: the gap is from one click to the next, so the button is down for half of it.
+                let half = if b.turbo_gap { b.turbo_gap_ms.clamp(2, 60_000) as f64 / 2000.0 } else { 0.0 };
                 let done = b.turbo_limit && self.turbo_clicks >= b.turbo_count.max(1) && !self.turbo_down;
                 if !done && now - self.turbo_t >= half && now > self.turbo_t {
                     self.turbo_t = now;
@@ -812,8 +813,18 @@ mod tests {
     }
 
     #[test]
+    fn turbo_gap_is_click_to_click_like_steam() {
+        // 80 ms means a new click every 80 ms (down 40, up 40), not 80 down and 80 up.
+        let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap_ms: 80, ..key(0x41) });
+        let dn = snap_btn(Btn::A, true);
+        let seq: Vec<(f64, PadSnapshot)> = (0..=200).map(|i| (i as f64 * 0.001, dn)).collect();
+        let presses = run(&p, &seq).iter().filter(|e| e.starts_with('+')).count();
+        assert_eq!(presses, 3, "clicks at 0, 80 and 160 ms");
+    }
+
+    #[test]
     fn turbo_pulses() {
-        let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap_ms: 50, ..key(0x41) });
+        let p = profile_with(Btn::A, Binding { turbo: true, turbo_gap_ms: 100, ..key(0x41) });
         let dn = snap_btn(Btn::A, true);
         let seq: Vec<(f64, PadSnapshot)> = (0..=55).map(|i| (i as f64 * 0.004, dn)).collect();
         let log = run(&p, &seq);

@@ -444,7 +444,7 @@ impl Default for Binding {
             toggle: false,
             turbo: false,
             turbo_gap: true,
-            turbo_gap_ms: 50,
+            turbo_gap_ms: 100,
             turbo_start: false,
             turbo_start_ms: 300,
             turbo_limit: false,

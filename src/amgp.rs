@@ -281,7 +281,7 @@ fn parse_button(node: roxmltree::Node, ctx: &str, warn: &mut Vec<String>) -> But
     if child_text(node, "turbo").as_deref() == Some("true") {
         b.turbo = true;
         if let Some(ms) = child_num(node, "turbointerval").filter(|v| *v > 0) {
-            b.turbo_gap_ms = (ms / 2).max(1) as u32;
+            b.turbo_gap_ms = ms.max(2) as u32;
         }
     }
     if let Some(sel) = child_num(node, "setselect").filter(|v| *v >= 1) {
@@ -546,7 +546,7 @@ impl Writer<'_> {
         }
         if b.turbo {
             self.line(d + 1, "<turbo>true</turbo>");
-            self.line(d + 1, &format!("<turbointerval>{}</turbointerval>", if b.turbo_gap { b.turbo_gap_ms.saturating_mul(2).max(2) } else { 2 }));
+            self.line(d + 1, &format!("<turbointerval>{}</turbointerval>", if b.turbo_gap { b.turbo_gap_ms.max(2) } else { 2 }));
         }
         self.line(d + 1, "<slots>");
         let mut set_sel = self.action_slots(d + 2, &b.actions, ctx);
