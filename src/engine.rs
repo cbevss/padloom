@@ -1,6 +1,7 @@
 //! Background mapping thread: polls controllers, applies the effective profile, injects input.
 //! Runs independently of the window, so mapping keeps working while minimized to the tray.
 
+use crate::haptics::{self, Motors};
 use crate::hidpad::{DirectPads, SONY};
 use crate::mapping::{Mux, PadRuntime, PadSnapshot};
 use crate::model::{Btn, Config, ControllerKind, MacroDef, Profile};
@@ -65,6 +66,8 @@ pub struct Shared {
     pub status: Mutex<Status>,
     pub stop: AtomicBool,
     pub macros: crate::output::MacroLib,
+    /// Set by Settings to play a short test vibration.
+    pub test_vibration: AtomicBool,
     /// Bumped whenever profiles or config change; the engine releases held outputs on change.
     pub generation: AtomicU64,
 }
@@ -82,6 +85,7 @@ impl Shared {
             config: Mutex::new(config),
             status: Mutex::new(Status::default()),
             stop: AtomicBool::new(false),
+            test_vibration: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         })
     }
@@ -337,6 +341,15 @@ impl VPad {
             VPad::Ps4(p) => p.update(&to_ds4(s)),
         };
     }
+    /// The driver's number for this pad. The library only shows it in its debug output.
+    fn serial(&self) -> Option<u32> {
+        let text = match self {
+            VPad::Xbox(p) => format!("{p:?}"),
+            VPad::Ps4(p) => format!("{p:?}"),
+        };
+        let (_, after) = text.split_once("serial_no: ")?;
+        after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    }
     fn unplug(&mut self) {
         let _ = match self {
             VPad::Xbox(p) => p.unplug(),
@@ -351,6 +364,8 @@ struct Virtual {
     client: Option<Cl>,
     failed: bool,
     pads: HashMap<PadId, VPad>,
+    /// Vibration games send to each pad.
+    feedback: HashMap<PadId, haptics::Feedback>,
     /// Controller-library IDs that are really our own virtual PS4 pads (they can't be told apart by ID).
     own: std::collections::HashSet<GamepadId>,
     /// Virtual PS4 pads plugged in whose controller-library ID hasn't been seen yet, with when.
@@ -415,6 +430,9 @@ impl Virtual {
             };
             match pad {
                 Some(p) => {
+                    if let Some(serial) = p.serial() {
+                        self.feedback.insert(id, haptics::listen(serial, ps4));
+                    }
                     self.pads.insert(id, p);
                 }
                 None => {
@@ -432,6 +450,7 @@ impl Virtual {
         if let Some(mut p) = self.pads.remove(&id) {
             p.unplug();
         }
+        self.feedback.remove(&id);
         if let PadId::Lib(id) = id {
             self.own.remove(&id);
         }
@@ -441,6 +460,7 @@ impl Virtual {
         for (_, mut p) in self.pads.drain() {
             p.unplug();
         }
+        self.feedback.clear();
         self.client = None;
         self.failed = false;
         self.ps4_pending.clear();
@@ -477,6 +497,10 @@ fn run(shared: Arc<Shared>) {
     let mut mux = Mux::new(WinSink { macros: shared.macros.clone() });
     let mut pads: HashMap<PadId, PadRuntime> = HashMap::new();
     let direct = DirectPads::start();
+    let mut haptic_out = haptics::Writer::start();
+    let mut test_until: Option<Instant> = None;
+    // Stick buzzes in progress on PlayStation controllers.
+    let mut buzzes: HashMap<PadId, (Motors, Instant)> = HashMap::new();
     let mut last_gen = u64::MAX;
     let mut last_profile = String::new();
     let mut last_enabled = true;
@@ -646,13 +670,23 @@ fn run(shared: Arc<Shared>) {
             virt.remove(id);
         }
         let real_ids: Vec<(u16, u16)> = inputs.iter().filter_map(|p| Some((p.vendor?, p.product?))).collect();
+        if shared.test_vibration.swap(false, Ordering::Relaxed) {
+            test_until = Some(now_i + Duration::from_millis(500));
+        }
+        test_until = test_until.filter(|t| now_i < *t);
+        buzzes.retain(|_, (_, until)| now_i < *until);
+        let mut haptic_pads: Vec<(u16, haptics::Output)> = Vec::new();
         for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
             let kind = ControllerKind::detect(vendor, product, &name);
             let edge = kind == ControllerKind::PlayStation && ControllerKind::is_edge(vendor, product, &name);
             let rt = pads.entry(id).or_default();
             rt.raw_sticks = raw;
             if let Some(strength) = rt.rumble.take() {
-                if let PadId::Lib(id) = id {
+                if vendor == Some(SONY) {
+                    // The controller library can't vibrate these.
+                    let heavy = (strength.clamp(0.0, 1.0) * 255.0) as u8;
+                    buzzes.insert(id, (Motors { heavy, light: 0 }, now_i + Duration::from_millis(70)));
+                } else if let PadId::Lib(id) = id {
                     pulse_rumble(&mut gilrs, id, strength);
                 }
             }
@@ -668,8 +702,17 @@ fn run(shared: Arc<Shared>) {
                 let ps4 = config.virtual_ps4 && matches!(kind, ControllerKind::PlayStation | ControllerKind::PlayStation4);
                 virt.send(id, ps4, if mapped { &rt.virt } else { &snap });
             }
+            if let (Some(SONY), Some(product)) = (vendor, product) {
+                let game = virt.feedback.get(&id).map(|f| f.motors()).unwrap_or_default();
+                let mut extra = buzzes.get(&id).map(|(m, _)| *m).unwrap_or_default();
+                if test_until.is_some() {
+                    extra = extra.max(Motors { heavy: 255, light: 255 }.scaled(config.haptics.vibration.scale()));
+                }
+                haptic_pads.push((product, haptics::Output::new(&config.haptics, game, extra)));
+            }
             statuses.push(PadStatus { name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }
+        haptic_out.set(haptic_pads);
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);
         }
@@ -714,6 +757,7 @@ fn run(shared: Arc<Shared>) {
     }
     mux.release_all();
     virt.clear();
+    haptic_out.shutdown();
     hider.shutdown();
     lock(&shared.status).running = false;
 }
@@ -735,5 +779,66 @@ mod hardware {
         engine.join().unwrap();
         println!("{pads:?}");
         assert_eq!(pads.len(), 1, "seen once, however it's read");
+    }
+
+    /// Run by hand: vibration sent to temporary virtual controllers, as a game would, comes back.
+    #[test]
+    #[ignore]
+    fn game_vibration_comes_back() {
+        #[repr(C)]
+        struct Vibration(u16, u16);
+        #[link(name = "xinput")]
+        unsafe extern "system" {
+            fn XInputSetState(user: u32, v: *const Vibration) -> u32;
+        }
+        let mut v = Virtual::default();
+        let s = PadSnapshot::default();
+        for ps4 in [true, false] {
+            let id = PadId::Direct(0);
+            v.send(id, ps4, &s);
+            assert!(!v.failed && v.pads[&id].serial().is_some());
+            // Other programs reset a new controller's vibration in its first few seconds.
+            std::thread::sleep(Duration::from_secs(6));
+            if ps4 {
+                let path = crate::lighting::hid_paths().into_iter().find(|p| p.to_ascii_lowercase().contains("vid_054c&pid_05c4")).expect("virtual PS4 pad");
+                let (h, len) = crate::lighting::open_output(&path).unwrap();
+                let mut r = vec![0u8; len];
+                (r[0], r[1], r[4], r[5]) = (0x05, 0x01, 100, 200);
+                assert!(h.write(&r));
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(v.feedback[&id].motors(), Motors { heavy: 200, light: 100 });
+                // A burst ending in a stop, then the same again.
+                for strength in [50, 0, 90, 0] {
+                    r[5] = strength;
+                    r[4] = strength;
+                    assert!(h.write(&r));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(v.feedback[&id].motors(), Motors::default());
+                (r[4], r[5]) = (100, 200);
+                assert!(h.write(&r));
+            } else {
+                println!("XInput: {:?}", (0..4).map(|i| unsafe { XInputSetState(i, &Vibration(200 * 257, 100 * 257)) }).collect::<Vec<_>>());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            println!("ps4 {ps4}: {:?}", v.feedback[&id].motors());
+            assert_eq!(v.feedback[&id].motors(), Motors { heavy: 200, light: 100 });
+        }
+        v.clear();
+    }
+
+    /// Run by hand with a DualSense on USB: it vibrates for half a second and its triggers stiffen.
+    #[test]
+    #[ignore]
+    fn vibrates_real_pad() {
+        let mut config = Config::default();
+        config.haptics.triggers = [crate::model::TriggerFx::Resistance; 2];
+        let out = haptics::Output::new(&config.haptics, Motors::default(), Motors { heavy: 120, light: 120 });
+        let mut w = haptics::Writer::start();
+        w.set(vec![(0x0CE6, out)]);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(w.connected(), 1, "the controller took the report");
+        w.shutdown();
+        assert_eq!(w.connected(), 0, "and was let go");
     }
 }

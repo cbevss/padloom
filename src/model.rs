@@ -788,6 +788,57 @@ pub struct Config {
     pub virtual_pad: bool,
     /// PlayStation controllers show up as a virtual PS4 controller instead of an Xbox one.
     pub virtual_ps4: bool,
+    /// Vibration and trigger effects on PlayStation controllers.
+    pub haptics: PadHaptics,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct PadHaptics {
+    /// How strongly a game's vibration is passed on from the virtual controller.
+    pub vibration: Level,
+    /// DualSense trigger effects: [L2, R2].
+    pub triggers: [TriggerFx; 2],
+    pub trigger_level: Level,
+}
+
+impl Default for PadHaptics {
+    fn default() -> Self {
+        Self { vibration: Level::Strong, triggers: [TriggerFx::Off; 2], trigger_level: Level::Medium }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
+    Off,
+    Weak,
+    Medium,
+    Strong,
+}
+
+impl Level {
+    pub fn scale(self) -> f32 {
+        match self {
+            Level::Off => 0.0,
+            Level::Weak => 0.4,
+            Level::Medium => 0.7,
+            Level::Strong => 1.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TriggerFx {
+    #[default]
+    Off,
+    /// Steady push back.
+    Resistance,
+    /// Firm, then gives way, like a gun trigger.
+    Click,
+    /// Shakes while pulled.
+    Buzz,
+    /// Shakes along with the game's vibration.
+    Game,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1064,6 +1115,7 @@ impl Default for Config {
             raw_sticks: false,
             virtual_pad: false,
             virtual_ps4: true,
+            haptics: PadHaptics::default(),
             extra_codes: BTreeMap::new(),
             check_updates: true,
             overlay: OverlayCfg::default(),

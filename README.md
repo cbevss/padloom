@@ -38,7 +38,11 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 
 On PlayStation controllers, the touchpad click and the mute button aren't named by Windows. Select the button, click **Learn button** and press it once.
 
-If Windows doesn't list a connected PlayStation controller, Padloom reads it directly instead (DualSense, DualSense Edge and the newer DualShock 4). Stick rumble doesn't work that way.
+If Windows doesn't list a connected PlayStation controller, Padloom reads it directly instead (DualSense, DualSense Edge and the newer DualShock 4).
+
+### PlayStation vibration and triggers
+
+Over USB, Padloom can pass a game's vibration from the virtual controller to a DualSense or the newer DualShock 4, and give a DualSense's L2 and R2 a trigger effect: resistance, a gun-like click, a buzz, or shaking along with the game. Both are in Settings, with adjustable intensity. Trigger effects are off by default and are made by Padloom; games can't send their own through the virtual controller. To get a game's own PS5 trigger effects, turn off the virtual controller and Padloom's trigger effects, and play a game that supports the DualSense on PC.
 
 ### AntiMicroX compatibility
 

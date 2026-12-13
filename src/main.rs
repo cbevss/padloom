@@ -4,6 +4,7 @@ mod amgp;
 mod bundle;
 mod drivers;
 mod engine;
+mod haptics;
 mod hidhide;
 mod hidpad;
 mod icon;

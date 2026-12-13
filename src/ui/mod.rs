@@ -1146,6 +1146,56 @@ impl App {
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    section_title(ui, "PlayStation vibration and triggers");
+                    let row = |ui: &mut egui::Ui, label: &str, text: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(label);
+                                ui.label(RichText::new(text).size(12.0).color(pal().muted));
+                            });
+                            // Right-to-left rows: options are listed in reverse so they read in order.
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(ui));
+                        });
+                    };
+                    let h = &mut cfg.haptics;
+                    row(ui, "Vibration intensity", "Vibration from games using the virtual controller", &mut |ui| {
+                        segmented(ui, &mut h.vibration, &[(Level::Strong, "Strong"), (Level::Medium, "Medium"), (Level::Weak, "Weak"), (Level::Off, "Off")]);
+                        if ui.add_enabled(h.vibration != Level::Off, ghost_button("Test")).clicked() {
+                            self.shared.test_vibration.store(true, Ordering::Relaxed);
+                        }
+                    });
+                    for (i, name) in ["L2 effect", "R2 effect"].into_iter().enumerate() {
+                        let text = match h.triggers[i] {
+                            TriggerFx::Off => "Left to the game",
+                            TriggerFx::Resistance => "Steady push back",
+                            TriggerFx::Click => "Firm, then gives way like a gun trigger",
+                            TriggerFx::Buzz => "Shakes while you pull it",
+                            TriggerFx::Game => "Shakes along with the game's vibration",
+                        };
+                        row(ui, name, text, &mut |ui| {
+                            segmented(
+                                ui,
+                                &mut h.triggers[i],
+                                &[(TriggerFx::Game, "Game"), (TriggerFx::Buzz, "Buzz"), (TriggerFx::Click, "Click"), (TriggerFx::Resistance, "Resistance"), (TriggerFx::Off, "Off")],
+                            );
+                        });
+                    }
+                    if h.triggers != [TriggerFx::Off; 2] {
+                        row(ui, "Trigger intensity", "How strong the L2 and R2 effects are", &mut |ui| {
+                            segmented(ui, &mut h.trigger_level, &[(Level::Strong, "Strong"), (Level::Medium, "Medium"), (Level::Weak, "Weak")]);
+                        });
+                    }
+                    let note = if cfg.virtual_pad {
+                        "Works over USB. Trigger effects need a DualSense. They come from Padloom: games can't send their own through the virtual controller."
+                    } else {
+                        "Works over USB. Trigger effects need a DualSense. Turn on Virtual controller above to get vibration from games here; with it off, games that support your controller handle it themselves."
+                    };
+                    ui.label(RichText::new(note).size(12.0).color(pal().faint));
+                });
+                ui.add_space(12.0);
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     section_title(ui, "Macros");
                     let mut limit_passes = cfg.macro_max_passes > 0;
                     ui.horizontal(|ui| {

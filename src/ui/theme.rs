@@ -313,7 +313,7 @@ pub fn card() -> egui::Frame {
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
     let mut chars = text.chars();
     let sentence = match chars.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase().replace("ps5", "PS5").replace("ps4", "PS4"),
+        Some(f) => (f.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase()).replace("ps5", "PS5").replace("ps4", "PS4").replace("Playstation", "PlayStation"),
         None => String::new(),
     };
     ui.add_space(2.0);
