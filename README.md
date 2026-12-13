@@ -38,6 +38,8 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 
 On PlayStation controllers, the touchpad click and the mute button aren't named by Windows. Select the button, click **Learn button** and press it once.
 
+If Windows doesn't list a connected PlayStation controller, Padloom reads it directly instead (DualSense, DualSense Edge and the newer DualShock 4). Stick rumble doesn't work that way.
+
 ### AntiMicroX compatibility
 
 Import reads `<gamecontroller>` profiles: buttons, d-pad, triggers, sticks, keyboard and mouse slots, turbo, toggle, set select, hold, pause, text and execute slots. Anything Padloom can't represent, such as paddles, stick diagonals or unusual slot types, is listed after the import instead of being dropped silently. Export writes the same format. Full-pull trigger stages, spring radius and scroll speed have no AntiMicroX equivalent, so they aren't exported, and Padloom tells you when that happens.

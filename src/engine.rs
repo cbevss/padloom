@@ -1,6 +1,7 @@
 //! Background mapping thread: polls controllers, applies the effective profile, injects input.
 //! Runs independently of the window, so mapping keeps working while minimized to the tray.
 
+use crate::hidpad::{DirectPads, SONY};
 use crate::mapping::{Mux, PadRuntime, PadSnapshot};
 use crate::model::{Btn, Config, ControllerKind, MacroDef, Profile};
 use gilrs::ev::AxisOrBtn;
@@ -12,9 +13,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// A controller, by where Padloom reads it from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PadId {
+    /// Listed by Windows.
+    Lib(GamepadId),
+    /// Read straight from its HID reports.
+    Direct(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct PadStatus {
-    pub id: usize,
     pub name: String,
     pub snap: PadSnapshot,
     pub set: usize,
@@ -101,6 +110,17 @@ impl Shared {
     }
 }
 
+/// One controller's input this tick, wherever it was read from.
+struct PadInput {
+    id: PadId,
+    name: String,
+    vendor: Option<u16>,
+    product: Option<u16>,
+    snap: PadSnapshot,
+    extra_pressed: Vec<u32>,
+    raw_pressed: Vec<u32>,
+}
+
 fn gilrs_button(b: Btn) -> Option<Button> {
     Some(match b {
         Btn::A => Button::South,
@@ -138,6 +158,14 @@ pub fn read_first_pad(gilrs: &mut Gilrs, config: &Config) -> Option<(PadSnapshot
     let (mut extra, mut raw) = (Vec::new(), Vec::new());
     let snap = read_pad(&gp, config, &mut extra, &mut raw);
     Some((snap, ControllerKind::detect(gp.vendor_id(), gp.product_id(), gp.name()), ControllerKind::is_edge(gp.vendor_id(), gp.product_id(), gp.name())))
+}
+
+/// The first PlayStation controller Windows doesn't list (overlay process).
+pub fn read_first_direct(gilrs: Option<&Gilrs>, direct: &DirectPads, config: &Config) -> Option<(PadSnapshot, ControllerKind, bool)> {
+    let covered = gilrs.into_iter().flat_map(|g| g.gamepads()).filter(|(_, gp)| gp.vendor_id() == Some(SONY)).filter_map(|(_, gp)| gp.product_id()).collect();
+    let p = direct.pads(covered).into_iter().next()?;
+    let (v, id) = (Some(SONY), Some(p.product));
+    Some((p.input.snapshot(config), ControllerKind::detect(v, id, p.name), ControllerKind::is_edge(v, id, p.name)))
 }
 
 /// Config key for a button's recorded raw code (from Button setup or Learn).
@@ -322,7 +350,7 @@ impl VPad {
 struct Virtual {
     client: Option<Cl>,
     failed: bool,
-    pads: HashMap<GamepadId, VPad>,
+    pads: HashMap<PadId, VPad>,
     /// Controller-library IDs that are really our own virtual PS4 pads (they can't be told apart by ID).
     own: std::collections::HashSet<GamepadId>,
     /// Virtual PS4 pads plugged in whose controller-library ID hasn't been seen yet, with when.
@@ -357,7 +385,7 @@ impl Virtual {
         false
     }
 
-    fn send(&mut self, id: GamepadId, ps4: bool, s: &PadSnapshot) {
+    fn send(&mut self, id: PadId, ps4: bool, s: &PadSnapshot) {
         if self.failed {
             return;
         }
@@ -400,11 +428,13 @@ impl Virtual {
         }
     }
 
-    fn remove(&mut self, id: GamepadId) {
+    fn remove(&mut self, id: PadId) {
         if let Some(mut p) = self.pads.remove(&id) {
             p.unplug();
         }
-        self.own.remove(&id);
+        if let PadId::Lib(id) = id {
+            self.own.remove(&id);
+        }
     }
 
     fn clear(&mut self) {
@@ -445,7 +475,8 @@ fn run(shared: Arc<Shared>) {
     let Some(mut gilrs) = open_gilrs(&shared, raw) else { return };
 
     let mut mux = Mux::new(WinSink { macros: shared.macros.clone() });
-    let mut pads: HashMap<GamepadId, PadRuntime> = HashMap::new();
+    let mut pads: HashMap<PadId, PadRuntime> = HashMap::new();
+    let direct = DirectPads::start();
     let mut last_gen = u64::MAX;
     let mut last_profile = String::new();
     let mut last_enabled = true;
@@ -471,10 +502,10 @@ fn run(shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::Relaxed) {
         while let Some(ev) = next_event(&mut gilrs, raw) {
             if let EventType::Disconnected = ev.event {
-                if let Some(mut rt) = pads.remove(&ev.id) {
+                if let Some(mut rt) = pads.remove(&PadId::Lib(ev.id)) {
                     rt.release_all(&mut mux);
                 }
-                virt.remove(ev.id);
+                virt.remove(PadId::Lib(ev.id));
             }
         }
 
@@ -582,21 +613,48 @@ fn run(shared: Arc<Shared>) {
         // Skip Padloom's own virtual controllers so they never feed back into the mapping.
         let connected: Vec<GamepadId> = gilrs
             .gamepads()
-            .filter(|(id, gp)| !virt.is_own(*id, gp, pads.contains_key(id)))
+            .filter(|(id, gp)| !virt.is_own(*id, gp, pads.contains_key(&PadId::Lib(*id))))
             .map(|(id, _)| id)
             .collect();
+        let mut inputs = Vec::new();
         for id in connected {
             let gp = gilrs.gamepad(id);
             let mut extra_pressed = Vec::new();
             let mut raw_pressed = Vec::new();
             let snap = read_pad(&gp, &config, &mut extra_pressed, &mut raw_pressed);
-            let name = gp.name().to_string();
-            let kind = ControllerKind::detect(gp.vendor_id(), gp.product_id(), &name);
-            let edge = kind == ControllerKind::PlayStation && ControllerKind::is_edge(gp.vendor_id(), gp.product_id(), &name);
+            inputs.push(PadInput { id: PadId::Lib(id), name: gp.name().to_string(), vendor: gp.vendor_id(), product: gp.product_id(), snap, extra_pressed, raw_pressed });
+        }
+        // PlayStation controllers Windows left out.
+        let covered = inputs.iter().filter(|p| p.vendor == Some(SONY)).filter_map(|p| p.product).collect();
+        for p in direct.pads(covered) {
+            inputs.push(PadInput {
+                id: PadId::Direct(p.id),
+                name: p.name.to_string(),
+                vendor: Some(SONY),
+                product: Some(p.product),
+                snap: p.input.snapshot(&config),
+                extra_pressed: p.input.unnamed(),
+                raw_pressed: p.input.pressed,
+            });
+        }
+        // Directly read controllers have no disconnect event, so let go of any that have gone.
+        let gone: Vec<PadId> = pads.keys().copied().filter(|id| matches!(id, PadId::Direct(_)) && !inputs.iter().any(|p| p.id == *id)).collect();
+        for id in gone {
+            if let Some(mut rt) = pads.remove(&id) {
+                rt.release_all(&mut mux);
+            }
+            virt.remove(id);
+        }
+        let real_ids: Vec<(u16, u16)> = inputs.iter().filter_map(|p| Some((p.vendor?, p.product?))).collect();
+        for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
+            let kind = ControllerKind::detect(vendor, product, &name);
+            let edge = kind == ControllerKind::PlayStation && ControllerKind::is_edge(vendor, product, &name);
             let rt = pads.entry(id).or_default();
             rt.raw_sticks = raw;
             if let Some(strength) = rt.rumble.take() {
-                pulse_rumble(&mut gilrs, id, strength);
+                if let PadId::Lib(id) = id {
+                    pulse_rumble(&mut gilrs, id, strength);
+                }
             }
             let mut mapped = false;
             if config.enabled {
@@ -610,7 +668,7 @@ fn run(shared: Arc<Shared>) {
                 let ps4 = config.virtual_ps4 && matches!(kind, ControllerKind::PlayStation | ControllerKind::PlayStation4);
                 virt.send(id, ps4, if mapped { &rt.virt } else { &snap });
             }
-            statuses.push(PadStatus { id: usize::from(id), name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
+            statuses.push(PadStatus { name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);
@@ -618,11 +676,7 @@ fn run(shared: Arc<Shared>) {
         // Hide the real controllers from games while their virtual stand-ins are running.
         // A real first-version DualShock 4 shares its ID with the virtual PS4 pad, so it's left visible.
         let hide_ids = (config.virtual_pad && !virt.failed && !virt.pads.is_empty()).then(|| {
-            pads.keys()
-                .filter_map(|id| gilrs.connected_gamepad(*id))
-                .filter_map(|gp| Some((gp.vendor_id()?, gp.product_id()?)))
-                .filter(|id| *id != (DS4_ID.vendor, DS4_ID.product))
-                .collect::<Vec<_>>()
+            real_ids.into_iter().filter(|id| *id != (DS4_ID.vendor, DS4_ID.product)).collect::<Vec<_>>()
         });
         let hiding = hide_ids.as_ref().is_some_and(|v| !v.is_empty());
         hider.sync(hide_ids);
@@ -662,4 +716,24 @@ fn run(shared: Arc<Shared>) {
     virt.clear();
     hider.shutdown();
     lock(&shared.status).running = false;
+}
+
+#[cfg(test)]
+mod hardware {
+    use super::*;
+
+    /// Run by hand with one PlayStation controller plugged in: cargo test --release engine_sees_real_pad -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn engine_sees_real_pad() {
+        // No profiles, so nothing is pressed or moved.
+        let shared = Shared::new(Vec::new(), Config::default(), Vec::new());
+        let engine = spawn(shared.clone());
+        std::thread::sleep(Duration::from_secs(5));
+        let pads = shared.status().pads;
+        shared.stop.store(true, Ordering::Relaxed);
+        engine.join().unwrap();
+        println!("{pads:?}");
+        assert_eq!(pads.len(), 1, "seen once, however it's read");
+    }
 }

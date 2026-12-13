@@ -5,6 +5,7 @@ mod bundle;
 mod drivers;
 mod engine;
 mod hidhide;
+mod hidpad;
 mod icon;
 mod keys;
 mod lighting;
@@ -119,7 +120,7 @@ fn main() -> eframe::Result<()> {
             }
             let kind = shared.config().last_kind;
             if let Ok(mut st) = shared.status.lock() {
-                st.pads = vec![engine::PadStatus { id: 0, name: "Test controller".into(), snap, set: 0, kind, edge: shared.config().last_edge, extra_pressed: Vec::new(), raw_pressed: Vec::new() }];
+                st.pads = vec![engine::PadStatus { name: "Test controller".into(), snap, set: 0, kind, edge: shared.config().last_edge, extra_pressed: Vec::new(), raw_pressed: Vec::new() }];
             }
         }
         let viewport = egui::ViewportBuilder::default()

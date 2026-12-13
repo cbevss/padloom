@@ -53,6 +53,7 @@ fn bg_colour(b: OverlayBackground) -> Color32 {
 
 struct OverlayApp {
     gilrs: Option<gilrs::Gilrs>,
+    direct: crate::hidpad::DirectPads,
     config: Config,
     config_mtime: Option<SystemTime>,
     last_poll: Instant,
@@ -118,10 +119,11 @@ impl eframe::App for OverlayApp {
             save_geometry(&self.geometry);
         }
 
-        let (snap, detected, detected_edge) = self
-            .gilrs
-            .as_mut()
-            .and_then(|g| engine::read_first_pad(g, &self.config))
+        let listed = self.gilrs.as_mut().and_then(|g| engine::read_first_pad(g, &self.config));
+        // Always asked, so it knows which controllers Windows lists and leaves those alone.
+        let direct = engine::read_first_direct(self.gilrs.as_ref(), &self.direct, &self.config);
+        let (snap, detected, detected_edge) = listed
+            .or(direct)
             .unwrap_or((PadSnapshot::default(), self.config.last_kind, self.config.last_edge));
         let kind = o.model.kind(detected);
         let edge = o.model.edge(detected_edge);
@@ -217,6 +219,7 @@ pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
             super::theme::apply(&cc.egui_ctx);
             Ok(Box::new(OverlayApp {
                 gilrs: gilrs::Gilrs::new().ok(),
+                direct: crate::hidpad::DirectPads::start(),
                 config,
                 config_mtime: None,
                 last_poll: Instant::now(),

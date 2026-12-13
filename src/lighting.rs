@@ -63,7 +63,7 @@ fn report(pad: &Pad, len: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn hid_paths() -> Vec<String> {
+pub fn hid_paths() -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
         let mut guid = std::mem::zeroed();
