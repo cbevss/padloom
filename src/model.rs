@@ -991,6 +991,17 @@ impl OverlayModel {
     }
 }
 
+/// How much keyboard the keyboard & mouse overlay shows.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum KbmSize {
+    #[default]
+    Full,
+    /// The left half: Esc to 5, Tab to T, down to the space bar.
+    Gaming,
+    /// Just Q W E, Shift A S D, Ctrl and Space.
+    Small,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OverlayBackground {
     Transparent,
@@ -1082,6 +1093,7 @@ pub struct OverlayCfg {
     pub reset_token: u32,
     /// Show a keyboard and mouse instead of the controller.
     pub kbm: bool,
+    pub kbm_size: KbmSize,
 }
 
 impl Default for OverlayCfg {
@@ -1098,6 +1110,7 @@ impl Default for OverlayCfg {
             glow: GlowColour::MatchApp,
             reset_token: 0,
             kbm: false,
+            kbm_size: KbmSize::Full,
         }
     }
 }

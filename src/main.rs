@@ -66,7 +66,8 @@ fn main() -> eframe::Result<()> {
         let path = args.get(i + 1).cloned().unwrap_or_else(|| "padloom-ui.png".into());
         let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
         let mut cfg = model::Config::default();
-        cfg.overlay.kbm = view == "overlay-kbm";
+        cfg.overlay.kbm = view.starts_with("overlay-kbm");
+        cfg.overlay.kbm_size = match view.as_str() { "overlay-kbm-small" => model::KbmSize::Small, "overlay-kbm-gaming" => model::KbmSize::Gaming, _ => model::KbmSize::Full };
         // PADLOOM_SNAPSHOT_THEME=mode,accent[,glow], e.g. "Light,Green" or "Dark,Blue,White" (names as in Settings).
         if let Ok(t) = std::env::var("PADLOOM_SNAPSHOT_THEME") {
             let mut parts = t.split(',').map(str::trim);

@@ -112,7 +112,7 @@ impl SnapshotJob {
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
-            "overlay-kbm" => (Page::Overlay, Element::Button(Btn::A)),
+            "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
             "stick" | "stick-full" => (Page::Controller, Element::Stick(Side::Left)),

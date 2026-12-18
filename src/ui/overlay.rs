@@ -137,7 +137,7 @@ impl eframe::App for OverlayApp {
             if o.kbm {
                 // Its own watcher, so keys Padloom rebinds (and hides from other apps) still light up.
                 crate::kbm::observe();
-                super::kbm_overlay::paint(ui, rect.shrink(6.0), crate::kbm::pressed, glow);
+                super::kbm_overlay::paint(ui, rect.shrink(6.0), o.kbm_size, crate::kbm::pressed, glow);
             } else {
                 controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "overlay", edge, cutout: o.remove_picture_bg });
             }
@@ -291,6 +291,14 @@ impl App {
                             segmented(ui, &mut o.kbm, &[(true, "Keyboard & mouse"), (false, "Controller")]);
                         });
                     });
+                    if o.kbm {
+                        ui.horizontal(|ui| {
+                            ui.label("Keyboard size");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                segmented(ui, &mut o.kbm_size, &[(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Full")]);
+                            });
+                        });
+                    }
                     if !o.kbm {
                     ui.horizontal(|ui| {
                         ui.label("Controller");
@@ -358,7 +366,7 @@ impl App {
                     let glow = overlay_glow(o.glow, pal().glow);
                     if o.kbm {
                         crate::kbm::observe();
-                        super::kbm_overlay::paint(ui, preview.shrink(8.0), crate::kbm::pressed, glow);
+                        super::kbm_overlay::paint(ui, preview.shrink(8.0), o.kbm_size, crate::kbm::pressed, glow);
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
                     } else {
                         controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "preview", edge, cutout: o.remove_picture_bg });
