@@ -70,6 +70,8 @@ pub struct Shared {
     pub test_vibration: AtomicBool,
     /// Bumped whenever profiles or config change; the engine releases held outputs on change.
     pub generation: AtomicU64,
+    /// Set by clicking a set number: every controller switches to it. u8::MAX = nothing asked.
+    pub switch_set: std::sync::atomic::AtomicU8,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -87,6 +89,7 @@ impl Shared {
             stop: AtomicBool::new(false),
             test_vibration: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            switch_set: std::sync::atomic::AtomicU8::new(u8::MAX),
         })
     }
 
@@ -516,6 +519,7 @@ fn run(shared: Arc<Shared>) {
     let mut hot_enabled = true;
     let mut fg_padloom = false;
     let mut virt = Virtual::default();
+    let mut kbm = crate::mapping::KbmRuntime::default();
     let mut hider = crate::hidhide::Hider::default();
     let mut light_at = Instant::now() - Duration::from_secs(10);
     let lighting = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -622,7 +626,9 @@ fn run(shared: Arc<Shared>) {
             for rt in pads.values_mut() {
                 rt.release_all(&mut mux);
             }
+            kbm.release_all(&mut mux);
             if pname != last_profile {
+                kbm = crate::mapping::KbmRuntime::default();
                 for rt in pads.values_mut() {
                     *rt = PadRuntime::default();
                 }
@@ -676,11 +682,15 @@ fn run(shared: Arc<Shared>) {
         test_until = test_until.filter(|t| now_i < *t);
         buzzes.retain(|_, (_, until)| now_i < *until);
         let mut haptic_pads: Vec<(u16, haptics::Output)> = Vec::new();
+        let switch_to = shared.switch_set.swap(u8::MAX, Ordering::AcqRel);
         for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
             let kind = ControllerKind::detect(vendor, product, &name);
             let edge = kind == ControllerKind::PlayStation && ControllerKind::is_edge(vendor, product, &name);
             let rt = pads.entry(id).or_default();
             rt.raw_sticks = raw;
+            if switch_to != u8::MAX {
+                rt.sets.apply(crate::mapping::SetEffect::Switch(switch_to));
+            }
             if let Some(strength) = rt.rumble.take() {
                 if vendor == Some(SONY) {
                     // The controller library can't vibrate these.
@@ -716,6 +726,20 @@ fn run(shared: Arc<Shared>) {
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);
         }
+        // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
+        // can still type and click in it.
+        if switch_to != u8::MAX {
+            kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_to));
+        }
+        match (&profile, config.enabled) {
+            (Some(p), true) => {
+                crate::kbm::set_bound(kbm.bound(p).into_iter(), !fg_padloom);
+                let fg = fg_padloom;
+                kbm.tick(|vk| !fg && crate::kbm::pressed(vk), p, now, &mut mux);
+            }
+            _ => crate::kbm::set_bound(std::iter::empty(), false),
+        }
+
         // Hide the real controllers from games while their virtual stand-ins are running.
         // A real first-version DualShock 4 shares its ID with the virtual PS4 pad, so it's left visible.
         let hide_ids = (config.virtual_pad && !virt.failed && !virt.pads.is_empty()).then(|| {

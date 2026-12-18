@@ -47,11 +47,11 @@ impl Capture {
         }
     }
 
-    fn is_capturing(&self, id: egui::Id) -> bool {
+    pub fn is_capturing(&self, id: egui::Id) -> bool {
         self.target == Some(id)
     }
 
-    fn take(&mut self, id: egui::Id) -> Option<u16> {
+    pub fn take(&mut self, id: egui::Id) -> Option<u16> {
         match self.result {
             Some((rid, vk)) if rid == id => {
                 self.result = None;

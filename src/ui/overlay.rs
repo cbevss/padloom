@@ -134,7 +134,13 @@ impl eframe::App for OverlayApp {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(bg_colour(o.background))).show(ctx, |ui| {
             let rect = ui.max_rect();
             ui.set_opacity(o.opacity.clamp(0.1, 1.0));
-            controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "overlay", edge, cutout: o.remove_picture_bg });
+            if o.kbm {
+                // Its own watcher, so keys Padloom rebinds (and hides from other apps) still light up.
+                crate::kbm::observe();
+                super::kbm_overlay::paint(ui, rect.shrink(6.0), crate::kbm::pressed, glow);
+            } else {
+                controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "overlay", edge, cutout: o.remove_picture_bg });
+            }
 
             // Only a focused overlay moves: the first click selects it, then drag to move or resize.
             // A stray click while playing never shifts it.
@@ -278,7 +284,14 @@ impl App {
                 let o = &mut cfg.overlay;
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    toggle_row(ui, "Show overlay", "A floating controller that lights up as you press buttons. Capture it in OBS with Window Capture: \"Padloom Overlay\".", &mut o.enabled);
+                    toggle_row(ui, "Show overlay", "A floating controller (or keyboard and mouse) that lights up as you press. Capture it in OBS with Window Capture: \"Padloom Overlay\".", &mut o.enabled);
+                    ui.horizontal(|ui| {
+                        ui.label("Shows");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            segmented(ui, &mut o.kbm, &[(true, "Keyboard & mouse"), (false, "Controller")]);
+                        });
+                    });
+                    if !o.kbm {
                     ui.horizontal(|ui| {
                         ui.label("Controller");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -289,6 +302,7 @@ impl App {
                             });
                         });
                     });
+                    }
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -324,8 +338,10 @@ impl App {
                             ui.add(egui::Slider::new(&mut o.opacity, 0.2..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                         });
                     });
-                    toggle_row(ui, "Move sticks", "Thumbstick caps follow your sticks", &mut o.move_sticks);
-                    toggle_row(ui, "Remove picture background", "With your own controller picture, show only the controller, not the backdrop it came on", &mut o.remove_picture_bg);
+                    if !o.kbm {
+                        toggle_row(ui, "Move sticks", "Thumbstick caps follow your sticks", &mut o.move_sticks);
+                        toggle_row(ui, "Remove picture background", "With your own controller picture, show only the controller, not the backdrop it came on", &mut o.remove_picture_bg);
+                    }
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -340,7 +356,13 @@ impl App {
                     let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * 0.62));
                     ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { pal().inset } else { bg_colour(o.background) });
                     let glow = overlay_glow(o.glow, pal().glow);
-                    controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "preview", edge, cutout: o.remove_picture_bg });
+                    if o.kbm {
+                        crate::kbm::observe();
+                        super::kbm_overlay::paint(ui, preview.shrink(8.0), crate::kbm::pressed, glow);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                    } else {
+                        controller::paint(ui, preview.shrink(8.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "preview", edge, cutout: o.remove_picture_bg });
+                    }
                 });
             });
         });

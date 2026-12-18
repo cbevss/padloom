@@ -2,6 +2,8 @@ mod controller;
 mod editor;
 mod guide;
 mod intro;
+mod kbm_page;
+mod kbm_overlay;
 mod game_macros;
 mod macros;
 mod overlay;
@@ -28,6 +30,7 @@ use theme::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Controller,
+    Kbm,
     Profiles,
     Macros,
     GameMacros,
@@ -108,6 +111,8 @@ impl SnapshotJob {
             "macros" => (Page::Macros, Element::Button(Btn::A)),
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
+            "kbm" => (Page::Kbm, Element::Button(Btn::A)),
+            "overlay-kbm" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
             "stick" | "stick-full" => (Page::Controller, Element::Stick(Side::Left)),
@@ -317,7 +322,7 @@ impl App {
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
             let mut target = None;
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
+            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
@@ -645,7 +650,25 @@ impl App {
                         let s = &self.edit.sets[i];
                         !s.buttons.is_empty() || s.sticks.iter().any(|x| x.mode != StickMode::Off) || s.triggers.iter().any(|t| !t.binding.is_empty())
                     };
-                    let text = RichText::new(format!("{}", i + 1)).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
+                    let rename_id = egui::Id::new("set-rename");
+                    if ui.data(|d| d.get_temp::<usize>(rename_id)) == Some(i) {
+                        // Renaming in place: Enter or clicking away saves.
+                        let name = &mut self.edit.sets[i].name;
+                        let r = ui.add(egui::TextEdit::singleline(name).hint_text(format!("Set {}", i + 1)).desired_width(110.0));
+                        changed |= r.changed();
+                        if !r.has_focus() && ui.data(|d| d.get_temp::<bool>(rename_id.with("focused")).unwrap_or(false)) {
+                            ui.data_mut(|d| {
+                                d.remove::<usize>(rename_id);
+                                d.remove::<bool>(rename_id.with("focused"));
+                            });
+                        } else if !r.has_focus() {
+                            r.request_focus();
+                            ui.data_mut(|d| d.insert_temp(rename_id.with("focused"), true));
+                        }
+                        continue;
+                    }
+                    let label = if self.edit.sets[i].name.is_empty() { format!("{}", i + 1) } else { format!("{}  {}", i + 1, self.edit.sets[i].name) };
+                    let text = RichText::new(label).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
                     let btn = egui::Button::new(text)
                         .min_size(vec2(32.0, 28.0))
                         .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
@@ -655,14 +678,21 @@ impl App {
                     if live_set == Some(i) {
                         ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                     }
-                    let name = &self.edit.sets[i].name;
-                    if r.on_hover_text(if name.is_empty() { format!("Set {}", i + 1) } else { name.clone() }).clicked() {
+                    let r = r.on_hover_text("Click to switch to this set. Double-click or right-click to rename it.");
+                    if r.double_clicked() {
+                        ui.data_mut(|d| d.insert_temp(rename_id, i));
+                    } else if r.clicked() {
                         self.edit_set = i;
+                        self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
                     }
+                    r.context_menu(|ui| {
+                        if ui.button("Rename").clicked() {
+                            ui.data_mut(|d| d.insert_temp(rename_id, i));
+                            ui.close_menu();
+                        }
+                    });
                 }
                 ui.add_space(8.0);
-                let name = &mut self.edit.sets[self.edit_set].name;
-                changed |= ui.add(egui::TextEdit::singleline(name).hint_text(format!("Set {} name", self.edit_set + 1)).desired_width(130.0)).changed();
                 ui.menu_button(RichText::new("Copy set to…").color(pal().muted), |ui| {
                     for i in (0..SET_COUNT).filter(|i| *i != self.edit_set) {
                         if ui.button(format!("Set {}", i + 1)).clicked() {
@@ -1417,6 +1447,7 @@ impl eframe::App for App {
         self.page_fade(ctx);
         match self.page {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
+            Page::Kbm => self.kbm_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
             Page::GameMacros => self.game_macros_page(ctx, &mut cfg),
@@ -1462,6 +1493,13 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.rect_stroke(r(0.0, 0.0, 17.0, 10.0), Rounding::same(5.0), st);
             p.circle_filled(c + vec2(-3.8, 0.0), 1.4, col);
             p.circle_filled(c + vec2(3.8, 0.0), 1.4, col);
+        }
+        Page::Kbm => {
+            p.rect_stroke(r(0.0, 0.0, 18.0, 11.0), Rounding::same(2.5), st);
+            for x in [-4.5_f32, 0.0, 4.5] {
+                p.circle_filled(c + vec2(x, -2.0), 1.0, col);
+            }
+            p.line_segment([c + vec2(-4.0, 2.5), c + vec2(4.0, 2.5)], st);
         }
         Page::Profiles => {
             p.rect_stroke(r(1.5, -1.5, 12.0, 11.0), Rounding::same(2.5), st);

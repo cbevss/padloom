@@ -496,6 +496,63 @@ pub struct PadSnapshot {
     pub sticks: [[f32; 2]; 2],
 }
 
+/// Keyboard and mouse rebinding: each bound key runs through the same press logic as a controller
+/// button. A key with turbo and no action repeats itself.
+#[derive(Default)]
+pub struct KbmRuntime {
+    keys: std::collections::BTreeMap<u16, VInput>,
+    pub sets: SetState,
+    fx: Vec<SetEffect>,
+}
+
+impl KbmRuntime {
+    /// Keys bound in the current set (to tell the hooks what to hide).
+    pub fn bound(&self, profile: &Profile) -> Vec<u16> {
+        let set = profile.sets.get(self.sets.current().min(profile.sets.len().saturating_sub(1)));
+        set.map(|s| s.keys.iter().filter(|(_, b)| !b.is_empty() || b.turbo).map(|(k, _)| *k).collect()).unwrap_or_default()
+    }
+
+    pub fn tick<S: Sink>(&mut self, pressed: impl Fn(u16) -> bool, profile: &Profile, now: f64, mux: &mut Mux<S>) {
+        let set_idx = self.sets.current().min(profile.sets.len().saturating_sub(1));
+        let Some(set) = profile.sets.get(set_idx) else { return };
+        let mut fx = std::mem::take(&mut self.fx);
+        {
+            let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
+            for (vk, b) in &set.keys {
+                if b.is_empty() && !b.turbo {
+                    continue;
+                }
+                let own;
+                let bind = if b.actions.is_empty() && b.hold_actions.is_empty() {
+                    own = Binding { actions: vec![Action::Key { vk: *vk }], ..b.clone() };
+                    &own
+                } else {
+                    b
+                };
+                self.keys.entry(*vk).or_default().update(pressed(*vk), Some(bind), now, &mut ctx);
+            }
+            // Keys that stopped being bound (set switch, edit) let go cleanly.
+            for (vk, v) in self.keys.iter_mut() {
+                if !set.keys.get(vk).is_some_and(|b| !b.is_empty() || b.turbo) {
+                    v.update(false, None, now, &mut ctx);
+                }
+            }
+        }
+        for e in fx.drain(..) {
+            self.sets.apply(e);
+        }
+        self.fx = fx;
+    }
+
+    pub fn release_all<S: Sink>(&mut self, mux: &mut Mux<S>) {
+        let mut fx = Vec::new();
+        let mut ctx = Ctx { mux, fx: &mut fx };
+        for v in self.keys.values_mut() {
+            v.force_release(&mut ctx);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PadRuntime {
     buttons: [VInput; BTN_COUNT],

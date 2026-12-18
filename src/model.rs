@@ -668,6 +668,8 @@ pub struct Set {
     pub buttons: BTreeMap<Btn, Binding>,
     pub triggers: [TriggerCfg; 2],
     pub sticks: [StickCfg; 2],
+    /// Keyboard keys and mouse buttons (by virtual-key code) rebound in this set.
+    pub keys: BTreeMap<u16, Binding>,
 }
 
 impl Default for Set {
@@ -677,6 +679,7 @@ impl Default for Set {
             buttons: BTreeMap::new(),
             triggers: [TriggerCfg::default(), TriggerCfg::default()],
             sticks: [StickCfg::default(), StickCfg::default()],
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -1077,6 +1080,8 @@ pub struct OverlayCfg {
     pub remove_picture_bg: bool,
     /// Bumped by "Reset position" in the app; the overlay recentres when it changes.
     pub reset_token: u32,
+    /// Show a keyboard and mouse instead of the controller.
+    pub kbm: bool,
 }
 
 impl Default for OverlayCfg {
@@ -1092,6 +1097,7 @@ impl Default for OverlayCfg {
             remove_picture_bg: true,
             glow: GlowColour::MatchApp,
             reset_token: 0,
+            kbm: false,
         }
     }
 }

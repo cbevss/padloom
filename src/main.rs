@@ -8,6 +8,7 @@ mod haptics;
 mod hidhide;
 mod hidpad;
 mod icon;
+mod kbm;
 mod keys;
 mod lighting;
 mod mapping;
@@ -65,6 +66,7 @@ fn main() -> eframe::Result<()> {
         let path = args.get(i + 1).cloned().unwrap_or_else(|| "padloom-ui.png".into());
         let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
         let mut cfg = model::Config::default();
+        cfg.overlay.kbm = view == "overlay-kbm";
         // PADLOOM_SNAPSHOT_THEME=mode,accent[,glow], e.g. "Light,Green" or "Dark,Blue,White" (names as in Settings).
         if let Ok(t) = std::env::var("PADLOOM_SNAPSHOT_THEME") {
             let mut parts = t.split(',').map(str::trim);
