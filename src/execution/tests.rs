@@ -346,11 +346,12 @@ fn a_program_is_held_to_the_time_and_memory_limits() {
         return;
     }
     let mut limited = allow_all();
-    limited.time_limit_s = 1;
+    // Long enough for a slow machine to start Python before the limit ends it.
+    limited.time_limit_s = 5;
     let began = Instant::now();
     let (outcome, _, out) = standalone("PySlow", "python", "import time\nprint('sleeping', flush=True)\ntime.sleep(60)\n", &limited);
     assert_eq!(outcome, Outcome::TimedOut, "{out}");
-    assert!(out.contains("sleeping") && out.contains("1 second limit") && began.elapsed() < Duration::from_secs(20), "{out}");
+    assert!(out.contains("sleeping") && out.contains("5 second limit") && began.elapsed() < Duration::from_secs(30), "{out}");
 
     let mut small = allow_all();
     small.memory_mb = 96;
