@@ -135,27 +135,71 @@ fn cap(p: &egui::Painter, r: Rect, label: &str, on: bool, glow: Color32, size: f
     p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(size), text);
 }
 
+/// A spot on the mouse: which button it is, the box that takes the click, and for the two main
+/// buttons their real outline, which follows the curve of the mouse.
+type MouseSpot = (u16, Rect, Option<Vec<egui::Pos2>>);
+
+/// The outline of a main mouse button: the part of the mouse body (inset by `gap`) above the split
+/// and on one side of the middle. `side` is -1 for the left button and 1 for the right.
+fn button_shape(body: Rect, radius: f32, split: f32, gap: f32, side: f32) -> Vec<egui::Pos2> {
+    let inner = body.shrink(gap);
+    let r = (radius - gap).max(0.0).min(inner.width() * 0.5).min(inner.height() * 0.5);
+    let mid = body.center().x;
+    let bottom = split - gap;
+    // Edge of the mouse on this button's side, and the centre of its rounded top corner.
+    let edge = if side < 0.0 { inner.left() } else { inner.right() };
+    let centre = pos2(edge - side * r, inner.top() + r);
+    // On a narrow mouse the corner's curve starts before the middle line: begin part-way round it.
+    let start = if r > 0.0 { (((mid + side * gap - centre.x) * side) / r).clamp(0.0, 1.0).asin() } else { 0.0 };
+    let mut pts = vec![pos2(mid + side * gap, bottom)];
+    if start == 0.0 {
+        pts.push(pos2(mid + side * gap, inner.top()));
+    }
+    const STEPS: usize = 24;
+    for i in 0..=STEPS {
+        let a = start + (std::f32::consts::FRAC_PI_2 - start) * i as f32 / STEPS as f32;
+        let pt = pos2(centre.x + side * r * a.sin(), centre.y - r * a.cos());
+        // A short mouse splits its buttons inside the corner's curve: stop the curve at the split.
+        if pt.y > bottom {
+            let prev = *pts.last().unwrap();
+            let t = ((bottom - prev.y) / (pt.y - prev.y)).clamp(0.0, 1.0);
+            pts.push(pos2(prev.x + (pt.x - prev.x) * t, bottom));
+            return pts;
+        }
+        pts.push(pt);
+    }
+    pts.push(pos2(edge, bottom));
+    pts
+}
+
 /// Draws the mouse and returns where each of its buttons is, for picking.
-fn mouse(p: &egui::Painter, r: Rect, down: &dyn Fn(u16) -> bool, glow: Color32) -> [(u16, Rect); 5] {
+fn mouse(p: &egui::Painter, r: Rect, down: &dyn Fn(u16) -> bool, glow: Color32) -> [MouseSpot; 5] {
     let body = Rect::from_center_size(r.center(), vec2(r.width() * 0.78, r.height() * 0.92));
-    let round = Rounding::same(body.width() * 0.45);
-    p.rect_filled(body, round, BODY);
+    let radius = (body.width() * 0.45).min(body.height() * 0.5);
+    p.rect_filled(body, Rounding::same(radius), BODY);
     let split = body.top() + body.height() * 0.42;
     let mid = body.center().x;
     let lit = glow.gamma_multiply(0.85);
-    let fill = |on: bool| if on { lit } else { Color32::TRANSPARENT };
-    let lr = Rounding { nw: body.width() * 0.45, ne: 0.0, sw: 0.0, se: 0.0 };
-    let rr = Rounding { nw: 0.0, ne: body.width() * 0.45, sw: 0.0, se: 0.0 };
-    let left = Rect::from_min_max(body.min, pos2(mid - 1.0, split)).shrink(2.0);
-    let right = Rect::from_min_max(pos2(mid + 1.0, body.top()), pos2(body.right(), split)).shrink(2.0);
-    p.rect_filled(left, lr, fill(down(0x01)));
-    p.rect_filled(right, rr, fill(down(0x02)));
+    // The light fills the button exactly: the mouse's own curve, with the same thin margin on
+    // every side, the split and the middle line included.
+    let gap = (body.width() * 0.035).clamp(1.5, 4.0);
+    let left_shape = button_shape(body, radius, split, gap, -1.0);
+    let right_shape = button_shape(body, radius, split, gap, 1.0);
+    for (vk, shape) in [(0x01, &left_shape), (0x02, &right_shape)] {
+        if down(vk) {
+            p.add(egui::Shape::convex_polygon(shape.clone(), lit, Stroke::NONE));
+        }
+    }
+    let left = Rect::from_min_max(body.min, pos2(mid, split)).shrink(gap);
+    let right = Rect::from_min_max(pos2(mid, body.top()), pos2(body.right(), split)).shrink(gap);
     p.line_segment([pos2(body.left(), split), pos2(body.right(), split)], Stroke::new(1.5_f32, PART));
     p.line_segment([pos2(mid, body.top()), pos2(mid, split)], Stroke::new(1.5_f32, PART));
     // Scroll wheel: all of it lights for a middle click, the top half while scrolling up and the
     // bottom half while scrolling down.
     let wheel = Rect::from_center_size(pos2(mid, body.top() + body.height() * 0.2), vec2(body.width() * 0.17, body.height() * 0.24));
     let half = wheel.width() * 0.5;
+    // A ring of body colour keeps a lit button from touching the wheel.
+    p.rect_filled(wheel.expand(gap), Rounding::same(half + gap), BODY);
     p.rect_filled(wheel, Rounding::same(half), PART);
     if down(0x04) {
         p.rect_filled(wheel, Rounding::same(half), glow);
@@ -174,7 +218,7 @@ fn mouse(p: &egui::Painter, r: Rect, down: &dyn Fn(u16) -> bool, glow: Color32) 
         p.rect_filled(b, Rounding::same(2.0), if down(vk) { glow } else { BODY });
         side[i] = b.expand(3.0);
     }
-    [(0x04, wheel.expand(2.0)), (0x06, side[0]), (0x05, side[1]), (0x01, left), (0x02, right)]
+    [(0x04, wheel.expand(2.0), None), (0x06, side[0], None), (0x05, side[1], None), (0x01, left, Some(left_shape)), (0x02, right, Some(right_shape))]
 }
 
 /// Picking on the Keyboard & mouse page: which key is selected, and which have something bound.
@@ -198,7 +242,7 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
     let text = unit * if matches!(size, KbmSize::Full | KbmSize::Complete) { 0.3 } else { 0.34 };
     let mut clicked = None;
     // Marks a pickable spot: hover, bound and selected outlines, and the click itself.
-    let mut spot = |r: Rect, vk: u16, salt: usize, round: f32| {
+    let mut spot = |r: Rect, vk: u16, salt: usize, round: f32, shape: Option<Vec<egui::Pos2>>| {
         let Some(pick) = pick else { return };
         let resp = ui.interact(r, ui.id().with(("kbm-key", salt)), egui::Sense::click());
         if resp.clicked() {
@@ -213,8 +257,14 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
         } else {
             None
         };
-        if let Some(s) = stroke {
-            p.rect_stroke(r, Rounding::same(round), s);
+        match (stroke, shape) {
+            (Some(s), Some(shape)) => {
+                p.add(egui::Shape::closed_line(shape, s));
+            }
+            (Some(s), None) => {
+                p.rect_stroke(r, Rounding::same(round), s);
+            }
+            _ => {}
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -224,11 +274,11 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
         let r = Rect::from_min_size(pos2(origin.x + k.x * unit, origin.y + k.y * unit), vec2(unit * k.w, unit * k.h));
         cap(&p, r, k.label, down(k.vk), glow, text);
         let inner = r.shrink(unit * 0.06);
-        spot(inner, k.vk, i, inner.width().min(inner.height()) * 0.22);
+        spot(inner, k.vk, i, inner.width().min(inner.height()) * 0.22, None);
     }
     let m = Rect::from_min_size(pos2(origin.x + unit * (row_w + 0.4), origin.y), vec2(unit * (mouse_w - 0.4), total.y));
-    for (i, (vk, r)) in mouse(&p, m, down, glow).into_iter().enumerate() {
-        spot(r, vk, 1000 + i, 4.0);
+    for (i, (vk, r, shape)) in mouse(&p, m, down, glow).into_iter().enumerate() {
+        spot(r, vk, 1000 + i, 4.0, shape);
     }
     clicked
 }
@@ -246,6 +296,31 @@ pub fn paint_pick(ui: &egui::Ui, rect: Rect, size: KbmSize, down: impl Fn(u16) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_button_light_follows_the_mouse() {
+        for (w, h) in [(60.0, 140.0), (100.0, 110.0), (30.0, 40.0)] {
+            let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(w, h));
+            let radius = (w * 0.45_f32).min(h * 0.5);
+            let (split, gap) = (body.top() + h * 0.42, 2.0);
+            let centre = pos2(body.left() + radius, body.top() + radius);
+            let shape = button_shape(body, radius, split, gap, -1.0);
+            for pt in &shape {
+                // Inside the button's box, and never outside the mouse's rounded corner.
+                assert!(pt.x >= body.left() + gap - 0.01 && pt.x <= body.center().x - gap + 0.01, "{pt:?}");
+                assert!(pt.y >= body.top() + gap - 0.01 && pt.y <= split - gap + 0.01, "{pt:?}");
+                if pt.x < centre.x && pt.y < centre.y {
+                    assert!((*pt - centre).length() <= radius - gap + 0.01, "{pt:?}");
+                }
+            }
+            // The right button is the left one mirrored.
+            let right = button_shape(body, radius, split, gap, 1.0);
+            assert_eq!(shape.len(), right.len());
+            for (a, b) in shape.iter().zip(&right) {
+                assert!((a.x + b.x - 2.0 * body.center().x).abs() < 0.01 && (a.y - b.y).abs() < 0.01);
+            }
+        }
+    }
 
     #[test]
     fn rows_line_up() {

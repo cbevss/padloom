@@ -47,6 +47,15 @@ pub fn pressed(vk: u16) -> bool {
     }
 }
 
+/// Dev aid for `--snapshot ... --press`: shows these keys and mouse buttons as held.
+pub fn show_pressed(keys: &[u16]) {
+    for vk in keys {
+        if let Some(a) = PRESSED.get(*vk as usize) {
+            a.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Set by the engine when the game in front runs as administrator and Padloom doesn't.
 pub static GAME_ADMIN: AtomicBool = AtomicBool::new(false);
 

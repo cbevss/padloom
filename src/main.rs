@@ -107,6 +107,8 @@ fn main() -> eframe::Result<()> {
         let shared = Shared::new(vec![p, fps], cfg, vec![demo, model::MacroDef { name: "Spam jump".into(), steps: vec![model::MacroStep::Tap { vk: 0x20 }, model::MacroStep::Wait { ms: 60 }], repeat: 5, hotkey: None }]);
         if args.iter().any(|a| a == "--press") {
             // Simulated input: face-left button held, right trigger pulled, left stick tilted.
+            // On the keyboard and mouse picture: both main mouse buttons, W and Space.
+            kbm::show_pressed(&[0x01, 0x02, 0x57, 0x20]);
             let mut snap = mapping::PadSnapshot::default();
             snap.buttons[model::Btn::X.index()] = true;
             snap.triggers[1] = 0.8;
