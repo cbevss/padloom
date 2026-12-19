@@ -70,7 +70,9 @@ You need Rust stable with the MSVC toolchain, plus the Visual Studio Build Tools
 .\release.ps1 -Version 1.2.0 -Notes "What changed"
 ```
 
-The script bumps the version, runs the tests, builds the app and then `PadloomSetup.exe` (which embeds that exact app build), tags, pushes, and creates the GitHub release with two files: the installer and `Padloom.exe`. Running copies update from `Padloom.exe` and verify it against the SHA-256 GitHub publishes for it.
+The script bumps the version, commits, tags and pushes. GitHub Actions then runs the tests, builds the app and `PadloomSetup.exe` (which embeds that exact app build), and creates the GitHub release with two files: the installer and `Padloom.exe`. Each step shows live on the repository's Actions tab, under the Release workflow ([.github/workflows/release.yml](.github/workflows/release.yml)). Running copies update from `Padloom.exe` and verify it against the SHA-256 GitHub publishes for it.
+
+"Run workflow" on the Actions tab does a trial run: it tests and builds without publishing, and attaches the built files to the run. `.\release.ps1 -Version 1.2.0 -Local` builds and publishes from this PC instead.
 
 ## Command line
 
