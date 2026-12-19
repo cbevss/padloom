@@ -3,7 +3,7 @@
 use super::controller::{self, PaintOpts};
 use super::theme::*;
 use super::App;
-use crate::design::{self, Layer, LayerKind, PadDesign};
+use crate::design::{self, Layer, LayerKind, PadDesign, TextPaint};
 use crate::mapping::PadSnapshot;
 use crate::model::Config;
 use crate::pictures::PictureModel;
@@ -26,8 +26,107 @@ fn centre(l: &Layer, img: Rect) -> Pos2 {
 
 fn galley(ui: &egui::Ui, l: &Layer, img: Rect) -> std::sync::Arc<egui::Galley> {
     let px = (l.size[1] * img.height()).clamp(3.0, 400.0);
-    let family = if l.bold { semibold() } else { egui::FontFamily::Proportional };
-    ui.fonts(|f| f.layout_no_wrap(l.text.clone(), egui::FontId::new(px, family), col(l.colour)))
+    let family = if !l.font.is_empty() {
+        design_font(ui.ctx(), &l.font)
+    } else if l.bold {
+        semibold()
+    } else {
+        egui::FontFamily::Proportional
+    };
+    let font = egui::FontId::new(px, family);
+    if l.colours.is_empty() || l.paint != TextPaint::Letters {
+        return ui.fonts(|f| f.layout_no_wrap(l.text.clone(), font, col(l.colour)));
+    }
+    // A colour a letter, in turn; spaces don't use one up.
+    let colours = l.all_colours();
+    let mut job = egui::text::LayoutJob::default();
+    let mut next = 0;
+    for ch in l.text.chars() {
+        job.append(ch.encode_utf8(&mut [0; 4]), 0.0, egui::TextFormat { font_id: font.clone(), color: col(colours[next % colours.len()]), ..Default::default() });
+        next += !ch.is_whitespace() as usize;
+    }
+    ui.fonts(|f| f.layout_job(job))
+}
+
+/// A corner of a letter's shape: where it is, where in the font picture, and how far along the colours.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Corner {
+    pos: Pos2,
+    uv: Pos2,
+    t: f32,
+}
+
+/// The part of a shape with `t` at least `edge` (or at most, with `keep_above` false).
+fn clip(shape: &[Corner], edge: f32, keep_above: bool) -> Vec<Corner> {
+    let inside = |c: &Corner| if keep_above { c.t >= edge } else { c.t <= edge };
+    let mut out = Vec::with_capacity(shape.len() + 2);
+    for (i, a) in shape.iter().enumerate() {
+        let b = &shape[(i + 1) % shape.len()];
+        if inside(a) {
+            out.push(*a);
+        }
+        if inside(a) != inside(b) {
+            let f = (edge - a.t) / (b.t - a.t);
+            out.push(Corner { pos: a.pos + (b.pos - a.pos) * f, uv: a.uv + (b.uv - a.uv) * f, t: edge });
+        }
+    }
+    out
+}
+
+/// Cuts a triangle where one colour meets the next, so each piece lies wholly in one stretch.
+/// Each piece comes with the number of the stretch it is in.
+fn split(tri: [Corner; 3], cuts: &[f32]) -> Vec<(usize, Vec<Corner>)> {
+    let mut out = Vec::new();
+    for part in 0..=cuts.len() {
+        let mut shape = tri.to_vec();
+        if part > 0 {
+            shape = clip(&shape, cuts[part - 1], true);
+        }
+        if part < cuts.len() {
+            shape = clip(&shape, cuts[part], false);
+        }
+        if shape.len() >= 3 {
+            out.push((part, shape));
+        }
+    }
+    out
+}
+
+/// Colours laid-out text with a layer's colours, running across the whole of it at its angle.
+fn paint_bands(g: &mut egui::Galley, l: &Layer) {
+    let colours = l.all_colours();
+    let a = l.paint_angle.to_radians();
+    let dir = vec2(a.cos(), a.sin());
+    // From one end of the text to the other, along that direction.
+    let b = g.mesh_bounds;
+    let reach = [b.left_top(), b.right_top(), b.left_bottom(), b.right_bottom()].map(|p| p.to_vec2().dot(dir));
+    let (lo, hi) = (reach.iter().copied().fold(f32::INFINITY, f32::min), reach.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    let span = (hi - lo).max(0.001);
+    let cuts = design::colour_cuts(colours.len(), l.paint_soft);
+    for row in &mut g.rows {
+        let old = std::mem::take(&mut row.visuals.mesh);
+        let mut mesh = egui::Mesh::with_texture(old.texture_id);
+        for tri in old.indices.chunks_exact(3) {
+            let tri = [0, 1, 2].map(|k| {
+                let v = old.vertices[tri[k] as usize];
+                Corner { pos: v.pos, uv: v.uv, t: (v.pos.to_vec2().dot(dir) - lo) / span }
+            });
+            for (part, shape) in split(tri, &cuts) {
+                let first = mesh.vertices.len() as u32;
+                for c in &shape {
+                    // Hard edges: the whole piece is its band's colour. Blended: each corner its own.
+                    let t = if l.paint_soft { c.t } else { (part as f32 + 0.5) / colours.len() as f32 };
+                    mesh.vertices.push(egui::epaint::Vertex { pos: c.pos, uv: c.uv, color: col(design::colour_at(&colours, t, l.paint_soft)) });
+                }
+                for k in 1..shape.len() as u32 - 1 {
+                    mesh.indices.extend([first, first + k, first + k + 1]);
+                }
+            }
+        }
+        row.visuals.glyph_vertex_range = 0..mesh.vertices.len();
+        row.visuals.glyph_index_start = 0;
+        row.visuals.mesh = mesh;
+    }
 }
 
 /// Half the width and height a layer takes up on a picture drawn at `img`, before it is turned.
@@ -115,6 +214,13 @@ pub fn paint_design(ui: &egui::Ui, p: &egui::Painter, img: Rect, d: &PadDesign, 
                         p.add(egui::epaint::TextShape::new(at + vec2(a.cos(), a.sin()) * edge.width, g.clone(), edge.color).with_override_text_color(edge.color).with_angle(angle));
                     }
                 }
+                let g = if !l.colours.is_empty() && l.paint == TextPaint::Bands {
+                    let mut painted = (*g).clone();
+                    paint_bands(&mut painted, l);
+                    std::sync::Arc::new(painted)
+                } else {
+                    g
+                };
                 p.add(egui::epaint::TextShape::new(at, g, fill).with_angle(angle));
             }
             LayerKind::Rect => {
@@ -201,6 +307,10 @@ impl App {
         let hist_id = egui::Id::new("design-history");
         let drag_id = egui::Id::new("design-drag");
         let mut sel: Option<usize> = ctx.data(|d| d.get_temp(sel_id)).filter(|i| *i < cfg.design.layers.len());
+        // For pictures of the page: PADLOOM_SNAPSHOT_SELECT=n has layer n selected.
+        if cfg!(debug_assertions) && sel.is_none() {
+            sel = std::env::var("PADLOOM_SNAPSHOT_SELECT").ok().and_then(|n| n.parse().ok()).filter(|i| *i < cfg.design.layers.len());
+        }
         let mut hist: History = ctx.data(|d| d.get_temp(hist_id)).unwrap_or_default();
         let typing = ctx.wants_keyboard_input();
         let step = |cfg: &mut Config, hist: &mut History, undo: bool| {
@@ -572,7 +682,34 @@ impl App {
                                 match l.kind {
                                     LayerKind::Text => {
                                         ui.add(egui::TextEdit::singleline(&mut l.text).hint_text("Your name").desired_width(f32::INFINITY));
-                                        ui.checkbox(&mut l.bold, "Bold");
+                                        ui.horizontal(|ui| {
+                                            ui.label("Font");
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let shown = if l.font.is_empty() { "Padloom".to_string() } else { l.font.chars().take(24).collect() };
+                                                ui.menu_button(RichText::new(shown).color(pal().text), |ui| {
+                                                    ui.set_width(250.0);
+                                                    let find_id = egui::Id::new("design-font-find");
+                                                    let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
+                                                    ui.add(egui::TextEdit::singleline(&mut find).hint_text("Find a font").desired_width(f32::INFINITY));
+                                                    let want = find.trim().to_lowercase();
+                                                    let fonts: Vec<&str> = std::iter::once("").chain(crate::platform::installed_fonts().iter().map(|f| f.0.as_str())).filter(|n| want.is_empty() || n.to_lowercase().contains(&want)).collect();
+                                                    ui.label(RichText::new(format!("{} fonts on this PC", fonts.len())).size(11.5).color(pal().faint));
+                                                    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show_rows(ui, 22.0, fonts.len(), |ui, rows| {
+                                                        for name in &fonts[rows] {
+                                                            let label = if name.is_empty() { "Padloom" } else { name };
+                                                            if ui.selectable_label(l.font == *name, label).clicked() {
+                                                                l.font = name.to_string();
+                                                                ui.close_menu();
+                                                            }
+                                                        }
+                                                    });
+                                                    ui.data_mut(|d| d.insert_temp(find_id, find));
+                                                });
+                                            });
+                                        });
+                                        if l.font.is_empty() {
+                                            ui.checkbox(&mut l.bold, "Bold");
+                                        }
                                         slider_row(ui, "Size", &mut l.size[1], 0.015..=0.4, |v| format!("{:.0}", v * 400.0));
                                     }
                                     LayerKind::Line => {
@@ -601,6 +738,47 @@ impl App {
                                     l.colour[3] = (alpha * 255.0).round() as u8;
                                 } else {
                                     colour_row(ui, "Colour", &mut l.colour);
+                                    if l.kind == LayerKind::Text {
+                                        // More colours, and how they lie on the text.
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("More colours");
+                                            let mut drop = None;
+                                            for (i, c) in l.colours.iter_mut().enumerate() {
+                                                if ui.color_edit_button_srgba_unmultiplied(c).on_hover_text("Right-click to remove").secondary_clicked() {
+                                                    drop = Some(i);
+                                                }
+                                            }
+                                            if let Some(i) = drop {
+                                                l.colours.remove(i);
+                                            }
+                                            if l.colours.len() + 1 < design::MAX_COLOURS && ui.add(ghost_button("+")).on_hover_text("Add a colour").clicked() {
+                                                // Something that shows up against the last one.
+                                                let last = l.colours.last().copied().unwrap_or(l.colour);
+                                                l.colours.push([last[1], last[2], 255 - last[0], 255]);
+                                            }
+                                        });
+                                        if !l.colours.is_empty() {
+                                            ui.horizontal(|ui| {
+                                                ui.label("Style");
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    ui.selectable_value(&mut l.paint, TextPaint::Letters, "Letter by letter");
+                                                    ui.selectable_value(&mut l.paint, TextPaint::Bands, "Across the text");
+                                                });
+                                            });
+                                            if l.paint == TextPaint::Bands {
+                                                slider_row(ui, "Direction", &mut l.paint_angle, 0.0..=360.0, |v| format!("{v:.0}°"));
+                                                ui.horizontal(|ui| {
+                                                    ui.checkbox(&mut l.paint_soft, "Blend the colours");
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if ui.add(ghost_button("Random")).on_hover_text("A random direction").clicked() {
+                                                            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+                                                            l.paint_angle = (nanos % 360) as f32;
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                        }
+                                    }
                                     colour_row(ui, "Outline", &mut l.outline);
                                     slider_row(ui, "Outline width", &mut l.outline_w, 0.0..=0.03, |v| format!("{:.1}", v * 400.0));
                                 }
@@ -650,6 +828,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_are_cut_cleanly_where_colours_meet() {
+        let at = |x: f32, y: f32| Corner { pos: pos2(x, y), uv: pos2(x * 2.0, y * 2.0), t: x / 10.0 };
+        let tri = [at(0.0, 0.0), at(10.0, 0.0), at(0.0, 10.0)];
+        let area = |s: &[Corner]| (0..s.len()).map(|i| s[i].pos.x * s[(i + 1) % s.len()].pos.y - s[(i + 1) % s.len()].pos.x * s[i].pos.y).sum::<f32>().abs() / 2.0;
+        // No cuts: the triangle as it was.
+        assert_eq!(split(tri, &[]), vec![(0, tri.to_vec())]);
+        // Cut in three: nothing lost, nothing doubled, each piece inside its own stretch.
+        let pieces = split(tri, &[0.25, 0.5]);
+        assert_eq!(pieces.iter().map(|p| p.0).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!((pieces.iter().map(|p| area(&p.1)).sum::<f32>() - 50.0).abs() < 0.01);
+        for (part, shape) in &pieces {
+            let (lo, hi) = ([0.0, 0.25, 0.5][*part], [0.25, 0.5, 1.0][*part]);
+            assert!(shape.iter().all(|c| c.t >= lo - 1e-4 && c.t <= hi + 1e-4), "{part}");
+            // The font picture follows the cut: a new corner is the same share along both.
+            assert!(shape.iter().all(|c| (c.uv.x - c.pos.x * 2.0).abs() < 1e-3 && (c.uv.y - c.pos.y * 2.0).abs() < 1e-3));
+        }
+        // A triangle wholly in one stretch stays whole, and is given to that stretch.
+        let small = [at(6.0, 0.0), at(7.0, 0.0), at(6.0, 1.0)];
+        assert_eq!(split(small, &[0.25, 0.5]), vec![(2, small.to_vec())]);
+    }
 
     #[test]
     fn rounded_boxes_stay_inside_their_box() {

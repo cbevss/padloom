@@ -2212,8 +2212,9 @@ dependencies = [
 
 [[package]]
 name = "padloom"
-version = "1.30.1"
+version = "1.31.0"
 dependencies = [
+ "ab_glyph",
  "eframe",
  "gilrs",
  "ico",
@@ -2234,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "padloom-setup"
-version = "1.30.1"
+version = "1.31.0"
 dependencies = [
  "eframe",
  "ico",

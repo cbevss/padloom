@@ -257,11 +257,57 @@ fn load_system_fonts(fonts: &mut FontDefinitions) {
     fonts.families.insert(semibold(), fam);
 }
 
+/// The fonts in use, kept so more can be added later.
+static FONT_DEFS: std::sync::Mutex<Option<FontDefinitions>> = std::sync::Mutex::new(None);
+/// Fonts asked for by designs: the pass they were added in, or None for one that can't be used.
+static DESIGN_FONTS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<u64>>>> = std::sync::Mutex::new(None);
+
+/// The family for an installed font, by the name Windows lists it under. A font is loaded the
+/// first time it is asked for and can be drawn with from the next frame on; until then, and for
+/// a font that is missing or broken, this is Padloom's own.
+pub fn design_font(ctx: &egui::Context, name: &str) -> FontFamily {
+    let own = FontFamily::Proportional;
+    if name.is_empty() {
+        return own;
+    }
+    let now = ctx.cumulative_pass_nr();
+    let mut known = DESIGN_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(Default::default);
+    let family = FontFamily::Name(format!("design:{name}").into());
+    match known.get(name) {
+        Some(Some(added)) if *added < now => return family,
+        Some(Some(_)) => {
+            ctx.request_repaint();
+            return own;
+        }
+        Some(None) => return own,
+        None => {}
+    }
+    // Only a file that reads as a font: a broken one would stop the whole app.
+    let data = crate::platform::installed_fonts().iter().find(|f| f.0.eq_ignore_ascii_case(name)).and_then(|f| std::fs::read(&f.1).ok()).filter(|d| ab_glyph::FontRef::try_from_slice(d).is_ok());
+    let mut defs = FONT_DEFS.lock().unwrap_or_else(|e| e.into_inner());
+    let (Some(data), Some(defs)) = (data, defs.as_mut()) else {
+        known.insert(name.to_string(), None);
+        return own;
+    };
+    let key = format!("design:{name}");
+    defs.font_data.insert(key.clone(), FontData::from_owned(data));
+    // Padloom's own fonts after it, for letters this font doesn't have.
+    let mut fam = vec![key];
+    fam.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    defs.families.insert(family, fam);
+    ctx.set_fonts(defs.clone());
+    known.insert(name.to_string(), Some(now));
+    ctx.request_repaint();
+    own
+}
+
 /// Fonts and style. Called once per window at start.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     load_system_fonts(&mut fonts);
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(fonts.clone());
+    *FONT_DEFS.lock().unwrap_or_else(|e| e.into_inner()) = Some(fonts);
     apply_style(ctx);
 }
 

@@ -191,12 +191,82 @@ mod game_tests {
     use super::game_from_path;
 
     #[test]
+    fn installed_fonts_are_listed_by_name() {
+        assert_eq!(crate::platform::font_name("Arial Bold (TrueType)", "arialbd.ttf").as_deref(), Some("Arial Bold"));
+        assert_eq!(crate::platform::font_name("Cambria & Cambria Math (TrueType)", "cambria.ttc").as_deref(), Some("Cambria"));
+        assert_eq!(crate::platform::font_name("Bahnschrift (OpenType)", r"C:\Users\me\AppData\Local\Microsoft\Windows\Fonts\b.OTF").as_deref(), Some("Bahnschrift"));
+        // Not letters, or not a file that can be drawn with.
+        assert_eq!(crate::platform::font_name("Wingdings (TrueType)", "wingding.ttf"), None);
+        assert_eq!(crate::platform::font_name("Segoe MDL2 Assets (TrueType)", "segmdl2.ttf"), None);
+        assert_eq!(crate::platform::font_name("Courier 10,12,15", "coure.fon"), None);
+        // This PC's own: there are some, in order, each once, each a real file.
+        let fonts = crate::platform::installed_fonts();
+        assert!(fonts.len() > 10, "{}", fonts.len());
+        assert!(fonts.windows(2).all(|w| w[0].0.to_lowercase() < w[1].0.to_lowercase()));
+        assert!(fonts.iter().filter(|f| f.1.is_file()).count() * 10 >= fonts.len() * 9);
+    }
+
+    #[test]
     fn names_games_and_skips_launchers() {
         assert_eq!(game_from_path(r"D:\Epic Games\rocketleague\Binaries\Win64\RocketLeague.exe").as_deref(), Some("Rocket League"));
         assert_eq!(game_from_path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades\x64\Hades.exe").as_deref(), Some("Hades"));
         assert_eq!(game_from_path(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"), None);
         assert_eq!(game_from_path(r"C:\Windows\explorer.exe"), None);
     }
+}
+
+/// A font's name as Windows lists it, tidied for showing: None for anything that isn't a font
+/// file egui can draw letters with.
+pub fn font_name(listed: &str, file: &str) -> Option<String> {
+    let ext = file.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
+        return None;
+    }
+    // "Cambria & Cambria Math (TrueType)": the first font in the file, without the kind.
+    let name = listed.split(" (").next().unwrap_or(listed).split(" & ").next().unwrap_or(listed).trim();
+    let low = name.to_ascii_lowercase();
+    let symbols = ["webdings", "wingdings", "marlett", "symbol", "mdl2", "fluent icons", "holomdl", "emoji", "extra", "bookshelf", "ms outlook", "ms reference specialty"];
+    (!name.is_empty() && !symbols.iter().any(|s| low.contains(s))).then(|| name.to_string())
+}
+
+/// Every font installed on this PC, for everyone and for this user: name and file, by name.
+pub fn installed_fonts() -> &'static [(String, std::path::PathBuf)] {
+    static FONTS: std::sync::OnceLock<Vec<(String, std::path::PathBuf)>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
+        let mut out: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let path = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            unsafe {
+                let mut key: HKEY = std::ptr::null_mut();
+                if RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
+                    continue;
+                }
+                for i in 0.. {
+                    let (mut name, mut data) = ([0u16; 512], [0u16; 1024]);
+                    let (mut name_len, mut data_len, mut kind) = (name.len() as u32, (data.len() * 2) as u32, 0u32);
+                    let rc = RegEnumValueW(key, i, name.as_mut_ptr(), &mut name_len, std::ptr::null(), &mut kind, data.as_mut_ptr().cast(), &mut data_len);
+                    if rc == ERROR_NO_MORE_ITEMS {
+                        break;
+                    }
+                    if rc != ERROR_SUCCESS || kind != REG_SZ {
+                        continue;
+                    }
+                    let listed = String::from_utf16_lossy(&name[..name_len as usize]);
+                    let file = String::from_utf16_lossy(&data[..(data_len as usize / 2).min(data.len())]);
+                    let file = file.trim_end_matches('\0');
+                    if let Some(name) = font_name(&listed, file) {
+                        let file = std::path::PathBuf::from(file);
+                        out.push((name, if file.is_absolute() { file } else { dir.join(file) }));
+                    }
+                }
+                RegCloseKey(key);
+            }
+        }
+        out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        out.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+        out
+    })
 }
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";

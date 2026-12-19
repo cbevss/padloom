@@ -80,6 +80,11 @@ fn main() -> eframe::Result<()> {
             cfg.design.skin = skin;
             cfg.design_on = true;
         }
+        // PADLOOM_SNAPSHOT_DESIGN=file: a whole controller design from a JSON file, switched on.
+        if let Some(d) = std::env::var("PADLOOM_SNAPSHOT_DESIGN").ok().and_then(|f| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()) {
+            cfg.design = d;
+            cfg.design_on = true;
+        }
         // PADLOOM_SNAPSHOT_THEME=mode,accent[,glow], e.g. "Light,Green" or "Dark,Blue,White" (names as in Settings).
         if let Ok(t) = std::env::var("PADLOOM_SNAPSHOT_THEME") {
             let mut parts = t.split(',').map(str::trim);
