@@ -115,6 +115,28 @@ function OnEvent(event, arg)
 end
 "#,
     },
+    Preset {
+        name: "Fine mouse pull (precision)",
+        about: "Hold left click to pull the mouse down by 1.35 pixels a step, using whole numbers.",
+        code: r#"-- Mouse precision 100: every number below is in hundredths of a pixel.
+-- (You can set this on the script instead: Mouse precision > 100.)
+SetMousePrecision(100)
+
+local DOWN = 135   -- 1.35 pixels down each step
+local SIDE = -20   -- 0.20 pixels left each step
+local STEP = 5     -- ms between steps
+
+function OnEvent(event, arg)
+    if event == "MOUSE_BUTTON_PRESSED" and arg == 1 then
+        repeat
+            -- Whole pixels move now; the fractions are kept and added to the next step.
+            MoveMouseRelative(SIDE, DOWN)
+            Sleep(STEP)
+        until not IsMouseButtonPressed(1)
+    end
+end
+"#,
+    },
 ];
 
 #[cfg(test)]

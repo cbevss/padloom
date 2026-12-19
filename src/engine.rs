@@ -46,6 +46,8 @@ pub struct Status {
     pub running: bool,
     /// The set the keyboard and mouse are on.
     pub kbm_set: usize,
+    /// Games seen in front since Padloom started, newest first: program and name.
+    pub games: Vec<(String, String)>,
     /// Virtual controller state, shown in Settings.
     pub virt: VirtState,
     /// Whether the real controllers are hidden from games (via HidHide).
@@ -597,6 +599,7 @@ fn run(shared: Arc<Shared>) {
     let mut rows: [RowState; 2] = Default::default();
     // The app in front, as last looked up.
     let mut front_exe: Option<String> = None;
+    let mut games: Vec<(String, String)> = Vec::new();
     let mut hot_enabled = true;
     let mut fg_padloom = false;
     let mut fg_game = false;
@@ -652,6 +655,15 @@ fn run(shared: Arc<Shared>) {
             fg_check = now_i;
             let fg = platform::foreground_exe();
             front_exe = fg.clone();
+            if fg_game {
+                if let Some(game) = platform::foreground_game() {
+                    if games.first() != Some(&game) {
+                        games.retain(|g| g.0 != game.0);
+                        games.insert(0, game);
+                        games.truncate(24);
+                    }
+                }
+            }
             // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
             fg_padloom = fg.as_deref() == Some("padloom.exe");
             fg_game = platform::foreground_is_game();
@@ -863,7 +875,7 @@ fn run(shared: Arc<Shared>) {
                 let st = &mut rows[i];
                 let switch = if is_kbm { &shared.switch_kbm_set } else { &shared.switch_set };
                 let current = if is_kbm { kbm.sets.current() } else { statuses.first().map_or(0, |s| s.set) };
-                let count = profile.as_ref().map_or(1, |p| p.shown_sets());
+                let count = profile.as_ref().map_or(1, |p| if is_kbm { p.shown_kbm_sets() } else { p.shown_sets() });
                 let front_changed = st.front != front_exe;
                 st.front.clone_from(&front_exe);
                 let act = row.decide(&inp, fg_padloom, active, current, count, front_exe.as_deref(), front_changed, st);
@@ -922,6 +934,7 @@ fn run(shared: Arc<Shared>) {
             st.pads = statuses;
             st.effective_profile = pname;
             st.kbm_set = kbm.sets.current();
+            st.games.clone_from(&games);
             st.auto_matched = auto_matched.clone();
             st.recent_exes = recent.iter().cloned().collect();
             st.virt = virt.state(config.virtual_pad);

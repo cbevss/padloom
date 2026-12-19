@@ -213,6 +213,7 @@ impl OverlayApp {
             self.config = storage::load_config();
             // The overlay is its own process: it has to be told the mouse design setting too.
             crate::mice::set_design(self.config.mouse_design);
+            crate::design::set_active(self.config.design_on.then_some(&self.config.design));
         }
     }
 }

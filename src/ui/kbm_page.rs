@@ -32,14 +32,15 @@ fn summary(set: &Set, vk: u16, kind: ControllerKind) -> Option<String> {
 impl App {
     /// The plus after the set tabs: adds a set and takes this row to it. Says whether it did.
     pub(super) fn add_set_button(&mut self, ui: &mut egui::Ui, kbm: bool) -> bool {
-        if self.edit.shown_sets() >= SET_COUNT {
+        let full = if kbm { self.edit.shown_kbm_sets() } else { self.edit.shown_sets() } >= SET_COUNT;
+        if full {
             return false;
         }
         let plus = egui::Button::new(RichText::new("+").size(16.0).color(pal().muted)).min_size(vec2(32.0, 28.0)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
         if !ui.add(plus).on_hover_text("Add a set").clicked() {
             return false;
         }
-        if let Some(i) = self.edit.add_set() {
+        if let Some(i) = if kbm { self.edit.add_kbm_set() } else { self.edit.add_set() } {
             if kbm {
                 self.kbm_set = i;
                 self.shared.switch_kbm_set.store(i as u8, std::sync::atomic::Ordering::Release);
@@ -87,69 +88,105 @@ impl App {
     pub(super) fn row_gear(&mut self, ui: &mut egui::Ui, cfg: &mut Config, kbm: bool) {
         let which = usize::from(kbm);
         let what = if kbm { "keyboard and mouse" } else { "controller" };
-        let shown = self.edit.shown_sets();
+        let shown = if kbm { self.edit.shown_kbm_sets() } else { self.edit.shown_sets() };
         let set_name = |i: usize, p: &Profile| match p.sets.get(i).map(|s| s.name.as_str()) {
-            Some(n) if !n.is_empty() => format!("{}  {n}", i + 1),
+            // Names belong to the controller's sets; the keyboard's go by number.
+            Some(n) if !n.is_empty() && !kbm => format!("{}  {n}", i + 1),
             _ => format!("Set {}", i + 1),
         };
         ui.add_space(2.0);
         let button = egui::Button::new("").min_size(vec2(32.0, 28.0)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
-        let recent = self.shared.status().recent_exes;
+        let games = cfg.known_games.clone();
+        let game_name = |exe: &str| games.iter().find(|g| g.0.eq_ignore_ascii_case(exe)).map_or_else(|| exe.to_string(), |g| g.1.clone());
         let row = if kbm { &mut cfg.kbm_row } else { &mut cfg.pad_row };
-        let menu = egui::menu::menu_custom_button(ui, button, |ui| {
-            ui.set_min_width(330.0);
-            ui.label(RichText::new(format!("Sets for the {what}")).family(semibold()).color(pal().text));
-            ui.add_space(6.0);
-            egui::Grid::new(("row-keys", kbm)).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Next set").on_hover_text("Moves on to the next set, and from the last back to the first");
-                ui.horizontal(|ui| Self::hotkey_chip(ui, egui::Id::new(("row-cycle", kbm)), &mut row.cycle));
-                ui.end_row();
-                ui.label("Pause rebinds").on_hover_text("Stops every rebind in this row and lets go of held keys, toggles and turbo. Press it again to carry on.");
-                ui.horizontal(|ui| Self::hotkey_chip(ui, egui::Id::new(("row-pause", kbm)), &mut row.pause));
-                ui.end_row();
+        // One block of the popup: a small heading over an inset panel.
+        fn block(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+            ui.add_space(10.0);
+            ui.label(RichText::new(title.to_uppercase()).size(10.5).family(semibold()).color(pal().faint));
+            ui.add_space(3.0);
+            egui::Frame::none().fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                add(ui);
             });
-            ui.add_space(8.0);
-            ui.label(RichText::new("When I tab out").size(12.0).color(pal().muted));
-            ui.checkbox(&mut row.release_on_tab_out, "Let go of held keys, toggles and turbo");
-            ui.checkbox(&mut row.first_on_tab_out, "Go back to the first set");
-            ui.add_space(8.0);
-            ui.label(RichText::new("Games with their own set").size(12.0).color(pal().muted));
-            ui.label(RichText::new("The set comes on while the game is in front, and the one you were on comes back when you leave or close it.").size(12.0).color(pal().faint));
-            let mut drop = None;
-            for (i, g) in row.games.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&g.exe).color(pal().text));
-                    ui.label(RichText::new("→").color(pal().faint));
-                    g.set = g.set.min(shown as u8 - 1);
-                    ui.menu_button(set_name(g.set as usize, &self.edit), |ui| {
-                        for s in 0..shown {
-                            if ui.button(set_name(s, &self.edit)).clicked() {
-                                g.set = s as u8;
-                                ui.close_menu();
+        }
+        // A setting: its name and a line about it on the left, the control on the right.
+        fn setting(ui: &mut egui::Ui, name: &str, about: &str, control: impl FnOnce(&mut egui::Ui)) {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(name).color(pal().text));
+                    ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+            });
+        }
+        let menu = egui::menu::menu_custom_button(ui, button, |ui| {
+            ui.set_width(380.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_space(4.0);
+            ui.label(RichText::new(if kbm { "Keyboard & mouse sets" } else { "Controller sets" }).size(15.0).family(semibold()).color(pal().text));
+            ui.label(RichText::new(format!("These only affect the {what}'s row.")).size(11.5).color(pal().muted));
+
+            block(ui, "Keys", |ui| {
+                setting(ui, "Next set", "On to the next set, then back to the first", |ui| Self::hotkey_chip(ui, egui::Id::new(("row-cycle", kbm)), &mut row.cycle));
+                ui.separator();
+                setting(ui, "Pause rebinds", "Stops this row's rebinds; press again to resume", |ui| Self::hotkey_chip(ui, egui::Id::new(("row-pause", kbm)), &mut row.pause));
+            });
+
+            block(ui, "When I tab out", |ui| {
+                setting(ui, "Let go of everything", "Held keys, toggles and turbo are released", |ui| {
+                    toggle(ui, &mut row.release_on_tab_out);
+                });
+                ui.separator();
+                setting(ui, "Back to the first set", "Unless the app in front has its own set", |ui| {
+                    toggle(ui, &mut row.first_on_tab_out);
+                });
+            });
+
+            block(ui, "Games with their own set", |ui| {
+                if row.games.is_empty() {
+                    ui.label(RichText::new("A game's set comes on while it is in front. When you leave or close the game, the set you were on comes back.").size(11.5).color(pal().faint));
+                }
+                let mut drop = None;
+                for (i, g) in row.games.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(game_name(&g.exe)).color(pal().text)).on_hover_text(&g.exe);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this game").clicked() {
+                                drop = Some(i);
                             }
-                        }
+                            g.set = g.set.min(shown as u8 - 1);
+                            ui.menu_button(RichText::new(format!("{}  ▾", set_name(g.set as usize, &self.edit))).color(pal().text), |ui| {
+                                for s in 0..shown {
+                                    if ui.button(set_name(s, &self.edit)).clicked() {
+                                        g.set = s as u8;
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        });
                     });
-                    if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this game").clicked() {
-                        drop = Some(i);
+                }
+                if let Some(i) = drop {
+                    row.games.remove(i);
+                }
+                let current = if kbm { self.kbm_set } else { self.edit_set } as u8;
+                ui.menu_button(RichText::new("+ Add a game").color(pal().accent), |ui| {
+                    ui.set_min_width(240.0);
+                    let new: Vec<&(String, String)> = games.iter().filter(|k| !row.games.iter().any(|g| g.exe.eq_ignore_ascii_case(&k.0))).collect();
+                    if new.is_empty() {
+                        ui.label(RichText::new(if games.is_empty() { "No games seen yet. Open a game once (from Steam, Epic, Ubisoft, EA, Riot, Xbox…) and it will be listed here." } else { "Every game Padloom has seen is already listed." }).color(pal().faint));
+                    }
+                    for (exe, name) in new {
+                        if ui.button(name).on_hover_text(format!("{exe} · uses {}", set_name(current as usize, &self.edit))).clicked() {
+                            row.games.push(GameSet { exe: exe.clone(), set: current });
+                            ui.close_menu();
+                        }
                     }
                 });
-            }
-            if let Some(i) = drop {
-                row.games.remove(i);
-            }
-            let current = if kbm { self.kbm_set } else { self.edit_set } as u8;
-            ui.menu_button(RichText::new("+ Add a game").color(pal().muted), |ui| {
-                let new: Vec<&String> = recent.iter().filter(|e| e.as_str() != "padloom.exe" && !row.games.iter().any(|g| g.exe.eq_ignore_ascii_case(e))).collect();
-                if new.is_empty() {
-                    ui.label(RichText::new("Open the game once, then come back: it will be listed here.").color(pal().faint));
-                }
-                for exe in new {
-                    if ui.button(exe).on_hover_text(format!("Use {} for this game", set_name(current as usize, &self.edit))).clicked() {
-                        row.games.push(GameSet { exe: exe.clone(), set: current });
-                        ui.close_menu();
-                    }
-                }
             });
+            ui.add_space(4.0);
         });
         // The cog itself, drawn over the empty button.
         let r = &menu.response;
@@ -182,15 +219,16 @@ impl App {
             self.header(ui, "Keyboard & mouse", cfg);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // Sets, same as on the Controller page: click to switch.
-                let shown = self.edit.shown_sets();
+                let shown = self.edit.shown_kbm_sets();
                 let live_set = self.shared.status().kbm_set;
                 self.kbm_set = self.kbm_set.min(shown - 1);
+                let mut remove_last = false;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for i in 0..shown {
                         let sel = self.kbm_set == i;
                         let s = &self.edit.sets[i];
-                        let label = if s.name.is_empty() { format!("{}", i + 1) } else { format!("{}  {}", i + 1, s.name) };
+                        let label = format!("{}", i + 1);
                         let col = if sel { pal().text } else if s.keys.is_empty() && s.key_pad.is_empty() { pal().faint } else { pal().muted };
                         let btn = egui::Button::new(RichText::new(label).family(semibold()).color(col))
                             .min_size(vec2(32.0, 28.0))
@@ -201,10 +239,27 @@ impl App {
                         if live_set == i {
                             ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                         }
-                        if r.on_hover_text("Switch the keyboard and mouse to this set. The controller keeps its own. Rename or remove sets on the Controller page.").clicked() {
+                        let r = r.on_hover_text("Switch the keyboard and mouse to this set. These sets are the keyboard and mouse's own: the controller has its own row. Right-click the last one to remove it.");
+                        r.context_menu(|ui| {
+                            if i + 1 == shown && shown > 1 {
+                                if ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and the keys bound in it").clicked() {
+                                    remove_last = true;
+                                    ui.close_menu();
+                                }
+                            } else {
+                                ui.label(RichText::new(if shown > 1 { "Only the last set can be removed" } else { "The first set always stays" }).color(pal().faint));
+                            }
+                        });
+                        if r.clicked() {
                             self.kbm_set = i;
                             self.shared.switch_kbm_set.store(i as u8, std::sync::atomic::Ordering::Release);
                         }
+                    }
+                    if remove_last {
+                        self.edit.remove_last_kbm_set();
+                        self.kbm_set = self.kbm_set.min(shown.saturating_sub(2));
+                        self.shared.switch_kbm_set.store(self.kbm_set as u8, std::sync::atomic::Ordering::Release);
+                        changed = true;
                     }
                     changed |= self.add_set_button(ui, true);
                     self.row_gear(ui, cfg, true);

@@ -208,6 +208,21 @@ fn mask(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &
 
 /// Draws the controller: the user's own picture for this model if they set one (and it loads),
 /// otherwise the built-in picture.
+/// The controller's own picture, for showing small.
+pub fn base_texture(ctx: &egui::Context, kind: crate::model::ControllerKind, edge: bool, cutout: bool) -> Option<egui::TextureHandle> {
+    let model = PictureModel::from_kind(kind, edge);
+    let pics = cached(ctx);
+    pics.models.get(&model).and_then(|p| texture(ctx, model, p, cutout)).or_else(|| texture(ctx, model, &pictures::bundled(model), cutout))
+}
+
+/// Where the controller picture sits when drawn into `rect`, for placing things on it.
+pub fn image_rect(ctx: &egui::Context, rect: Rect, kind: crate::model::ControllerKind, edge: bool, cutout: bool) -> Option<Rect> {
+    let model = PictureModel::from_kind(kind, edge);
+    let pics = cached(ctx);
+    let tex = pics.models.get(&model).and_then(|p| texture(ctx, model, p, cutout)).or_else(|| texture(ctx, model, &pictures::bundled(model), cutout))?;
+    Some(fit(rect, tex.size_vec2()))
+}
+
 pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, model: PictureModel, opts: &PaintOpts) {
     let pics = cached(ui.ctx());
     let own = pics.models.get(&model).and_then(|p| texture(ui.ctx(), model, p, opts.cutout).map(|t| (p.clone(), t)));
@@ -224,7 +239,17 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
     let pic = &pic;
     let img = fit(rect, tex.size_vec2());
     let p = ui.painter_at(rect.expand(24.0));
-    p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    // A design from the Designer tab: its tint on the picture, its layers over it (under the
+    // sticks and the press lights, so those still show).
+    let design = crate::design::active();
+    let tint = design.as_ref().map_or(Color32::WHITE, |d| {
+        let [r, g, b] = d.tint_rgb();
+        Color32::from_rgb(r, g, b)
+    });
+    p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+    if let Some(d) = &design {
+        super::designer::paint_design(ui, &ui.painter_at(rect), img, d, model);
+    }
     let click = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }).filter(|p| rect.contains(*p) && opts.slot == "main");
     for e in pictures::markable(model) {
         let Some(m) = pic.marks.get(&pictures::element_key(e)) else { continue };
@@ -249,7 +274,7 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
                     let size = vec2(area.width() * img.width(), area.height() * img.height()) * scale;
                     let centre = c + vec2(sx, -sy) * r * 0.32;
                     p.circle_filled(centre + vec2(0.0, r * 0.06), size.x * 0.5, Color32::from_black_alpha(70));
-                    p.image(sprite.id(), Rect::from_center_size(centre, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    p.image(sprite.id(), Rect::from_center_size(centre, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
                     cap_at = (centre, size.x * 0.5);
                 }
             }

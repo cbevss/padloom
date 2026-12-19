@@ -24,6 +24,9 @@ pub struct ScriptDef {
     pub hotkeys: Vec<Hotkey>,
     /// Whether a hotkey switches the script on and off, or runs it only while held.
     pub mode: HotMode,
+    /// Mouse precision: MoveMouseRelative counts in 1/this of a pixel. 1, 10, 100 or 1000;
+    /// anything else (0 in a script saved before this existed) is 1, a whole pixel as always.
+    pub precision: u16,
     /// How 1.26.1 saved its single key and controller button. Read, moved into `hotkeys`, never written.
     #[serde(skip_serializing)]
     pub(crate) toggle_key: Option<u16>,
@@ -32,6 +35,11 @@ pub struct ScriptDef {
 }
 
 impl ScriptDef {
+    /// The script's mouse precision, always one of PRECISIONS.
+    pub fn mouse_precision(&self) -> u16 {
+        if PRECISIONS.contains(&self.precision) { self.precision } else { 1 }
+    }
+
     /// Brings a script saved by an older version up to date.
     pub fn migrate(&mut self) {
         let old = [self.toggle_key.take().map(HotInput::Key), self.toggle_pad.take().map(HotInput::Pad)];
@@ -41,6 +49,72 @@ impl ScriptDef {
                 self.hotkeys.push(hk);
             }
         }
+    }
+}
+
+/// The mouse precisions a script can have.
+pub const PRECISIONS: [u16; 4] = [1, 10, 100, 1000];
+
+/// Relative mouse movement in fractions of a pixel. At precision 100, moving by 150 is 1.5
+/// pixels: the whole pixel goes out now and the half is kept for the next call, so nothing is
+/// ever lost or made up. Each direction keeps its own remainder.
+pub struct FineMove {
+    precision: u16,
+    /// What is owed and not yet moved, in millionths of a pixel: [across, down]. Whole numbers,
+    /// so adding up never drifts.
+    owed: [i64; 2],
+}
+
+/// Millionths of a pixel in a pixel.
+const MICRO: i64 = 1_000_000;
+
+impl FineMove {
+    pub fn new(precision: u16) -> Self {
+        Self { precision: if PRECISIONS.contains(&precision) { precision } else { 1 }, owed: [0; 2] }
+    }
+
+    pub fn precision(&self) -> u16 {
+        self.precision
+    }
+
+    /// Changes the precision, dropping what was owed at the old one. False if it isn't one of PRECISIONS.
+    pub fn set_precision(&mut self, precision: u16) -> bool {
+        let ok = PRECISIONS.contains(&precision);
+        if ok {
+            *self = Self::new(precision);
+        }
+        ok
+    }
+
+    /// Forgets what is owed (the script was stopped, or is not allowed to move the mouse now).
+    pub fn reset(&mut self) {
+        self.owed = [0; 2];
+    }
+
+    /// What is owed and not yet moved, in pixels.
+    pub fn remainder(&self) -> (f64, f64) {
+        (self.owed[0] as f64 / MICRO as f64, self.owed[1] as f64 / MICRO as f64)
+    }
+
+    /// Takes a movement in the script's units and gives the whole pixels to move now.
+    pub fn step(&mut self, x: f64, y: f64) -> (i32, i32) {
+        // At 1 a script behaves exactly as it always has: each call rounded on its own.
+        if self.precision == 1 {
+            return (x.round() as i32, y.round() as i32);
+        }
+        let per_unit = MICRO / self.precision as i64;
+        let mut out = [0i32; 2];
+        for (i, v) in [x, y].into_iter().enumerate() {
+            if !v.is_finite() {
+                continue;
+            }
+            self.owed[i] = self.owed[i].saturating_add((v * per_unit as f64).round() as i64);
+            // Towards zero, so left and right, up and down behave the same.
+            let whole = self.owed[i] / MICRO;
+            self.owed[i] -= whole * MICRO;
+            out[i] = whole.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        }
+        (out[0], out[1])
     }
 }
 
@@ -546,11 +620,31 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
         Ok(())
     } })?)?;
     {
-        let sink = sink.clone();
+        // A new one for every run, so nothing owed survives a stop or a restart.
+        let fine = Arc::new(Mutex::new(FineMove::new(def.mouse_precision())));
+        let (sink, f) = (sink.clone(), fine.clone());
         g.set("MoveMouseRelative", lua.create_function(move |_, (x, y): (f64, f64)| {
-            if allowed() { sink.lock().unwrap_or_else(|e| e.into_inner()).mouse_move(x.round() as i32, y.round() as i32); }
+            let mut fine = f.lock().unwrap_or_else(|e| e.into_inner());
+            if !allowed() {
+                // Paused (mapping off, or no game in front): nothing moves and nothing is saved up.
+                fine.reset();
+                return Ok(());
+            }
+            let (dx, dy) = fine.step(x, y);
+            // At precision 1 every call is sent, as before; above it, only when a pixel is due.
+            if fine.precision() == 1 || dx != 0 || dy != 0 {
+                sink.lock().unwrap_or_else(|e| e.into_inner()).mouse_move(dx, dy);
+            }
             Ok(())
         })?)?;
+        let f = fine.clone();
+        g.set("SetMousePrecision", lua.create_function(move |_, n: f64| {
+            let ok = n.fract() == 0.0 && (1.0..=1000.0).contains(&n) && f.lock().unwrap_or_else(|e| e.into_inner()).set_precision(n as u16);
+            if ok { Ok(()) } else { Err(mlua::Error::runtime("SetMousePrecision takes 1, 10, 100 or 1000")) }
+        })?)?;
+        let f = fine.clone();
+        g.set("GetMousePrecision", lua.create_function(move |_, ()| Ok(f.lock().unwrap_or_else(|e| e.into_inner()).precision()))?)?;
+        g.set("GetMouseRemainder", lua.create_function(move |_, ()| Ok(fine.lock().unwrap_or_else(|e| e.into_inner()).remainder()))?)?;
     }
     g.set("MoveMouseTo", lua.create_function(|_, (x, y): (f64, f64)| {
         // G Hub uses 0..65535 across the main screen.
@@ -915,6 +1009,146 @@ mod tests {
         // function (Sleep being told to stop, say) closes the whole app.
         let manifest = include_str!("../Cargo.toml");
         assert!(!manifest.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("panic") && l.contains("abort")));
+    }
+
+    /// Every pixel a run of moves sends, added up.
+    fn total(fine: &mut FineMove, moves: &[(f64, f64)]) -> (i64, i64) {
+        moves.iter().fold((0, 0), |(a, b), (x, y)| {
+            let (dx, dy) = fine.step(*x, *y);
+            (a + dx as i64, b + dy as i64)
+        })
+    }
+
+    #[test]
+    fn precision_one_is_exactly_the_old_behaviour() {
+        // Each call rounded on its own, nothing carried: what scripts have always got.
+        let mut f = FineMove::new(1);
+        for (x, y) in [(0.0, 0.0), (3.0, -7.0), (0.4, 0.6), (-0.5, 0.5), (2.5, -2.5), (1e12, -1e12)] {
+            assert_eq!(f.step(x, y), (f64::round(x) as i32, f64::round(y) as i32));
+            assert_eq!(f.remainder(), (0.0, 0.0));
+        }
+        // A script saved before precision existed, or with a number that isn't offered, is at 1.
+        let old: ScriptDef = serde_json::from_str(r#"{"name":"Old","code":"MoveMouseRelative(1, 2)"}"#).unwrap();
+        assert_eq!((old.precision, old.mouse_precision()), (0, 1));
+        assert_eq!([7u16, 50, 2000].map(|p| ScriptDef { precision: p, ..Default::default() }.mouse_precision()), [1, 1, 1]);
+        assert_eq!(FineMove::new(7).precision(), 1);
+        // The setting is saved with the script and comes back.
+        let def = ScriptDef { name: "P".into(), precision: 100, ..Default::default() };
+        let back: ScriptDef = serde_json::from_str(&serde_json::to_string(&def).unwrap()).unwrap();
+        assert_eq!(back.mouse_precision(), 100);
+    }
+
+    #[test]
+    fn whole_numbers_move_fractions_of_a_pixel() {
+        for precision in [10u16, 100, 1000] {
+            let p = precision as f64;
+            let mut f = FineMove::new(precision);
+            // One unit is 1/precision of a pixel: nothing moves until a whole pixel is owed.
+            for n in 1..precision {
+                assert_eq!(f.step(1.0, 0.0), (0, 0), "{precision}: unit {n}");
+            }
+            assert_eq!(f.step(1.0, 0.0), (1, 0));
+            assert_eq!(f.remainder(), (0.0, 0.0));
+            // A pixel and a half: one now, the half kept, and the next half completes it.
+            assert_eq!(f.step(0.0, 1.5 * p), (0, 1));
+            assert_eq!(f.remainder(), (0.0, 0.5));
+            assert_eq!(f.step(0.0, 0.5 * p), (0, 1));
+            // Many small moves add up to exactly what was asked, with nothing lost or added.
+            let mut f = FineMove::new(precision);
+            assert_eq!(total(&mut f, &vec![(3.0, -7.0); 10 * precision as usize]), (30, -70));
+            assert_eq!(f.remainder(), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn each_direction_keeps_its_own_remainder_and_both_signs_match() {
+        let mut f = FineMove::new(100);
+        // Across and down are counted apart.
+        assert_eq!(f.step(60.0, 0.0), (0, 0));
+        assert_eq!(f.step(0.0, 60.0), (0, 0));
+        assert_eq!(f.remainder(), (0.6, 0.6));
+        assert_eq!(f.step(60.0, 0.0), (1, 0));
+        assert_eq!(f.remainder(), (0.2, 0.6));
+        // Left and up are the mirror image of right and down.
+        let (mut a, mut b) = (FineMove::new(1000), FineMove::new(1000));
+        for step in [1.0, 999.0, 1500.0, 250.0, 4321.0, 7.0] {
+            let ((px, py), (nx, ny)) = (a.step(step, step), b.step(-step, -step));
+            assert_eq!((px, py), (-nx, -ny));
+            assert_eq!(a.remainder().0, -b.remainder().0);
+        }
+        // Changing direction uses up what was owed instead of jumping: 0.9 right then 0.9 left is nothing.
+        let mut f = FineMove::new(10);
+        assert_eq!([f.step(9.0, 0.0), f.step(-9.0, 0.0)], [(0, 0), (0, 0)]);
+        assert_eq!(f.remainder(), (0.0, 0.0));
+        // Jittering either side of nothing never moves the mouse.
+        assert_eq!(total(&mut f, &[(4.0, -4.0), (-4.0, 4.0)].repeat(500)), (0, 0));
+    }
+
+    #[test]
+    fn the_same_distance_whatever_the_rate() {
+        // 1.25 pixels a millisecond for a second, sent every 1, 2, 4, 5 and 8 ms: always 1250.
+        for every in [1u32, 2, 4, 5, 8] {
+            let mut f = FineMove::new(100);
+            let moves = vec![(125.0 * every as f64, -125.0 * every as f64); (1000 / every) as usize];
+            assert_eq!(total(&mut f, &moves), (1250, -1250), "every {every} ms");
+        }
+        // Long runs don't drift: a million moves of a thousandth of a pixel is a thousand pixels.
+        let mut f = FineMove::new(1000);
+        assert_eq!(total(&mut f, &vec![(1.0, 1.0); 1_000_000]), (1000, 1000));
+        // Nonsense from a script moves nothing and breaks nothing.
+        assert_eq!(f.step(f64::NAN, f64::INFINITY), (0, 0));
+        assert_eq!(f.step(1000.0, -1000.0), (1, -1));
+    }
+
+    #[test]
+    fn what_is_owed_is_dropped_on_reset_and_precision_change() {
+        let mut f = FineMove::new(100);
+        f.step(99.0, -99.0);
+        f.reset();
+        assert_eq!(f.remainder(), (0.0, 0.0));
+        assert_eq!(f.step(1.0, -1.0), (0, 0));
+        // A new precision starts clean; one that isn't offered is refused and changes nothing.
+        f.step(98.0, 0.0);
+        assert!(f.set_precision(10));
+        assert_eq!((f.precision(), f.remainder()), (10, (0.0, 0.0)));
+        f.step(5.0, 0.0);
+        assert!(!f.set_precision(50));
+        assert_eq!((f.precision(), f.remainder()), (10, (0.5, 0.0)));
+    }
+
+    #[test]
+    fn a_restarted_script_starts_with_nothing_owed() {
+        set_allowed(true);
+        // No pixel is ever due here, so nothing reaches the real mouse.
+        let code = "local x0 = GetMouseRemainder()\nMoveMouseRelative(40, 0)\nlocal x1 = GetMouseRemainder()\nOutputLogMessage(\"%d %.1f %.1f\\n\", GetMousePrecision(), x0, x1)\nwhile true do Sleep(5) end";
+        let def = ScriptDef { name: "fine-restart".into(), code: code.into(), precision: 100, ..Default::default() };
+        for _ in 0..2 {
+            start(&def);
+            std::thread::sleep(Duration::from_millis(150));
+            // Both runs begin at nothing owed and end the same way: the first run's 0.4 is not carried over.
+            assert_eq!(log("fine-restart"), vec!["100 0.0 0.4".to_string()]);
+            stop("fine-restart");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        // While a script isn't allowed to move the mouse, nothing is saved up for later.
+        set_allowed(false);
+        let code = "MoveMouseRelative(40, 40)\nlocal x, y = GetMouseRemainder()\nOutputLogMessage(\"%.1f %.1f\\n\", x, y)";
+        start(&ScriptDef { name: "fine-paused".into(), code: code.into(), precision: 100, ..Default::default() });
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(log("fine-paused"), vec!["0.0 0.0".to_string()]);
+        set_allowed(true);
+    }
+
+    #[test]
+    fn scripts_can_set_their_own_precision() {
+        set_allowed(false);
+        let code = "OutputLogMessage(\"%d\\n\", GetMousePrecision())\nSetMousePrecision(1000)\nOutputLogMessage(\"%d\\n\", GetMousePrecision())\nSetMousePrecision(50)";
+        start(&ScriptDef { name: "fine-set".into(), code: code.into(), ..Default::default() });
+        std::thread::sleep(Duration::from_millis(150));
+        let lines = log("fine-set");
+        assert_eq!(&lines[..2], ["1".to_string(), "1000".to_string()]);
+        assert!(lines[2].contains("SetMousePrecision takes 1, 10, 100 or 1000"), "{lines:?}");
+        set_allowed(true);
     }
 
     #[test]

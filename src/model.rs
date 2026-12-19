@@ -730,21 +730,64 @@ pub struct Profile {
     /// (0 here) keeps every set it used.
     #[serde(default)]
     pub set_count: u8,
+    /// The same for the keyboard and mouse, which have their own row of sets.
+    #[serde(default)]
+    pub kbm_set_count: u8,
     /// Wheel notches per second while a wheel action is held.
     pub wheel_rate: f32,
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), set_count: 1, wheel_rate: 12.0 }
+        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), set_count: 1, kbm_set_count: 1, wheel_rate: 12.0 }
+    }
+}
+
+impl Set {
+    /// Whether the controller's side of this set has anything in it.
+    pub fn pad_used(&self) -> bool {
+        let d = Set::default();
+        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks
+    }
+
+    /// Whether the keyboard and mouse's side has.
+    pub fn kbm_used(&self) -> bool {
+        !self.keys.is_empty() || !self.key_pad.is_empty()
     }
 }
 
 impl Profile {
     /// How many sets to show and cycle through, from 1 to SET_COUNT.
     pub fn shown_sets(&self) -> usize {
-        let used = self.sets.iter().rposition(|s| *s != Set::default()).map_or(0, |i| i + 1);
+        let used = self.sets.iter().rposition(Set::pad_used).map_or(0, |i| i + 1);
         used.max(self.set_count as usize).clamp(1, SET_COUNT)
+    }
+
+    /// How many sets the keyboard and mouse have. Their row is its own: adding or removing a
+    /// controller set leaves it alone, and the other way round.
+    pub fn shown_kbm_sets(&self) -> usize {
+        let used = self.sets.iter().rposition(Set::kbm_used).map_or(0, |i| i + 1);
+        used.max(self.kbm_set_count as usize).clamp(1, SET_COUNT)
+    }
+
+    pub fn add_kbm_set(&mut self) -> Option<usize> {
+        let n = self.shown_kbm_sets();
+        (n < SET_COUNT).then(|| {
+            self.kbm_set_count = n as u8 + 1;
+            n
+        })
+    }
+
+    /// Takes the keyboard and mouse's last set away, emptying its keys. The first always stays.
+    pub fn remove_last_kbm_set(&mut self) {
+        let n = self.shown_kbm_sets();
+        if n > 1 {
+            if let Some(s) = self.sets.get_mut(n - 1) {
+                s.keys.clear();
+                s.key_pad.clear();
+            }
+            self.kbm_set_count = n as u8 - 1;
+        }
     }
 
     /// Adds a set at the end and says which one it is, or None when all of them are in use.
@@ -761,7 +804,8 @@ impl Profile {
         let n = self.shown_sets();
         if n > 1 {
             if let Some(s) = self.sets.get_mut(n - 1) {
-                *s = Set::default();
+                // Only the controller's side: keys bound in the keyboard's set of this number stay.
+                *s = Set { keys: std::mem::take(&mut s.keys), key_pad: std::mem::take(&mut s.key_pad), ..Set::default() };
             }
             self.set_count = n as u8 - 1;
         }
@@ -776,6 +820,7 @@ impl Profile {
         self.sets.resize_with(SET_COUNT, Set::default);
         self.sets.truncate(SET_COUNT);
         self.set_count = self.shown_sets() as u8;
+        self.kbm_set_count = self.shown_kbm_sets() as u8;
         self.wheel_rate = self.wheel_rate.clamp(1.0, 60.0);
         for set in &mut self.sets {
             for s in &mut set.sticks {
@@ -867,12 +912,30 @@ impl RowCfg {
 }
 
 impl Config {
+    /// Remembers games seen in front (newest first), so they can be picked later without being
+    /// open. Says whether anything changed.
+    pub fn learn_games(&mut self, seen: &[(String, String)]) -> bool {
+        let before = self.known_games.clone();
+        for g in seen.iter().rev() {
+            self.known_games.retain(|k| !k.0.eq_ignore_ascii_case(&g.0));
+            self.known_games.insert(0, g.clone());
+        }
+        self.known_games.truncate(40);
+        self.known_games != before
+    }
+
     /// Brings settings saved by an older version up to date.
     pub fn migrate(&mut self) {
         // 1.28.0 had one next-set key that moved both rows on.
         if let Some(hk) = self.set_cycle.take() {
             self.pad_row.cycle.get_or_insert(hk.clone());
             self.kbm_row.cycle.get_or_insert(hk);
+        }
+        // The Christmas theme comes on once, with this update. After that the theme picked in
+        // Settings stays, Christmas or not.
+        if !self.christmas_given {
+            self.christmas_given = true;
+            self.theme = ThemeMode::Christmas;
         }
     }
 }
@@ -913,6 +976,14 @@ pub struct Config {
     pub mouse_design: bool,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
+    /// The Christmas theme has been put on once already, so the theme is the user's choice again.
+    pub christmas_given: bool,
+    /// Games Padloom has seen you play, newest first, for picking from: program and name.
+    pub known_games: Vec<(String, String)>,
+    /// The controller design from the Designer tab, and whether it is shown.
+    pub design_on: bool,
+    pub design: crate::design::PadDesign,
+    pub saved_designs: Vec<crate::design::PadDesign>,
     /// Colour that replaces the purple across the app.
     pub accent: AccentColour,
     /// Colour pressed inputs light up in on the Controller tab.
@@ -1285,6 +1356,11 @@ impl Default for Config {
             kbm_view: KbmSize::Complete,
             mouse_design: true,
             theme: ThemeMode::Default,
+            christmas_given: false,
+            known_games: Vec::new(),
+            design_on: false,
+            design: crate::design::PadDesign::default(),
+            saved_designs: Vec::new(),
             accent: AccentColour::Violet,
             input_glow: InputGlow::MatchAccent,
         }
@@ -1319,6 +1395,32 @@ mod set_tests {
     }
 
     #[test]
+    fn the_controller_and_the_keyboard_have_their_own_sets() {
+        let mut p = Profile::default();
+        assert_eq!([p.add_set(), p.add_set(), p.add_kbm_set()], [Some(1), Some(2), Some(1)]);
+        assert_eq!((p.shown_sets(), p.shown_kbm_sets()), (3, 2));
+        // Something bound on each side of set 2.
+        p.sets[1].name = "Driving".into();
+        p.sets[1].keys.insert(0x41, Binding::default());
+        // Removing controller sets leaves the keyboard's sets, and their keys, alone.
+        p.remove_last_set();
+        p.remove_last_set();
+        assert_eq!((p.shown_sets(), p.shown_kbm_sets()), (1, 2));
+        assert!(p.sets[1].name.is_empty() && p.sets[1].keys.contains_key(&0x41));
+        // And the other way round.
+        p.add_set();
+        p.sets[1].name = "Menus".into();
+        p.remove_last_kbm_set();
+        assert_eq!((p.shown_sets(), p.shown_kbm_sets()), (2, 1));
+        assert!(p.sets[1].keys.is_empty() && p.sets[1].name == "Menus");
+        // Both counts are saved and come back.
+        p.add_kbm_set();
+        p.add_kbm_set();
+        let back: Profile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!((back.shown_sets(), back.shown_kbm_sets()), (2, 3));
+    }
+
+    #[test]
     fn older_profiles_keep_every_set_they_used() {
         // Saved before sets could be added: eight sets, the first and the fourth in use.
         let mut old = Profile::default();
@@ -1349,6 +1451,34 @@ mod set_tests {
         old.migrate();
         assert_eq!([old.pad_row.cycle.clone(), old.kbm_row.cycle.clone()], [Some(key(0x78)), Some(key(0x78))]);
         assert!(!serde_json::to_string(&old).unwrap().contains("set_cycle"));
+    }
+
+    #[test]
+    fn games_seen_are_remembered_newest_first() {
+        let g = |exe: &str, name: &str| (exe.to_string(), name.to_string());
+        let mut c = Config::default();
+        assert!(c.learn_games(&[g("hades.exe", "Hades"), g("rocketleague.exe", "Rocket League")]));
+        // Seen again: no change. A game played since moves to the top, without a second entry.
+        assert!(!c.learn_games(&[g("hades.exe", "Hades"), g("rocketleague.exe", "Rocket League")]));
+        assert!(c.learn_games(&[g("RocketLeague.exe", "Rocket League"), g("hades.exe", "Hades")]));
+        assert_eq!(c.known_games.iter().map(|k| k.1.as_str()).collect::<Vec<_>>(), ["Rocket League", "Hades"]);
+        // Never more than there is room to list.
+        let many: Vec<_> = (0..60).map(|i| g(&format!("g{i}.exe"), "G")).collect();
+        c.learn_games(&many);
+        assert_eq!(c.known_games.len(), 40);
+    }
+
+    #[test]
+    fn christmas_comes_on_once_and_can_be_changed_back() {
+        // Settings from before this update, on any theme: Christmas the first time they are loaded.
+        let mut c: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
+        c.migrate();
+        assert_eq!(c.theme, ThemeMode::Christmas);
+        // Changed back in Settings and saved: it stays changed on every later start.
+        c.theme = ThemeMode::Dark;
+        let mut again: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        again.migrate();
+        assert_eq!(again.theme, ThemeMode::Dark);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod controller;
+mod designer;
 mod editor;
 mod guide;
 mod intro;
@@ -34,6 +35,7 @@ use theme::*;
 enum Page {
     Controller,
     Kbm,
+    Designer,
     Profiles,
     Macros,
     Scripts,
@@ -119,6 +121,7 @@ impl SnapshotJob {
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
             "scripts" => (Page::Scripts, Element::Button(Btn::A)),
+            "designer" => (Page::Designer, Element::Button(Btn::A)),
             "execution" | "emulation" => (Page::Execution, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
@@ -337,7 +340,7 @@ impl App {
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
             let mut target = None;
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
+            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
@@ -711,7 +714,6 @@ impl App {
                         if i + 1 == shown && shown > 1 && ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and everything bound in it").clicked() {
                             self.edit.remove_last_set();
                             self.edit_set = self.edit_set.min(shown - 2);
-                            self.kbm_set = self.kbm_set.min(shown - 2);
                             self.shared.switch_set.store(self.edit_set as u8, std::sync::atomic::Ordering::Release);
                             changed = true;
                             ui.close_menu();
@@ -1476,6 +1478,8 @@ impl eframe::App for App {
         }
 
         theme::sync(ctx, cfg.theme, cfg.accent, cfg.input_glow);
+        crate::design::set_active(cfg.design_on.then_some(&cfg.design));
+        cfg.learn_games(&status.games);
         crate::mice::set_design(cfg.mouse_design);
         self.title_bar(ctx);
         self.sidebar(ctx, &mut cfg, &status);
@@ -1483,6 +1487,7 @@ impl eframe::App for App {
         match self.page {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Kbm => self.kbm_page(ctx, &mut cfg),
+            Page::Designer => self.designer_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
             Page::Scripts => self.scripts_page(ctx, &mut cfg),
@@ -1569,6 +1574,11 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.rect_stroke(r(-2.0, -2.0, 11.0, 9.0), Rounding::same(2.0), st);
             p.rect_filled(r(2.5, 2.5, 11.0, 9.0), Rounding::same(2.0), col.gamma_multiply(0.35));
             p.rect_stroke(r(2.5, 2.5, 11.0, 9.0), Rounding::same(2.0), st);
+        }
+        Page::Designer => {
+            // A brush: handle, ferrule, tip.
+            p.line_segment([c + vec2(6.5, -7.0), c + vec2(-0.5, 0.0)], Stroke::new(2.4_f32, col));
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(-0.5, 0.0), c + vec2(-2.5, 5.0), c + vec2(-7.0, 7.0), c + vec2(-5.0, 2.5)], col.gamma_multiply(0.35), st));
         }
         Page::AutoSwitch => {
             p.line_segment([c + vec2(-7.0, -3.0), c + vec2(6.0, -3.0)], st);

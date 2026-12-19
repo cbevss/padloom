@@ -10,7 +10,8 @@ use std::sync::atomic::Ordering;
 
 const HELP: &str = "Works like G Hub scripts: define OnEvent(event, arg) and use MoveMouseRelative, PressKey, ReleaseKey, PressMouseButton, IsMouseButtonPressed, Sleep, OutputLogMessage and the rest. \
 Controllers send CONTROLLER_BUTTON_PRESSED / RELEASED with the button name (A, B, X, Y, LB, RB, LT, RT, DPadUp...), and IsControllerButtonPressed(\"A\") and GetControllerAxis(\"LX\") read the pad. \
-This works with Xbox, DualSense, DualSense Edge and DualShock 4 controllers; PlayStation names (Cross, Circle, Square, Triangle, L1, R1, L2, R2, Options, Touchpad, Mute) work as well, and GetControllerType() says which one is connected.";
+This works with Xbox, DualSense, DualSense Edge and DualShock 4 controllers; PlayStation names (Cross, Circle, Square, Triangle, L1, R1, L2, R2, Options, Touchpad, Mute) work as well, and GetControllerType() says which one is connected. \
+For finer mouse movement set Mouse precision on a script: at 100, MoveMouseRelative(0, 150) moves 1.5 pixels, so you type whole numbers and get steps of a hundredth of a pixel.";
 
 fn unique(list: &[ScriptDef], base: &str) -> String {
     let mut name = base.to_string();
@@ -214,6 +215,23 @@ impl App {
                 if !def.hotkeys.is_empty() && !scripts::allowed() {
                     ui.label(RichText::new(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
                 }
+                // Mouse precision: MoveMouseRelative in tenths, hundredths or thousandths of a pixel.
+                ui.add_space(4.0);
+                let mut precision = list[sel].mouse_precision();
+                ui.horizontal(|ui| {
+                    ui.label("Mouse precision");
+                    ui.add_enabled_ui(!running, |ui| {
+                        segmented(ui, &mut precision, &[(1, "1"), (10, "10"), (100, "100"), (1000, "1000")]);
+                    });
+                });
+                if precision != list[sel].mouse_precision() {
+                    list[sel].precision = precision;
+                }
+                let hint = match precision {
+                    1 => "1: MoveMouseRelative counts whole pixels, as scripts always have.".to_string(),
+                    p => format!("{p}: MoveMouseRelative counts 1/{p} of a pixel, so MoveMouseRelative(0, {}) moves 1.5 pixels down. Type whole numbers; what's left over is kept for the next move.", p as u32 * 3 / 2),
+                };
+                ui.label(RichText::new(hint).size(12.0).color(pal().muted));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().id_salt("script-code").max_height(380.0).show(ui, |ui| {
                     ui.add_enabled(

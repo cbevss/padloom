@@ -18,6 +18,13 @@ pub fn foreground_is_game() -> bool {
     foreground_path().is_some_and(|p| game_from_path(&p).is_some())
 }
 
+/// The game in front, if what is in front is a game: its program ("game.exe") and its name.
+pub fn foreground_game() -> Option<(String, String)> {
+    let path = foreground_path()?;
+    let name = game_from_path(&path)?;
+    Some((path.rsplit(['\\', '/']).next()?.to_lowercase(), name))
+}
+
 pub fn foreground_exe() -> Option<String> {
     foreground_path().and_then(|path| path.rsplit(['\\', '/']).next().map(|s| s.to_lowercase()))
 }

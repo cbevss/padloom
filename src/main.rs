@@ -2,6 +2,7 @@
 
 mod amgp;
 mod bundle;
+mod design;
 mod drivers;
 mod emulation;
 mod execution;
@@ -74,6 +75,11 @@ fn main() -> eframe::Result<()> {
         // PADLOOM_SNAPSHOT_PLAIN_MOUSE draws the mouse without its design.
         cfg.mouse_design = std::env::var("PADLOOM_SNAPSHOT_PLAIN_MOUSE").is_err();
         cfg.overlay.kbm_size = match view.as_str() { "overlay-kbm-small" => model::KbmSize::Small, "overlay-kbm-gaming" => model::KbmSize::Gaming, _ => model::KbmSize::Full };
+        // PADLOOM_SNAPSHOT_SKIN=name: that built-in controller skin, switched on.
+        if let Ok(skin) = std::env::var("PADLOOM_SNAPSHOT_SKIN") {
+            cfg.design.skin = skin;
+            cfg.design_on = true;
+        }
         // PADLOOM_SNAPSHOT_THEME=mode,accent[,glow], e.g. "Light,Green" or "Dark,Blue,White" (names as in Settings).
         if let Ok(t) = std::env::var("PADLOOM_SNAPSHOT_THEME") {
             let mut parts = t.split(',').map(str::trim);
