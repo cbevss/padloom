@@ -9,7 +9,8 @@ use eframe::egui::{self, Color32, RichText, Rounding, Stroke, vec2};
 use std::sync::atomic::Ordering;
 
 const HELP: &str = "Works like G Hub scripts: define OnEvent(event, arg) and use MoveMouseRelative, PressKey, ReleaseKey, PressMouseButton, IsMouseButtonPressed, Sleep, OutputLogMessage and the rest. \
-Controllers send CONTROLLER_BUTTON_PRESSED / RELEASED with the button name (A, B, X, Y, LB, RB, LT, RT, DPadUp...), and IsControllerButtonPressed(\"A\") and GetControllerAxis(\"LX\") read the pad.";
+Controllers send CONTROLLER_BUTTON_PRESSED / RELEASED with the button name (A, B, X, Y, LB, RB, LT, RT, DPadUp...), and IsControllerButtonPressed(\"A\") and GetControllerAxis(\"LX\") read the pad. \
+This works with Xbox, DualSense, DualSense Edge and DualShock 4 controllers; PlayStation names (Cross, Circle, Square, Triangle, L1, R1, L2, R2, Options, Touchpad, Mute) work as well, and GetControllerType() says which one is connected.";
 
 fn unique(list: &[ScriptDef], base: &str) -> String {
     let mut name = base.to_string();
@@ -34,7 +35,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.add(primary_button("+ New script")).clicked() {
                     let name = unique(&list, "New script");
-                    list.push(ScriptDef { name, code: "function OnEvent(event, arg)\n    if event == \"MOUSE_BUTTON_PRESSED\" and arg == 5 then\n        OutputLogMessage(\"Forward button\\n\")\n    end\nend\n".into() });
+                    list.push(ScriptDef { name, code: "function OnEvent(event, arg)\n    if event == \"MOUSE_BUTTON_PRESSED\" and arg == 5 then\n        OutputLogMessage(\"Forward button\\n\")\n    end\nend\n".into(), ..Default::default() });
                     sel = list.len() - 1;
                 }
                 if ui.add(ghost_button("Import file…")).on_hover_text(".lua or .txt").clicked() {
@@ -43,7 +44,7 @@ impl App {
                             Ok(bytes) => {
                                 let code = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n");
                                 let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-                                list.push(ScriptDef { name: unique(&list, &stem), code });
+                                list.push(ScriptDef { name: unique(&list, &stem), code, ..Default::default() });
                                 sel = list.len() - 1;
                             }
                             Err(e) => self.notify(format!("Could not read the file: {e}"), true),
@@ -55,7 +56,7 @@ impl App {
                     for p in super::script_library::PRESETS {
                         let r = ui.add(egui::Button::new(RichText::new(p.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(p.about);
                         if r.clicked() {
-                            list.push(ScriptDef { name: unique(&list, p.name), code: p.code.into() });
+                            list.push(ScriptDef { name: unique(&list, p.name), code: p.code.into(), ..Default::default() });
                             sel = list.len() - 1;
                             ui.close_menu();
                         }
@@ -67,7 +68,7 @@ impl App {
                     if let Ok(mut cb) = arboard_text() {
                         cb = cb.replace("\r\n", "\n");
                         if !cb.trim().is_empty() {
-                            list.push(ScriptDef { name: unique(&list, "Pasted script"), code: cb });
+                            list.push(ScriptDef { name: unique(&list, "Pasted script"), code: cb, ..Default::default() });
                             sel = list.len() - 1;
                         }
                     }
@@ -104,6 +105,7 @@ impl App {
             ui.add_space(8.0);
 
             let mut delete = false;
+            let mut wrong_key = false;
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let running = scripts::is_running(&list[sel].name);
@@ -129,6 +131,39 @@ impl App {
                     });
                 });
                 ui.add_space(6.0);
+                // A key, mouse button or controller button that starts the script and stops it again.
+                ui.horizontal(|ui| {
+                    ui.label("Start / stop with");
+                    let id = ui.id().with(("script-toggle", sel));
+                    let def = &mut list[sel];
+                    let mut vk = def.toggle_key.unwrap_or(0);
+                    if def.toggle_key.is_some() || self.cap.active() {
+                        if super::editor::key_field(ui, &mut self.cap, &mut vk, id) {
+                            if vk == 0x01 {
+                                wrong_key = true;
+                            } else {
+                                def.toggle_key = Some(vk);
+                            }
+                        }
+                    }
+                    if def.toggle_key.is_none() && !self.cap.active() && ui.add(ghost_button("Set key")).on_hover_text("Any key or mouse button except left click").clicked() {
+                        def.toggle_key = Some(0x77); // F8 until the key pressed next replaces it
+                        self.cap.start(id);
+                    }
+                    if def.toggle_key.is_some() && ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(pal().danger)).frame(false)).clicked() {
+                        def.toggle_key = None;
+                    }
+                    ui.add_space(12.0);
+                    ui.label("or controller button");
+                    egui::ComboBox::from_id_salt("script-toggle-pad").selected_text(def.toggle_pad.map_or("None", scripts::btn_name)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut def.toggle_pad, None, "None");
+                        for b in crate::model::Btn::ALL {
+                            ui.selectable_value(&mut def.toggle_pad, Some(b), scripts::btn_name(b));
+                        }
+                    });
+                });
+                ui.label(RichText::new("Press it in any app to start the script, and again to stop it. It does nothing while Padloom itself is in front.").size(12.0).color(pal().muted));
+                ui.add_space(6.0);
                 egui::ScrollArea::vertical().id_salt("script-code").max_height(380.0).show(ui, |ui| {
                     ui.add_enabled(
                         !running,
@@ -153,6 +188,9 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
             });
+            if wrong_key {
+                self.notify("Left click would start and stop the script on every click. Pick another key or mouse button.", true);
+            }
             if delete {
                 scripts::stop(&list[sel].name);
                 list.remove(sel);
@@ -161,6 +199,7 @@ impl App {
         });
 
         if list != before {
+            scripts::set_library(&list);
             if let Err(e) = storage::save_scripts(&list) {
                 self.notify(format!("Could not save scripts: {e}"), true);
             }

@@ -668,6 +668,7 @@ fn run(shared: Arc<Shared>) {
 
         let mut statuses = Vec::new();
         let mut first_snap = None;
+        let mut first_kind = "";
         // Skip Padloom's own virtual controllers so they never feed back into the mapping.
         let connected: Vec<GamepadId> = gilrs
             .gamepads()
@@ -750,6 +751,9 @@ fn run(shared: Arc<Shared>) {
                     pulse_rumble(&mut gilrs, id, strength);
                 }
             }
+            if first_snap.is_none() {
+                first_kind = crate::scripts::kind_name(kind, edge);
+            }
             first_snap.get_or_insert(snap);
             let mut mapped = false;
             if active {
@@ -778,7 +782,8 @@ fn run(shared: Arc<Shared>) {
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);
         }
-        crate::scripts::set_pad(first_snap);
+        crate::scripts::set_pad(first_snap, first_kind);
+        crate::scripts::poll_toggles(fg_padloom);
 
         // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
         // can still type and click in it.

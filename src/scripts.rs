@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 pub struct ScriptDef {
     pub name: String,
     pub code: String,
+    /// Key or mouse button that starts the script, and stops it when it is running.
+    pub toggle_key: Option<u16>,
+    /// Controller button that does the same.
+    pub toggle_pad: Option<Btn>,
 }
 
 /// Latest controller state, written by the engine each tick.
@@ -28,9 +32,63 @@ static PAD: Mutex<Option<PadSnapshot>> = Mutex::new(None);
 static ALLOWED: AtomicBool = AtomicBool::new(true);
 static RUNNING: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
 static LOGS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+/// Which controller the pad state comes from: "Xbox", "DualSense", "DualSense Edge", "DualShock 4"
+/// or "Switch". Empty with none connected.
+static PAD_KIND: Mutex<&'static str> = Mutex::new("");
+/// The saved scripts, for their start/stop buttons. Read from disk the first time it is needed.
+static LIBRARY: Mutex<Option<Vec<ScriptDef>>> = Mutex::new(None);
+/// Whether each start/stop button was down on the last look, by script name.
+static TOGGLE_WAS: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 
-pub fn set_pad(s: Option<PadSnapshot>) {
+/// Tells the start/stop buttons about a changed script list (the Scripts page calls it on every edit).
+pub fn set_library(list: &[ScriptDef]) {
+    *LIBRARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.to_vec());
+}
+
+/// Starts or stops scripts whose start/stop button has just been pressed. Called every engine
+/// tick. With `quiet` (Padloom itself in front) presses are only noted, so choosing the button
+/// doesn't run the script.
+pub fn poll_toggles(quiet: bool) {
+    let list = LIBRARY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(crate::storage::load_scripts).clone();
+    let pad = pad_snapshot();
+    let down = |vk: u16| if matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06) { crate::kbm::pressed(vk) || crate::platform::key_is_down(vk) } else { crate::platform::key_is_down(vk) };
+    for def in toggled(&list, &|vk| down(vk), &|b| pad.is_some_and(|p| p.buttons[b.index()]), quiet) {
+        if is_running(&def.name) { stop(&def.name) } else { start(&def) }
+    }
+}
+
+/// The scripts whose start/stop button went from up to down since the last call.
+fn toggled(list: &[ScriptDef], key: &dyn Fn(u16) -> bool, pad: &dyn Fn(Btn) -> bool, quiet: bool) -> Vec<ScriptDef> {
+    let mut was = TOGGLE_WAS.lock().unwrap_or_else(|e| e.into_inner());
+    let was = was.get_or_insert_with(HashMap::new);
+    was.retain(|name, _| list.iter().any(|d| &d.name == name));
+    let mut out = Vec::new();
+    for def in list.iter().filter(|d| d.toggle_key.is_some() || d.toggle_pad.is_some()) {
+        let now = def.toggle_key.is_some_and(key) || def.toggle_pad.is_some_and(pad);
+        // The first look never fires, so a button already held when it is chosen does nothing.
+        let before = was.insert(def.name.clone(), now).unwrap_or(now);
+        if now && !before && !quiet {
+            out.push(def.clone());
+        }
+    }
+    out
+}
+
+pub fn set_pad(s: Option<PadSnapshot>, kind: &'static str) {
     *PAD.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    *PAD_KIND.lock().unwrap_or_else(|e| e.into_inner()) = if s.is_some() { kind } else { "" };
+}
+
+/// What scripts call the controller in use.
+pub fn kind_name(kind: crate::model::ControllerKind, edge: bool) -> &'static str {
+    use crate::model::ControllerKind::*;
+    match kind {
+        PlayStation if edge => "DualSense Edge",
+        PlayStation => "DualSense",
+        PlayStation4 => "DualShock 4",
+        Nintendo => "Switch",
+        Xbox => "Xbox",
+    }
 }
 
 pub fn set_allowed(on: bool) {
@@ -203,6 +261,8 @@ fn btn_by_name(s: &str) -> Option<Btn> {
         "dpadleft" | "left" => Btn::DLeft,
         "dpadright" | "right" => Btn::DRight,
         "touchpad" => Btn::Touchpad,
+        // The DualSense mute button, the Xbox Share button, the Switch capture button.
+        "misc" | "mute" | "capture" | "xboxshare" => Btn::Misc1,
         _ => return None,
     })
 }
@@ -370,6 +430,8 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
     g.set("AbortMacro", lua.create_function(|_, ()| { crate::output::cancel_all(); Ok(()) })?)?;
     // Padloom extras for controllers.
     g.set("IsControllerButtonPressed", lua.create_function(|_, b: String| Ok(btn_by_name(&b).is_some_and(|b| pad().buttons[b.index()])))?)?;
+    g.set("IsControllerConnected", lua.create_function(|_, ()| Ok(pad_snapshot().is_some()))?)?;
+    g.set("GetControllerType", lua.create_function(|_, ()| Ok(*PAD_KIND.lock().unwrap_or_else(|e| e.into_inner())))?)?;
     g.set("GetControllerAxis", lua.create_function(|_, a: String| {
         let p = pad();
         Ok(match a.to_lowercase().as_str() {
@@ -439,9 +501,47 @@ mod tests {
     }
 
     #[test]
+    fn start_stop_button_fires_once_per_press() {
+        let def = |name: &str, key: Option<u16>, pad: Option<Btn>| ScriptDef { name: name.into(), code: String::new(), toggle_key: key, toggle_pad: pad };
+        let list = vec![def("toggle-k", Some(0x77), None), def("toggle-p", None, Some(Btn::LB)), def("toggle-none", None, None)];
+        let names = |key: bool, pad: bool, quiet: bool| toggled(&list, &|vk| key && vk == 0x77, &|b| pad && b == Btn::LB, quiet).into_iter().map(|d| d.name).collect::<Vec<_>>();
+        // Already held when first seen: nothing. Released, then pressed: once, and not again while held.
+        assert!(names(true, false, false).is_empty());
+        assert!(names(false, false, false).is_empty());
+        assert_eq!(names(true, false, false), vec!["toggle-k"]);
+        assert!(names(true, false, false).is_empty());
+        // A controller button works the same way, and each script only answers to its own.
+        assert_eq!(names(true, true, false), vec!["toggle-p"]);
+        // With Padloom in front a press is only noted, so it doesn't fire then or afterwards.
+        assert!(names(false, false, false).is_empty());
+        assert!(names(true, true, true).is_empty());
+        assert!(names(true, true, false).is_empty());
+    }
+
+    #[test]
+    fn scripts_know_every_controller() {
+        use crate::model::ControllerKind::*;
+        assert_eq!([kind_name(Xbox, false), kind_name(PlayStation, false), kind_name(PlayStation, true), kind_name(PlayStation4, false)], ["Xbox", "DualSense", "DualSense Edge", "DualShock 4"]);
+        // Every button has a name scripts can use, and that name finds the button again.
+        for b in Btn::ALL {
+            assert_eq!(btn_by_name(btn_name(b)), Some(b), "{b:?}");
+        }
+        // PlayStation names work too.
+        assert_eq!([btn_by_name("Cross"), btn_by_name("Triangle"), btn_by_name("L1"), btn_by_name("Options"), btn_by_name("PS"), btn_by_name("Mute")], [Some(Btn::A), Some(Btn::Y), Some(Btn::LB), Some(Btn::Start), Some(Btn::Guide), Some(Btn::Misc1)]);
+    }
+
+    #[test]
+    fn release_build_survives_script_errors() {
+        // Luau raises errors as C++ exceptions. With panic = "abort" one passing through a script
+        // function (Sleep being told to stop, say) closes the whole app.
+        let manifest = include_str!("../Cargo.toml");
+        assert!(!manifest.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("panic") && l.contains("abort")));
+    }
+
+    #[test]
     fn script_runs_and_stops() {
         set_allowed(false); // nothing reaches the real mouse or keyboard
-        let def = ScriptDef { name: "t".into(), code: "OutputLogMessage(\"hi %d\\n\", 5)\nfunction OnEvent(e) while true do end end".into() };
+        let def = ScriptDef { name: "t".into(), code: "OutputLogMessage(\"hi %d\\n\", 5)\nfunction OnEvent(e) while true do end end".into(), ..Default::default() };
         start(&def);
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(log("t"), vec!["hi 5".to_string()]);

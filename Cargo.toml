@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "padloom"
-version = "1.26.0"
+version = "1.26.1"
 edition = "2024"
 description = "Padloom - map game controllers to keyboard and mouse"
 build = "build.rs"
@@ -36,4 +36,5 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# No panic = "abort": the script engine (Luau) raises its errors as C++ exceptions, and with abort
+# any error a script function returns, stopping a script included, would close Padloom.
