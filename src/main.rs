@@ -9,6 +9,7 @@ mod hidhide;
 mod hidpad;
 mod icon;
 mod kbm;
+mod scripts;
 mod keys;
 mod lighting;
 mod mapping;

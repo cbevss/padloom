@@ -787,6 +787,8 @@ pub struct Config {
     pub input_glow: InputGlow,
     /// Skip Padloom's own stick dead zones (and the controller library's filter): sticks are read raw.
     pub raw_sticks: bool,
+    /// Rebinds, macros hotkeys and scripts only work while a game is the window in front.
+    pub only_in_game: bool,
     /// Send a virtual Xbox controller (needs the ViGEmBus driver) so turbo works on unbound buttons.
     pub virtual_pad: bool,
     /// PlayStation controllers show up as a virtual PS4 controller instead of an Xbox one.
@@ -1132,6 +1134,7 @@ impl Default for Config {
             macro_max_passes: 10_000,
             macro_max_secs: 600,
             raw_sticks: false,
+            only_in_game: false,
             virtual_pad: false,
             virtual_ps4: true,
             haptics: PadHaptics::default(),

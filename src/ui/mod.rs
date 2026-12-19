@@ -2,6 +2,7 @@ mod controller;
 mod editor;
 mod guide;
 mod intro;
+mod scripts_page;
 mod kbm_page;
 mod kbm_overlay;
 mod game_macros;
@@ -33,6 +34,7 @@ enum Page {
     Kbm,
     Profiles,
     Macros,
+    Scripts,
     GameMacros,
     Overlay,
     AutoSwitch,
@@ -111,6 +113,7 @@ impl SnapshotJob {
             "macros" => (Page::Macros, Element::Button(Btn::A)),
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
+            "scripts" => (Page::Scripts, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
@@ -322,7 +325,7 @@ impl App {
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
             let mut target = None;
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
+            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
@@ -1077,6 +1080,12 @@ impl App {
                     section_title(ui, "Input");
                     toggle_row(
                         ui,
+                        "Only in games",
+                        "Rebinds, macro hotkeys and scripts only work while a game is the window in front. Tab out and everything goes back to normal",
+                        &mut cfg.only_in_game,
+                    );
+                    toggle_row(
+                        ui,
                         "Turn off Padloom dead zone",
                         "Sticks are read raw: no Padloom dead zone or filtering, only the controller's own",
                         &mut cfg.raw_sticks,
@@ -1450,6 +1459,7 @@ impl eframe::App for App {
             Page::Kbm => self.kbm_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
+            Page::Scripts => self.scripts_page(ctx, &mut cfg),
             Page::GameMacros => self.game_macros_page(ctx, &mut cfg),
             Page::Overlay => self.overlay_page(ctx, &mut cfg, &status),
             Page::AutoSwitch => self.auto_page(ctx, &mut cfg, &status),
@@ -1512,6 +1522,9 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
                 p.line_segment([c + vec2(x0, y), c + vec2(7.0, y)], st);
             }
             p.add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -2.2), c + vec2(-7.0, 2.2), c + vec2(-3.6, 0.0)], col, Stroke::NONE));
+        }
+        Page::Scripts => {
+            p.text(c, egui::Align2::CENTER_CENTER, "{ }", egui::FontId::monospace(11.0), col);
         }
         Page::GameMacros => {
             let pts = [vec2(1.5, -8.0), vec2(-4.5, 1.0), vec2(0.5, 1.0), vec2(-1.5, 8.0), vec2(4.5, -1.0), vec2(-0.5, -1.0), vec2(1.5, -8.0)];

@@ -13,7 +13,16 @@ pub fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Lower-cased executable file name of the foreground window's process.
+/// Whether the window in front belongs to a game (an exe inside a game library folder).
+pub fn foreground_is_game() -> bool {
+    foreground_path().is_some_and(|p| game_from_path(&p).is_some())
+}
+
 pub fn foreground_exe() -> Option<String> {
+    foreground_path().and_then(|path| path.rsplit(['\\', '/']).next().map(|s| s.to_lowercase()))
+}
+
+fn foreground_path() -> Option<String> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
@@ -35,8 +44,7 @@ pub fn foreground_exe() -> Option<String> {
         if ok == 0 || len == 0 || len as usize > buf.len() {
             return None;
         }
-        let path = OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned();
-        path.rsplit(['\\', '/']).next().map(|s| s.to_lowercase())
+        Some(OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned())
     }
 }
 
@@ -313,6 +321,41 @@ pub fn open_profile_dialog(owner: isize) -> Option<std::path::PathBuf> {
 
 pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Images (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All files (*.*)\0*.*\0\0", "png")
+}
+
+/// Text currently on the clipboard.
+pub fn clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::*;
+    use windows_sys::Win32::System::Memory::*;
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let h = GetClipboardData(CF_UNICODETEXT);
+        let out = if h.is_null() {
+            None
+        } else {
+            let p = GlobalLock(h) as *const u16;
+            if p.is_null() {
+                None
+            } else {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+                GlobalUnlock(h);
+                Some(s)
+            }
+        };
+        CloseClipboard();
+        out
+    }
+}
+
+pub fn open_script_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Scripts (*.lua;*.txt)\0*.lua;*.txt\0All files (*.*)\0*.*\0\0", "lua")
 }
 
 pub fn save_padloom_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {

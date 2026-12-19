@@ -518,6 +518,7 @@ fn run(shared: Arc<Shared>) {
     let mut hot_prev: HashMap<String, bool> = HashMap::new();
     let mut hot_enabled = true;
     let mut fg_padloom = false;
+    let mut fg_game = false;
     let mut virt = Virtual::default();
     let mut kbm = crate::mapping::KbmRuntime::default();
     let mut hider = crate::hidhide::Hider::default();
@@ -571,6 +572,7 @@ fn run(shared: Arc<Shared>) {
             let fg = platform::foreground_exe();
             // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
             fg_padloom = fg.as_deref() == Some("padloom.exe");
+            fg_game = platform::foreground_is_game();
             if let Some(exe) = &fg {
                 if recent.front() != Some(exe) {
                     recent.retain(|e| e != exe);
@@ -590,13 +592,16 @@ fn run(shared: Arc<Shared>) {
             }
         }
 
-        if config.enabled != hot_enabled {
-            hot_enabled = config.enabled;
+        // "Only in games": rebinding pauses whenever something other than a game is in front.
+        let active = config.enabled && (!config.only_in_game || fg_game);
+        crate::scripts::set_allowed(active);
+        if active != hot_enabled {
+            hot_enabled = active;
             if !hot_enabled {
                 crate::output::cancel_all();
             }
         }
-        if config.enabled {
+        if active {
             let hot: Vec<MacroDef> = lock(&shared.macros).iter().filter(|m| m.hotkey.is_some()).cloned().collect();
             for m in hot {
                 let Some(vk) = m.hotkey else { continue };
@@ -622,7 +627,7 @@ fn run(shared: Arc<Shared>) {
         };
         let pname = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
 
-        if gen_now != last_gen || pname != last_profile || config.enabled != last_enabled {
+        if gen_now != last_gen || pname != last_profile || active != last_enabled {
             for rt in pads.values_mut() {
                 rt.release_all(&mut mux);
             }
@@ -636,10 +641,11 @@ fn run(shared: Arc<Shared>) {
             mux.release_all();
             last_gen = gen_now;
             last_profile = pname.clone();
-            last_enabled = config.enabled;
+            last_enabled = active;
         }
 
         let mut statuses = Vec::new();
+        let mut first_snap = None;
         // Skip Padloom's own virtual controllers so they never feed back into the mapping.
         let connected: Vec<GamepadId> = gilrs
             .gamepads()
@@ -700,8 +706,9 @@ fn run(shared: Arc<Shared>) {
                     pulse_rumble(&mut gilrs, id, strength);
                 }
             }
+            first_snap.get_or_insert(snap);
             let mut mapped = false;
-            if config.enabled {
+            if active {
                 if let Some(p) = &profile {
                     rt.tick(&snap, p, now, dt, &mut mux);
                     mapped = true;
@@ -726,12 +733,14 @@ fn run(shared: Arc<Shared>) {
         if let Some(p) = &profile {
             mux.tick_wheel(dt, p.wheel_rate);
         }
+        crate::scripts::set_pad(first_snap);
+
         // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
         // can still type and click in it.
         if switch_to != u8::MAX {
             kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_to));
         }
-        match (&profile, config.enabled) {
+        match (&profile, active) {
             (Some(p), true) => {
                 crate::kbm::set_bound(kbm.bound(p).into_iter(), !fg_padloom);
                 let fg = fg_padloom;
