@@ -26,6 +26,60 @@ const WHEEL_MS: u64 = 160;
 /// When the wheel last moved up and down, in ms on `clock` (0 = never).
 static WHEEL: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
+// One writer (the existing keyboard/mouse hook thread), independent script readers.
+// Each entry carries its sequence number so wraparound cannot replay stale data.
+const SLOT_CAP: usize = 256;
+static SLOT_LOG: [AtomicU64; SLOT_CAP] = [const { AtomicU64::new(0) }; SLOT_CAP];
+static SLOT_END: AtomicU64 = AtomicU64::new(0);
+static SLOT_USERS: AtomicU64 = AtomicU64::new(0);
+static SLOT_PART: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+fn slot_push(value: u64) {
+    let n = SLOT_END.load(Ordering::Relaxed);
+    SLOT_LOG[n as usize % SLOT_CAP].store((n << 2) | value, Ordering::Release);
+    SLOT_END.store(n + 1, Ordering::Release);
+}
+fn slot_input(value: u64, delta: i32) {
+    if SLOT_USERS.load(Ordering::Acquire) == 0 || !crate::scripts::allowed() {
+        SLOT_PART.store(0, Ordering::Relaxed);
+        return;
+    }
+    if value != 0 {
+        SLOT_PART.store(0, Ordering::Relaxed);
+        slot_push(value);
+    } else {
+        let total = SLOT_PART.load(Ordering::Relaxed) + delta;
+        SLOT_PART.store(total % 120, Ordering::Relaxed);
+        for _ in 0..(total / 120).abs() { slot_push(0); }
+    }
+}
+pub struct SlotReader(u64);
+impl SlotReader {
+    pub fn new() -> Self {
+        observe();
+        if SLOT_USERS.fetch_add(1, Ordering::AcqRel) == 0 {
+            SLOT_PART.store(0, Ordering::Relaxed);
+        }
+        Self(SLOT_END.load(Ordering::Acquire))
+    }
+    pub fn read(&mut self) -> Option<i32> {
+        let end = SLOT_END.load(Ordering::Acquire);
+        if !crate::scripts::allowed() || self.0 == end {
+            self.0 = end;
+            return None;
+        }
+        let entry = SLOT_LOG[self.0 as usize % SLOT_CAP].load(Ordering::Acquire);
+        if entry >> 2 != self.0 {
+            self.0 = SLOT_END.load(Ordering::Acquire).saturating_sub(SLOT_CAP as u64);
+            return Some(-1);
+        }
+        self.0 += 1;
+        Some((entry & 3) as i32)
+    }
+}
+impl Drop for SlotReader {
+    fn drop(&mut self) { SLOT_USERS.fetch_sub(1, Ordering::AcqRel); }
+}
+
 fn clock() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
@@ -108,6 +162,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != INJECT_TAG {
                 let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                if down && matches!(k.vkCode, 0x31 | 0x32) && !pressed(k.vkCode as u16) {
+                    slot_input((k.vkCode - 0x30) as u64, 0);
+                }
                 if swallow((k.vkCode & 0xFF) as usize, down) {
                     return 1;
                 }
@@ -126,6 +183,7 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if w as u32 == WM_MOUSEWHEEL {
                     let notch = (m.mouseData >> 16) as u16 as i16;
                     if notch != 0 {
+                        slot_input(0, i32::from(notch));
                         WHEEL[if notch > 0 { 0 } else { 1 }].store(clock(), Ordering::Relaxed);
                     }
                 }

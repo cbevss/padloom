@@ -484,6 +484,11 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
         });
     }
     let g = lua.globals();
+    // Lazy per-script cursor. Returns 1/2 for direct selection, 0 per wheel notch.
+    let mut slot_reader = None;
+    g.set("ReadSlotInput", lua.create_function_mut(move |_, ()| {
+        Ok(slot_reader.get_or_insert_with(crate::kbm::SlotReader::new).read())
+    })?)?;
     // Names from newer Lua that G Hub scripts may use and Luau spells differently.
     lua.load("load = load or loadstring\nmath.tointeger = math.tointeger or function(x) local n = tonumber(x) return n and n % 1 == 0 and n or nil end\nmath.type = math.type or function(x) return type(x) == 'number' and (x % 1 == 0 and 'integer' or 'float') or nil end").set_name("=padloom").exec()?;
     let primary = Arc::new(AtomicBool::new(false));
