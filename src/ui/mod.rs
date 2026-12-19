@@ -3,6 +3,7 @@ mod editor;
 mod guide;
 mod intro;
 mod scripts_page;
+mod script_library;
 mod kbm_page;
 mod kbm_overlay;
 mod game_macros;

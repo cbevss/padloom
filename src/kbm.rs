@@ -22,6 +22,9 @@ pub fn pressed(vk: u16) -> bool {
     PRESSED.get(vk as usize).is_some_and(|a| a.load(Ordering::Relaxed))
 }
 
+/// Set by the engine when the game in front runs as administrator and Padloom doesn't.
+pub static GAME_ADMIN: AtomicBool = AtomicBool::new(false);
+
 /// Starts watching keys and mouse buttons without hiding any (for the overlay).
 pub fn observe() {
     START.call_once(|| {
@@ -102,12 +105,24 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 fn run_hooks() {
     unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+        // Under game load a slow hook thread gets its hooks silently removed by Windows, which is what
+        // made rebinds and turbo stop mid-match. Run at top priority and re-hook every few seconds.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         let me = GetModuleHandleW(std::ptr::null());
-        let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), me, 0);
-        let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), me, 0);
+        let mut kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), me, 0);
+        let mut ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), me, 0);
+        SetTimer(std::ptr::null_mut(), 0, 2000, None);
         // Low-level hooks are called on this thread, so it has to keep pumping messages.
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER {
+                UnhookWindowsHookEx(kb);
+                UnhookWindowsHookEx(ms);
+                kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), me, 0);
+                ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), me, 0);
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

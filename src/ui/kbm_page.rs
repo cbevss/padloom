@@ -36,6 +36,10 @@ impl App {
             });
             ui.add_space(6.0);
             ui.label(RichText::new("Bound keys are hidden from games and do what you set instead. Nothing is rebound while Padloom is in front, so you can always type and click here.").size(12.0).color(pal().muted));
+            if crate::kbm::GAME_ADMIN.load(std::sync::atomic::Ordering::Relaxed) {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new("Your game runs as administrator, so Windows blocks keyboard and mouse rebinds in it. Close Padloom and open it with Run as administrator.").size(12.0).color(pal().danger)).wrap());
+            }
             ui.add_space(10.0);
 
             let set = &mut self.edit.sets[self.edit_set];

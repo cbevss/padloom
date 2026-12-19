@@ -48,6 +48,49 @@ fn foreground_path() -> Option<String> {
     }
 }
 
+fn process_elevated(h: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    unsafe {
+        let mut tok = std::ptr::null_mut();
+        if OpenProcessToken(h, TOKEN_QUERY, &mut tok) == 0 {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        let ok = GetTokenInformation(tok, TokenElevation, &mut e as *mut _ as *mut _, std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+        CloseHandle(tok);
+        ok != 0 && e.TokenIsElevated != 0
+    }
+}
+
+/// True when the window in front runs as administrator and Padloom doesn't. Windows then blocks
+/// Padloom's keyboard/mouse hooks and injected keys in that window.
+pub fn foreground_blocks_kbm() -> bool {
+    unsafe {
+        if process_elevated(GetCurrentProcess()) {
+            return false;
+        }
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            // Can't even look at it: that's what an elevated process looks like from here.
+            return true;
+        }
+        let r = process_elevated(h);
+        CloseHandle(h);
+        r
+    }
+}
+
 /// Folders games install into (lower case, backslashes).
 const GAME_DIRS: &[&str] = &[
     "\\steamapps\\common\\",

@@ -573,6 +573,9 @@ fn run(shared: Arc<Shared>) {
             // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
             fg_padloom = fg.as_deref() == Some("padloom.exe");
             fg_game = platform::foreground_is_game();
+            if fg_game {
+                crate::kbm::GAME_ADMIN.store(platform::foreground_blocks_kbm(), std::sync::atomic::Ordering::Relaxed);
+            }
             if let Some(exe) = &fg {
                 if recent.front() != Some(exe) {
                     recent.retain(|e| e != exe);

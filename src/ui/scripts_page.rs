@@ -50,6 +50,19 @@ impl App {
                         }
                     }
                 }
+                ui.menu_button("Library", |ui| {
+                    ui.set_min_width(300.0);
+                    for p in super::script_library::PRESETS {
+                        let r = ui.add(egui::Button::new(RichText::new(p.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(p.about);
+                        if r.clicked() {
+                            list.push(ScriptDef { name: unique(&list, p.name), code: p.code.into() });
+                            sel = list.len() - 1;
+                            ui.close_menu();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Ready-made scripts to start from");
                 if ui.add(ghost_button("Paste as new")).on_hover_text("Makes a script from what you've copied").clicked() {
                     if let Ok(mut cb) = arboard_text() {
                         cb = cb.replace("\r\n", "\n");
