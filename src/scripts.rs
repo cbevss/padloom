@@ -776,6 +776,13 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
 mod tests {
     use super::*;
 
+    /// Whether scripts may send input is one switch for the whole program, so tests that flip
+    /// it take turns.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn ghub_key_names() {
         assert_eq!(key_vk(&Value::String(Lua::new().create_string("lshift").unwrap())), Some(0xA0));
@@ -963,6 +970,7 @@ mod tests {
 
     #[test]
     fn a_hotkey_starts_and_shuts_down_a_real_script() {
+        let _alone = alone();
         set_allowed(false); // nothing reaches the real mouse or keyboard
         // The script holds a key and loops forever; only being stopped ends it.
         let def = ScriptDef { name: "hk-live".into(), code: "PressKey(\"a\")\nwhile true do Sleep(5) end".into(), hotkeys: vec![hk(&[], HotInput::Key(0x79))], mode: HotMode::Hold, ..Default::default() };
@@ -1118,6 +1126,7 @@ mod tests {
 
     #[test]
     fn a_restarted_script_starts_with_nothing_owed() {
+        let _alone = alone();
         set_allowed(true);
         // No pixel is ever due here, so nothing reaches the real mouse.
         let code = "local x0 = GetMouseRemainder()\nMoveMouseRelative(40, 0)\nlocal x1 = GetMouseRemainder()\nOutputLogMessage(\"%d %.1f %.1f\\n\", GetMousePrecision(), x0, x1)\nwhile true do Sleep(5) end";
@@ -1141,6 +1150,7 @@ mod tests {
 
     #[test]
     fn scripts_can_set_their_own_precision() {
+        let _alone = alone();
         set_allowed(false);
         let code = "OutputLogMessage(\"%d\\n\", GetMousePrecision())\nSetMousePrecision(1000)\nOutputLogMessage(\"%d\\n\", GetMousePrecision())\nSetMousePrecision(50)";
         start(&ScriptDef { name: "fine-set".into(), code: code.into(), ..Default::default() });
@@ -1153,6 +1163,7 @@ mod tests {
 
     #[test]
     fn script_runs_and_stops() {
+        let _alone = alone();
         set_allowed(false); // nothing reaches the real mouse or keyboard
         let def = ScriptDef { name: "t".into(), code: "OutputLogMessage(\"hi %d\\n\", 5)\nfunction OnEvent(e) while true do end end".into(), ..Default::default() };
         start(&def);
