@@ -30,8 +30,8 @@ fn summary(set: &Set, vk: u16, kind: ControllerKind) -> Option<String> {
 }
 
 impl App {
-    /// The plus after the set tabs: adds a set and goes to it. Says whether it did.
-    pub(super) fn add_set_button(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The plus after the set tabs: adds a set and takes this row to it. Says whether it did.
+    pub(super) fn add_set_button(&mut self, ui: &mut egui::Ui, kbm: bool) -> bool {
         if self.edit.shown_sets() >= SET_COUNT {
             return false;
         }
@@ -40,37 +40,39 @@ impl App {
             return false;
         }
         if let Some(i) = self.edit.add_set() {
-            self.edit_set = i;
-            self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
+            if kbm {
+                self.kbm_set = i;
+                self.shared.switch_kbm_set.store(i as u8, std::sync::atomic::Ordering::Release);
+            } else {
+                self.edit_set = i;
+                self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
+            }
         }
         true
     }
 
-    /// The key that moves on to the next set: shown as a chip, chosen by pressing it.
-    pub(super) fn set_cycle_ui(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
-        let id = egui::Id::new("set-cycle-pick");
+    /// A hotkey shown as a chip: click it, then press the button. With a × to clear it.
+    fn hotkey_chip(ui: &mut egui::Ui, id: egui::Id, slot: &mut Option<crate::scripts::Hotkey>) {
         let mut pick: Option<(crate::scripts::Picker, std::time::Instant)> = ui.data(|d| d.get_temp(id));
         if pick.as_ref().is_some_and(|p| p.1.elapsed().as_secs() >= 10) {
             pick = None;
         }
-        ui.add_space(8.0);
-        let text = match (&pick, &cfg.set_cycle) {
+        let text = match (&pick, &*slot) {
             (Some(_), _) => RichText::new("Press any button…").color(pal().accent),
-            (None, Some(hk)) => RichText::new(format!("Next set: {}", hk.label())).color(pal().text),
-            (None, None) => RichText::new("Set a key for next set").color(pal().muted),
+            (None, Some(hk)) => RichText::new(hk.label()).color(pal().text),
+            (None, None) => RichText::new("Set key").color(pal().muted),
         };
-        let chip = egui::Button::new(text).min_size(vec2(0.0, 28.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
-        let hint = "Click, then press a key, mouse button, controller button or trigger (hold Ctrl, Shift, Alt or Win first for a combination). Pressing it in any app moves on to the next set, and from the last back to the first.";
-        if ui.add(chip).on_hover_text(hint).clicked() {
+        let chip = egui::Button::new(text).min_size(vec2(0.0, 26.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+        if ui.add(chip).on_hover_text("Click, then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.").clicked() {
             pick = if pick.is_some() { None } else { Some((crate::scripts::Picker::default(), std::time::Instant::now())) };
         }
-        if pick.is_none() && cfg.set_cycle.is_some() && ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this key").clicked() {
-            cfg.set_cycle = None;
+        if pick.is_none() && slot.is_some() && ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this key").clicked() {
+            *slot = None;
         }
         if let Some((picker, _)) = &mut pick {
             let key = |vk: u16| crate::platform::key_is_down(vk);
             if let Some(hk) = picker.step(&crate::scripts::Inputs { key: &key, pad: crate::scripts::pad_snapshot() }) {
-                cfg.set_cycle = Some(hk);
+                *slot = Some(hk);
                 pick = None;
             }
             ui.ctx().request_repaint();
@@ -79,6 +81,93 @@ impl App {
             Some(p) => d.insert_temp(id, p.clone()),
             None => d.remove::<(crate::scripts::Picker, std::time::Instant)>(id),
         });
+    }
+
+    /// The cog after a row of sets, with that row's options; and a "Paused" chip while its pause key is on.
+    pub(super) fn row_gear(&mut self, ui: &mut egui::Ui, cfg: &mut Config, kbm: bool) {
+        let which = usize::from(kbm);
+        let what = if kbm { "keyboard and mouse" } else { "controller" };
+        let shown = self.edit.shown_sets();
+        let set_name = |i: usize, p: &Profile| match p.sets.get(i).map(|s| s.name.as_str()) {
+            Some(n) if !n.is_empty() => format!("{}  {n}", i + 1),
+            _ => format!("Set {}", i + 1),
+        };
+        ui.add_space(2.0);
+        let button = egui::Button::new("").min_size(vec2(32.0, 28.0)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
+        let recent = self.shared.status().recent_exes;
+        let row = if kbm { &mut cfg.kbm_row } else { &mut cfg.pad_row };
+        let menu = egui::menu::menu_custom_button(ui, button, |ui| {
+            ui.set_min_width(330.0);
+            ui.label(RichText::new(format!("Sets for the {what}")).family(semibold()).color(pal().text));
+            ui.add_space(6.0);
+            egui::Grid::new(("row-keys", kbm)).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("Next set").on_hover_text("Moves on to the next set, and from the last back to the first");
+                ui.horizontal(|ui| Self::hotkey_chip(ui, egui::Id::new(("row-cycle", kbm)), &mut row.cycle));
+                ui.end_row();
+                ui.label("Pause rebinds").on_hover_text("Stops every rebind in this row and lets go of held keys, toggles and turbo. Press it again to carry on.");
+                ui.horizontal(|ui| Self::hotkey_chip(ui, egui::Id::new(("row-pause", kbm)), &mut row.pause));
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("When I tab out").size(12.0).color(pal().muted));
+            ui.checkbox(&mut row.release_on_tab_out, "Let go of held keys, toggles and turbo");
+            ui.checkbox(&mut row.first_on_tab_out, "Go back to the first set");
+            ui.add_space(8.0);
+            ui.label(RichText::new("Games with their own set").size(12.0).color(pal().muted));
+            ui.label(RichText::new("The set comes on while the game is in front, and the one you were on comes back when you leave or close it.").size(12.0).color(pal().faint));
+            let mut drop = None;
+            for (i, g) in row.games.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&g.exe).color(pal().text));
+                    ui.label(RichText::new("→").color(pal().faint));
+                    g.set = g.set.min(shown as u8 - 1);
+                    ui.menu_button(set_name(g.set as usize, &self.edit), |ui| {
+                        for s in 0..shown {
+                            if ui.button(set_name(s, &self.edit)).clicked() {
+                                g.set = s as u8;
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this game").clicked() {
+                        drop = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = drop {
+                row.games.remove(i);
+            }
+            let current = if kbm { self.kbm_set } else { self.edit_set } as u8;
+            ui.menu_button(RichText::new("+ Add a game").color(pal().muted), |ui| {
+                let new: Vec<&String> = recent.iter().filter(|e| e.as_str() != "padloom.exe" && !row.games.iter().any(|g| g.exe.eq_ignore_ascii_case(e))).collect();
+                if new.is_empty() {
+                    ui.label(RichText::new("Open the game once, then come back: it will be listed here.").color(pal().faint));
+                }
+                for exe in new {
+                    if ui.button(exe).on_hover_text(format!("Use {} for this game", set_name(current as usize, &self.edit))).clicked() {
+                        row.games.push(GameSet { exe: exe.clone(), set: current });
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+        // The cog itself, drawn over the empty button.
+        let r = &menu.response;
+        let c = r.rect.center();
+        let col = if r.hovered() { pal().text } else { pal().muted };
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::TAU / 8.0;
+            let d = vec2(a.cos(), a.sin());
+            ui.painter().line_segment([c + d * 5.0, c + d * 8.0], Stroke::new(2.6_f32, col));
+        }
+        ui.painter().circle_stroke(c, 5.0, Stroke::new(2.0_f32, col));
+        menu.response.on_hover_text(format!("Options for the {what}'s sets"));
+        if self.shared.paused[which].load(std::sync::atomic::Ordering::Relaxed) {
+            let chip = egui::Button::new(RichText::new("Paused").color(pal().danger)).min_size(vec2(0.0, 28.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().danger)).rounding(Rounding::same(7.0));
+            if ui.add(chip).on_hover_text("This row's rebinds are paused by the pause key. Click, or press the key again, to carry on.").clicked() {
+                self.shared.paused[which].store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     pub(super) fn kbm_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
@@ -94,11 +183,12 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // Sets, same as on the Controller page: click to switch.
                 let shown = self.edit.shown_sets();
-                self.edit_set = self.edit_set.min(shown - 1);
+                let live_set = self.shared.status().kbm_set;
+                self.kbm_set = self.kbm_set.min(shown - 1);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for i in 0..shown {
-                        let sel = self.edit_set == i;
+                        let sel = self.kbm_set == i;
                         let s = &self.edit.sets[i];
                         let label = if s.name.is_empty() { format!("{}", i + 1) } else { format!("{}  {}", i + 1, s.name) };
                         let col = if sel { pal().text } else if s.keys.is_empty() && s.key_pad.is_empty() { pal().faint } else { pal().muted };
@@ -107,13 +197,17 @@ impl App {
                             .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0_f32, if sel { pal().accent } else { pal().border }))
                             .rounding(Rounding::same(7.0));
-                        if ui.add(btn).on_hover_text("Switch to this set (rename or remove sets on the Controller page)").clicked() {
-                            self.edit_set = i;
-                            self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
+                        let r = ui.add(btn);
+                        if live_set == i {
+                            ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
+                        }
+                        if r.on_hover_text("Switch the keyboard and mouse to this set. The controller keeps its own. Rename or remove sets on the Controller page.").clicked() {
+                            self.kbm_set = i;
+                            self.shared.switch_kbm_set.store(i as u8, std::sync::atomic::Ordering::Release);
                         }
                     }
-                    changed |= self.add_set_button(ui);
-                    self.set_cycle_ui(ui, cfg);
+                    changed |= self.add_set_button(ui, true);
+                    self.row_gear(ui, cfg, true);
                 });
                 ui.add_space(6.0);
                 ui.label(RichText::new("Bound keys are hidden from games and do what you set instead. Nothing is rebound while Padloom is in front, so you can always type and click here.").size(12.0).color(pal().muted));
@@ -123,7 +217,7 @@ impl App {
                 }
                 ui.add_space(10.0);
 
-                let set = &mut self.edit.sets[self.edit_set];
+                let set = &mut self.edit.sets[self.kbm_set];
                 let mut selected: Option<u16> = ui.data(|d| d.get_temp(sel_id));
                 if let Some(vk) = self.cap.take(add_id).filter(|v| *v != 0) {
                     selected = Some(vk);

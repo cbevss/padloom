@@ -59,6 +59,8 @@ pub struct App {
     page: Page,
     edit: Profile,
     edit_set: usize,
+    /// The set the Keyboard & mouse page is on: it keeps its own, apart from the controller's.
+    kbm_set: usize,
     selected: Element,
     selected_pad: usize,
     cap: Capture,
@@ -230,6 +232,7 @@ impl App {
             page: Page::Controller,
             edit,
             edit_set: 0,
+            kbm_set: 0,
             selected: Element::Button(Btn::A),
             selected_pad: 0,
             cap: Capture::default(),
@@ -304,6 +307,7 @@ impl App {
             self.edit = p;
             cfg.active_profile = name.to_string();
             self.edit_set = 0;
+            self.kbm_set = 0;
         }
     }
 
@@ -325,6 +329,10 @@ impl App {
                     ui.label(RichText::new("Controller mapper").size(11.5).color(pal().faint));
                 });
             });
+            if pal().festive {
+                let r = ui.cursor();
+                festive_lights(ui.painter(), egui::Rect::from_min_size(egui::pos2(r.left() + 4.0, r.top() + 4.0), vec2(ui.available_width() - 8.0, 16.0)));
+            }
             ui.add_space(26.0);
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
@@ -703,14 +711,15 @@ impl App {
                         if i + 1 == shown && shown > 1 && ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and everything bound in it").clicked() {
                             self.edit.remove_last_set();
                             self.edit_set = self.edit_set.min(shown - 2);
+                            self.kbm_set = self.kbm_set.min(shown - 2);
                             self.shared.switch_set.store(self.edit_set as u8, std::sync::atomic::Ordering::Release);
                             changed = true;
                             ui.close_menu();
                         }
                     });
                 }
-                changed |= self.add_set_button(ui);
-                self.set_cycle_ui(ui, cfg);
+                changed |= self.add_set_button(ui, false);
+                self.row_gear(ui, cfg, false);
                 ui.add_space(8.0);
                 ui.menu_button(RichText::new("Copy set to…").color(pal().muted), |ui| {
                     for i in (0..shown).filter(|i| *i != self.edit_set) {

@@ -822,12 +822,71 @@ pub struct AutoRule {
     pub profile: String,
 }
 
+/// A game that has its own set: the set comes on while the game is in front.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct GameSet {
+    /// The game's program, as in "game.exe".
+    pub exe: String,
+    pub set: u8,
+}
+
+/// Options for one row of sets (the controller's, or the keyboard and mouse's).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct RowCfg {
+    /// Moves on to the next set, back to the first after the last.
+    pub cycle: Option<crate::scripts::Hotkey>,
+    /// Pauses this row's rebinds, letting go of everything; pressed again, they come back.
+    pub pause: Option<crate::scripts::Hotkey>,
+    /// Lets go of held keys, toggles and turbo whenever a different app comes to the front.
+    pub release_on_tab_out: bool,
+    /// Goes back to the first set whenever a different app comes to the front.
+    pub first_on_tab_out: bool,
+    pub games: Vec<GameSet>,
+}
+
+impl RowCfg {
+    /// The set to switch to now that `front` is the app in front, if any. `memory` is the game
+    /// whose set is on and the set to go back to; the caller keeps it between calls.
+    pub fn game_switch(&self, front: Option<&str>, current: usize, memory: &mut Option<(String, u8)>) -> Option<u8> {
+        // Nothing known, or Padloom itself (you came to look at the settings): leave things be.
+        let front = front.filter(|f| !f.eq_ignore_ascii_case("padloom.exe"))?;
+        match self.games.iter().find(|g| g.exe.trim().eq_ignore_ascii_case(front)) {
+            // Still in the same game: it stays on whatever set you have moved to since.
+            Some(g) if memory.as_ref().is_some_and(|m| m.0.eq_ignore_ascii_case(&g.exe)) => None,
+            Some(g) => {
+                // Straight from one game to another, the set to go back to is still the first one's.
+                let back = memory.take().map_or(current as u8, |m| m.1);
+                *memory = Some((g.exe.clone(), back));
+                Some(g.set)
+            }
+            None => memory.take().map(|m| m.1),
+        }
+    }
+}
+
+impl Config {
+    /// Brings settings saved by an older version up to date.
+    pub fn migrate(&mut self) {
+        // 1.28.0 had one next-set key that moved both rows on.
+        if let Some(hk) = self.set_cycle.take() {
+            self.pad_row.cycle.get_or_insert(hk.clone());
+            self.kbm_row.cycle.get_or_insert(hk);
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
     pub active_profile: String,
-    /// A key, mouse button, controller button or trigger that moves on to the next set.
-    pub set_cycle: Option<crate::scripts::Hotkey>,
+    /// Options for the controller's row of sets, and for the keyboard and mouse's.
+    pub pad_row: RowCfg,
+    pub kbm_row: RowCfg,
+    /// How 1.28.0 saved its one next-set key. Read, moved into the rows, never written.
+    #[serde(skip_serializing)]
+    pub(crate) set_cycle: Option<crate::scripts::Hotkey>,
     pub enabled: bool,
     pub auto_switch: bool,
     pub rules: Vec<AutoRule>,
@@ -926,15 +985,18 @@ pub enum ThemeMode {
     Default,
     Dark,
     Light,
+    /// Pine green, red and gold, with a string of lights.
+    Christmas,
 }
 
 impl ThemeMode {
-    pub const ALL: [ThemeMode; 3] = [ThemeMode::Default, ThemeMode::Dark, ThemeMode::Light];
+    pub const ALL: [ThemeMode; 4] = [ThemeMode::Christmas, ThemeMode::Default, ThemeMode::Dark, ThemeMode::Light];
     pub fn label(self) -> &'static str {
         match self {
             ThemeMode::Default => "Graphite",
             ThemeMode::Dark => "Black",
             ThemeMode::Light => "Light",
+            ThemeMode::Christmas => "Christmas",
         }
     }
 }
@@ -1197,6 +1259,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             active_profile: "Default".into(),
+            pad_row: RowCfg::default(),
+            kbm_row: RowCfg::default(),
             set_cycle: None,
             enabled: true,
             auto_switch: true,
@@ -1274,9 +1338,35 @@ mod set_tests {
 
     #[test]
     fn the_cycle_key_is_saved() {
+        let key = |vk| crate::scripts::Hotkey { mods: vec![0x12], input: crate::scripts::HotInput::Key(vk) };
         let mut c = Config::default();
-        c.set_cycle = Some(crate::scripts::Hotkey { mods: vec![0x12], input: crate::scripts::HotInput::Key(0x78) });
+        c.pad_row = RowCfg { cycle: Some(key(0x78)), pause: Some(key(0x79)), release_on_tab_out: true, first_on_tab_out: true, games: vec![GameSet { exe: "game.exe".into(), set: 2 }] };
+        c.kbm_row.cycle = Some(key(0x7A));
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back.set_cycle, c.set_cycle);
+        assert_eq!((&back.pad_row, &back.kbm_row), (&c.pad_row, &c.kbm_row));
+        // 1.28.0's single key moves both rows on, as it did, and is not written again.
+        let mut old: Config = serde_json::from_str(r#"{"set_cycle":{"mods":[18],"input":{"Key":120}}}"#).unwrap();
+        old.migrate();
+        assert_eq!([old.pad_row.cycle.clone(), old.kbm_row.cycle.clone()], [Some(key(0x78)), Some(key(0x78))]);
+        assert!(!serde_json::to_string(&old).unwrap().contains("set_cycle"));
+    }
+
+    #[test]
+    fn a_game_brings_its_set_and_gives_the_old_one_back() {
+        let row = RowCfg { games: vec![GameSet { exe: "Game.exe".into(), set: 2 }, GameSet { exe: "other.exe".into(), set: 3 }], ..Default::default() };
+        let mut mem = None;
+        // Nothing to do in an app without a set.
+        assert_eq!(row.game_switch(Some("explorer.exe"), 0, &mut mem), None);
+        // The game comes to the front: its set. While it stays there, nothing more, even after cycling.
+        assert_eq!(row.game_switch(Some("game.exe"), 0, &mut mem), Some(2));
+        assert_eq!(row.game_switch(Some("game.exe"), 2, &mut mem), None);
+        assert_eq!(row.game_switch(Some("game.exe"), 1, &mut mem), None);
+        // Looking at Padloom, or not knowing what is in front, changes nothing.
+        assert_eq!(row.game_switch(Some("padloom.exe"), 1, &mut mem), None);
+        assert_eq!(row.game_switch(None, 1, &mut mem), None);
+        // Straight into another game, then out: back to the set from before the first game.
+        assert_eq!(row.game_switch(Some("other.exe"), 1, &mut mem), Some(3));
+        assert_eq!(row.game_switch(Some("explorer.exe"), 3, &mut mem), Some(0));
+        assert_eq!(row.game_switch(Some("explorer.exe"), 0, &mut mem), None);
     }
 }

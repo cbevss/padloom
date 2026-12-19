@@ -9,6 +9,8 @@ pub const BRAND_VIOLET: Color32 = Color32::from_rgb(0x7C, 0x6C, 0xFF);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Palette {
     pub light: bool,
+    /// The Christmas theme: its own red, and a string of lights in the sidebar.
+    pub festive: bool,
     pub bg: Color32,
     pub sidebar: Color32,
     pub card: Color32,
@@ -54,6 +56,7 @@ impl Palette {
     /// Graphite: neutral greys, the sidebar a step darker to anchor the window.
     pub const DEFAULT: Palette = Palette {
         light: false,
+        festive: false,
         bg: rgb(0x12, 0x13, 0x14),
         sidebar: rgb(0x0D, 0x0E, 0x0F),
         card: rgb(0x18, 0x19, 0x1B),
@@ -105,6 +108,31 @@ impl Palette {
         ..Palette::DEFAULT
     };
 
+    /// Christmas: pine greens, with gold where the others have teal.
+    const CHRISTMAS: Palette = Palette {
+        light: false,
+        festive: true,
+        bg: rgb(0x0E, 0x17, 0x13),
+        sidebar: rgb(0x09, 0x10, 0x0D),
+        card: rgb(0x14, 0x20, 0x1A),
+        card_hi: rgb(0x1B, 0x2A, 0x22),
+        border: rgb(0x26, 0x38, 0x2E),
+        text: rgb(0xF1, 0xEE, 0xE6),
+        muted: rgb(0xA3, 0xB0, 0xA6),
+        faint: rgb(0x6B, 0x7A, 0x70),
+        hover: rgb(0x22, 0x33, 0x2A),
+        hover_stroke: rgb(0x36, 0x4C, 0x40),
+        inset: rgb(0x0B, 0x13, 0x0F),
+        row: rgb(0x11, 0x1B, 0x16),
+        extreme: rgb(0x08, 0x0E, 0x0B),
+        toggle_off: rgb(0x33, 0x45, 0x3A),
+        capture: rgb(0x2A, 0x22, 0x10),
+        chip: rgb(0x17, 0x24, 0x1D),
+        raised: rgb(0x20, 0x30, 0x27),
+        teal: rgb(0xE9, 0xBC, 0x52),
+        ..Palette::DEFAULT
+    };
+
     const LIGHT: Palette = Palette {
         light: true,
         bg: rgb(0xF4, 0xF5, 0xF8),
@@ -137,9 +165,11 @@ impl Palette {
             ThemeMode::Default => Palette::DEFAULT,
             ThemeMode::Dark => Palette::DARK,
             ThemeMode::Light => Palette::LIGHT,
+            ThemeMode::Christmas => Palette::CHRISTMAS,
         };
         let [r, g, b] = accent.rgb(p.light);
-        p.accent = rgb(r, g, b);
+        // Christmas brings its own red instead of the accent colour.
+        p.accent = if p.festive { rgb(0xD8, 0x3A, 0x3F) } else { rgb(r, g, b) };
         p.accent_dim = if p.light {
             lerp_color(p.card, p.accent, 0.18)
         } else {
@@ -155,6 +185,23 @@ impl Palette {
             InputGlow::White => Color32::WHITE,
         };
         p
+    }
+}
+
+/// A string of Christmas lights hung across `rect`, for the festive theme. Still shapes only:
+/// nothing moves and no repaint is asked for, so it costs nothing while the window is idle.
+pub fn festive_lights(p: &egui::Painter, rect: egui::Rect) {
+    const BULBS: usize = 9;
+    const COLOURS: [Color32; 4] = [rgb(0xE5, 0x48, 0x4D), rgb(0xE9, 0xBC, 0x52), rgb(0x46, 0xC2, 0x7E), rgb(0x5B, 0x9C, 0xF0)];
+    // The wire sags between its ends.
+    let at = |t: f32| egui::pos2(egui::lerp(rect.left()..=rect.right(), t), rect.top() + rect.height() * 0.55 * (1.0 - (2.0 * t - 1.0).powi(2)));
+    let wire: Vec<egui::Pos2> = (0..=24).map(|i| at(i as f32 / 24.0)).collect();
+    p.add(egui::Shape::line(wire, Stroke::new(1.0_f32, rgb(0x3A, 0x4A, 0x40))));
+    for i in 0..BULBS {
+        let c = at((i as f32 + 0.5) / BULBS as f32) + egui::vec2(0.0, 4.0);
+        let colour = COLOURS[i % COLOURS.len()];
+        p.circle_filled(c, 5.5, colour.gamma_multiply(0.22));
+        p.circle_filled(c, 3.0, colour);
     }
 }
 
@@ -464,5 +511,9 @@ mod tests {
         assert_eq!(p.glow, p.accent);
         assert_ne!(p.on_accent, Color32::WHITE, "dark text on a bright accent");
         assert_eq!(Palette::build(ThemeMode::Dark, AccentColour::Blue, InputGlow::White).glow, Color32::WHITE);
+        // Christmas keeps its red whatever the accent, and only it is festive.
+        let (a, b) = (Palette::build(ThemeMode::Christmas, AccentColour::Blue, InputGlow::MatchAccent), Palette::build(ThemeMode::Christmas, AccentColour::Green, InputGlow::MatchAccent));
+        assert!(a.festive && a.accent == b.accent && a.glow == a.accent);
+        assert!(ThemeMode::ALL.iter().all(|m| Palette::build(*m, AccentColour::Violet, InputGlow::White).festive == (*m == ThemeMode::Christmas)));
     }
 }

@@ -36,10 +36,9 @@ pub(crate) fn write_atomic(path: &PathBuf, data: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn load_config() -> Config {
-    std::fs::read(root().join("config.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let mut c: Config = std::fs::read(root().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    c.migrate();
+    c
 }
 
 pub fn save_config(c: &Config) -> Result<(), String> {

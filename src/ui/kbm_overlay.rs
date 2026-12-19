@@ -107,14 +107,40 @@ fn extent(keys: &[Key]) -> (f32, f32) {
     keys.iter().fold((0.0, 0.0), |(w, h), k| (f32::max(w, k.x + k.w), f32::max(h, k.y + k.h)))
 }
 
-/// The mouse takes this many key units beside a five-row keyboard.
+/// The mouse takes this many key units beside a five-row keyboard, when its picture can't be read.
 const MOUSE_UNITS: f32 = 3.8;
+/// The space between the keyboard and the mouse, in key units.
+const MOUSE_GAP: f32 = 0.4;
+
+/// How many key units the mouse takes beside a keyboard `h_units` tall: the gap, then just the
+/// width of the picture in use, so nothing hangs out past the mouse.
+fn mouse_units(h_units: f32) -> f32 {
+    crate::mice::start();
+    let pic = crate::mice::current().shown(crate::mice::design());
+    match mouse_art(pic) {
+        Some(art) => {
+            let (w, h) = art.base.dimensions();
+            // mouse_rect fills 97% of the height and at most 92% of the width.
+            MOUSE_GAP + h_units * 0.97 * w as f32 / h as f32 / 0.92
+        }
+        None => MOUSE_UNITS * h_units / 5.0,
+    }
+}
+
+/// The size the keyboard and mouse are drawn at inside a space of `avail`.
+pub fn fit(avail: egui::Vec2, size: KbmSize) -> egui::Vec2 {
+    let (row_w, rows_h) = extent(&keys(size));
+    let h_units = rows_h.max(3.0);
+    let units_w = row_w + mouse_units(h_units);
+    let unit = (avail.x / units_w).min(avail.y / h_units);
+    vec2(unit * units_w, unit * h_units)
+}
 
 /// Width over height of a layout with its mouse, for giving it the right amount of room.
 pub fn aspect(size: KbmSize) -> f32 {
     let (w, h) = extent(&keys(size));
     let h = h.max(3.0);
-    (w + MOUSE_UNITS * h / 5.0) / h
+    (w + mouse_units(h)) / h
 }
 
 /// Same greys as the controller pictures.
@@ -371,7 +397,7 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
     let (row_w, rows_h) = extent(&keys);
     // The mouse is never shorter than three rows, so it stays mouse-shaped on small layouts.
     let h_units = rows_h.max(3.0);
-    let mouse_w = MOUSE_UNITS * h_units / 5.0;
+    let mouse_w = mouse_units(h_units);
     let units_w = row_w + mouse_w;
     let unit = (rect.width() / units_w).min(rect.height() / h_units);
     let total = vec2(unit * units_w, unit * h_units);
@@ -412,7 +438,7 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
         cap(&p, r, k.label, down(k.vk), glow, unit);
         spot(r.shrink(unit * 0.055), k.vk, i, unit * 0.17, None);
     }
-    let m = Rect::from_min_size(pos2(origin.x + unit * (row_w + 0.4), origin.y), vec2(unit * (mouse_w - 0.4), total.y));
+    let m = Rect::from_min_size(pos2(origin.x + unit * (row_w + MOUSE_GAP), origin.y), vec2(unit * (mouse_w - MOUSE_GAP), total.y));
     if let Some(vk) = mouse(ui, &p, m, model, down, &crate::mice::extra_down, glow, pick) {
         clicked = Some(vk);
     }

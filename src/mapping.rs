@@ -322,6 +322,12 @@ pub struct SetState {
 }
 
 impl SetState {
+    /// Forgets sets that are only on for now (held, or toggled on), leaving the one switched to.
+    pub fn drop_temporary(&mut self) {
+        self.held.clear();
+        self.toggled = None;
+    }
+
     pub fn current(&self) -> usize {
         let s = self.held.last().copied().or(self.toggled).unwrap_or(self.base);
         (s as usize).min(SET_COUNT - 1)
@@ -571,6 +577,7 @@ impl KbmRuntime {
         for v in self.keys.values_mut() {
             v.force_release(&mut ctx);
         }
+        self.sets.drop_temporary();
     }
 }
 
@@ -795,7 +802,7 @@ impl PadRuntime {
                 v.force_release(&mut ctx);
             }
         }
-        self.sets.held.clear();
+        self.sets.drop_temporary();
         self.mouse_acc = [0.0; 2];
         self.scroll_acc = [[0.0; 2]; 2];
     }

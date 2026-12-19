@@ -44,6 +44,8 @@ pub struct Status {
     pub recent_exes: Vec<String>,
     pub error: Option<String>,
     pub running: bool,
+    /// The set the keyboard and mouse are on.
+    pub kbm_set: usize,
     /// Virtual controller state, shown in Settings.
     pub virt: VirtState,
     /// Whether the real controllers are hidden from games (via HidHide).
@@ -72,6 +74,60 @@ pub struct Shared {
     pub generation: AtomicU64,
     /// Set by clicking a set number: every controller switches to it. u8::MAX = nothing asked.
     pub switch_set: std::sync::atomic::AtomicU8,
+    /// The same for the keyboard and mouse, which keep their own set.
+    pub switch_kbm_set: std::sync::atomic::AtomicU8,
+    /// Rebinds paused by the pause key: the controller's, and the keyboard and mouse's.
+    pub paused: [AtomicBool; 2],
+}
+
+/// What one row of sets remembers between looks.
+#[derive(Default)]
+pub struct RowState {
+    cycle_was: Option<bool>,
+    pause_was: Option<bool>,
+    /// The game whose set is on, and the set to go back to.
+    game: Option<(String, u8)>,
+    front: Option<String>,
+    was_paused: bool,
+}
+
+/// What a row of sets should do this tick.
+#[derive(Default, PartialEq, Debug)]
+pub struct RowAct {
+    pub switch: Option<u8>,
+    pub toggle_pause: bool,
+    /// Let go of everything held, toggled or on turbo.
+    pub release: bool,
+}
+
+impl crate::model::RowCfg {
+    /// `quiet` is Padloom itself being in front; `active` is mapping being on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide(&self, inp: &crate::scripts::Inputs, quiet: bool, active: bool, current: usize, count: usize, front: Option<&str>, front_changed: bool, st: &mut RowState) -> RowAct {
+        let mut act = RowAct::default();
+        // A different app in front: let go, and back to the first set, if asked.
+        if front_changed && front.is_some_and(|f| !f.eq_ignore_ascii_case("padloom.exe")) {
+            act.release = self.release_on_tab_out;
+            if self.first_on_tab_out {
+                act.switch = Some(0);
+                st.game = None;
+            }
+        }
+        // A game with its own set wins over going back to the first.
+        if let Some(set) = self.game_switch(front, act.switch.map_or(current, usize::from), &mut st.game) {
+            act.switch = Some(set);
+        }
+        match &self.cycle {
+            Some(hk) if crate::scripts::just_pressed(hk, inp, quiet || !active, &mut st.cycle_was) => act.switch = Some(((current + 1) % count.max(1)) as u8),
+            Some(_) => {}
+            None => st.cycle_was = None,
+        }
+        match &self.pause {
+            Some(hk) => act.toggle_pause = crate::scripts::just_pressed(hk, inp, quiet, &mut st.pause_was),
+            None => st.pause_was = None,
+        }
+        act
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -90,6 +146,8 @@ impl Shared {
             test_vibration: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             switch_set: std::sync::atomic::AtomicU8::new(u8::MAX),
+            switch_kbm_set: std::sync::atomic::AtomicU8::new(u8::MAX),
+            paused: [AtomicBool::new(false), AtomicBool::new(false)],
         })
     }
 
@@ -536,7 +594,9 @@ fn run(shared: Arc<Shared>) {
     // Keyboard/mouse hotkeys for saved macros: previous key state, and macros currently playing.
     let mut hot_prev: HashMap<String, bool> = HashMap::new();
     // Whether the set cycle key was down on the last look.
-    let mut cycle_was: Option<bool> = None;
+    let mut rows: [RowState; 2] = Default::default();
+    // The app in front, as last looked up.
+    let mut front_exe: Option<String> = None;
     let mut hot_enabled = true;
     let mut fg_padloom = false;
     let mut fg_game = false;
@@ -591,6 +651,7 @@ fn run(shared: Arc<Shared>) {
         if now_i.duration_since(fg_check) >= Duration::from_millis(300) {
             fg_check = now_i;
             let fg = platform::foreground_exe();
+            front_exe = fg.clone();
             // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
             fg_padloom = fg.as_deref() == Some("padloom.exe");
             fg_game = platform::foreground_is_game();
@@ -699,13 +760,15 @@ fn run(shared: Arc<Shared>) {
             });
         }
         // Directly read controllers have no disconnect event, so let go of any that have gone.
-        let switch_kbm = shared.switch_set.load(Ordering::Acquire);
+        let switch_kbm = shared.switch_kbm_set.swap(u8::MAX, Ordering::AcqRel);
+        if switch_kbm != u8::MAX {
+            kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_kbm));
+        }
+        let pad_paused = shared.paused[0].load(Ordering::Relaxed);
+        let kbm_paused = shared.paused[1].load(Ordering::Relaxed);
         // Keys that stand in for controller inputs press them on the first controller, so they do
         // whatever those inputs are bound to. With no controller connected a stand-in takes its place.
-        if let (Some(p), true) = (&profile, active) {
-            if switch_kbm != u8::MAX {
-                kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_kbm));
-            }
+        if let (Some(p), true) = (&profile, active && !kbm_paused) {
             if kbm.has_pad_keys(p) {
                 if inputs.is_empty() {
                     inputs.push(PadInput { id: KEY_PAD, name: "Keyboard & mouse".into(), vendor: None, product: None, snap: PadSnapshot::default(), extra_pressed: Vec::new(), raw_pressed: Vec::new() });
@@ -758,7 +821,7 @@ fn run(shared: Arc<Shared>) {
             }
             first_snap.get_or_insert(snap);
             let mut mapped = false;
-            if active {
+            if active && !pad_paused {
                 if let Some(p) = &profile {
                     rt.tick(&snap, p, now, dt, &mut mux);
                     mapped = true;
@@ -786,26 +849,47 @@ fn run(shared: Arc<Shared>) {
         }
         crate::scripts::set_pad(first_snap, first_kind);
         crate::scripts::poll_hotkeys(fg_padloom);
-        // The set cycle key: on to the next set, back to the first after the last.
-        match (&config.set_cycle, &profile) {
-            (Some(hk), Some(p)) => {
+        // Each row of sets (the controller's, the keyboard and mouse's) has its own next-set key,
+        // pause key, games and tab-out rules.
+        {
+            let wanted = [&config.pad_row, &config.kbm_row].iter().any(|r| r.cycle.is_some() || r.pause.is_some());
+            if wanted {
                 crate::kbm::observe();
-                let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
-                let inp = crate::scripts::Inputs { key: &key, pad: first_snap };
-                if crate::scripts::just_pressed(hk, &inp, fg_padloom || !active, &mut cycle_was) {
-                    let current = statuses.first().map_or(kbm.sets.current(), |s| s.set);
-                    shared.switch_set.store(p.next_set(current), Ordering::Release);
-                }
             }
-            _ => cycle_was = None,
+            let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
+            let inp = crate::scripts::Inputs { key: &key, pad: first_snap };
+            for (i, row) in [&config.pad_row, &config.kbm_row].into_iter().enumerate() {
+                let is_kbm = i == 1;
+                let st = &mut rows[i];
+                let switch = if is_kbm { &shared.switch_kbm_set } else { &shared.switch_set };
+                let current = if is_kbm { kbm.sets.current() } else { statuses.first().map_or(0, |s| s.set) };
+                let count = profile.as_ref().map_or(1, |p| p.shown_sets());
+                let front_changed = st.front != front_exe;
+                st.front.clone_from(&front_exe);
+                let act = row.decide(&inp, fg_padloom, active, current, count, front_exe.as_deref(), front_changed, st);
+                if let Some(set) = act.switch {
+                    switch.store(set, Ordering::Release);
+                }
+                if act.toggle_pause {
+                    shared.paused[i].fetch_xor(true, Ordering::AcqRel);
+                }
+                let paused = shared.paused[i].load(Ordering::Relaxed);
+                if act.release || (paused && !st.was_paused) {
+                    if is_kbm {
+                        kbm.release_all(&mut mux);
+                    } else {
+                        for rt in pads.values_mut() {
+                            rt.release_all(&mut mux);
+                        }
+                    }
+                }
+                st.was_paused = paused;
+            }
         }
 
         // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
         // can still type and click in it.
-        if switch_to != u8::MAX && !(active && profile.is_some()) {
-            kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_to));
-        }
-        match (&profile, active) {
+        match (&profile, active && !kbm_paused) {
             (Some(p), true) => {
                 crate::kbm::set_bound(kbm.bound(p).into_iter(), !fg_padloom);
                 let fg = fg_padloom;
@@ -837,6 +921,7 @@ fn run(shared: Arc<Shared>) {
             let mut st = lock(&shared.status);
             st.pads = statuses;
             st.effective_profile = pname;
+            st.kbm_set = kbm.sets.current();
             st.auto_matched = auto_matched.clone();
             st.recent_exes = recent.iter().cloned().collect();
             st.virt = virt.state(config.virtual_pad);
@@ -938,5 +1023,73 @@ mod hardware {
         assert_eq!(w.connected(), 1, "the controller took the report");
         w.shutdown();
         assert_eq!(w.connected(), 0, "and was let go");
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+    use crate::model::{GameSet, RowCfg};
+    use crate::scripts::{HotInput, Hotkey, Inputs};
+
+    fn key(vk: u16) -> Option<Hotkey> {
+        Some(Hotkey { mods: Vec::new(), input: HotInput::Key(vk) })
+    }
+    /// One look at the row with these keys held and this app in front.
+    fn look(row: &RowCfg, st: &mut RowState, keys: &[u16], front: &str, current: usize, quiet: bool, active: bool) -> RowAct {
+        let down = |vk: u16| keys.contains(&vk);
+        let changed = st.front.as_deref() != Some(front);
+        st.front = Some(front.to_string());
+        row.decide(&Inputs { key: &down, pad: None }, quiet, active, current, 3, Some(front), changed, st)
+    }
+
+    #[test]
+    fn next_set_key_cycles_and_wraps_once_per_press() {
+        let row = RowCfg { cycle: key(0x78), ..Default::default() };
+        let mut st = RowState::default();
+        assert_eq!(look(&row, &mut st, &[], "game.exe", 0, false, true), RowAct::default());
+        assert_eq!(look(&row, &mut st, &[0x78], "game.exe", 0, false, true).switch, Some(1));
+        assert_eq!(look(&row, &mut st, &[0x78], "game.exe", 1, false, true).switch, None);
+        look(&row, &mut st, &[], "game.exe", 1, false, true);
+        assert_eq!(look(&row, &mut st, &[0x78], "game.exe", 2, false, true).switch, Some(0));
+        // Not with mapping off, and not while Padloom is in front.
+        look(&row, &mut st, &[], "game.exe", 0, false, true);
+        assert_eq!(look(&row, &mut st, &[0x78], "game.exe", 0, false, false).switch, None);
+        look(&row, &mut st, &[], "game.exe", 0, false, true);
+        assert_eq!(look(&row, &mut st, &[0x78], "padloom.exe", 0, true, true).switch, None);
+    }
+
+    #[test]
+    fn each_row_answers_only_to_its_own_keys() {
+        let (pad, kbm) = (RowCfg { cycle: key(0x78), pause: key(0x79), ..Default::default() }, RowCfg { cycle: key(0x7A), ..Default::default() });
+        let (mut a, mut b) = (RowState::default(), RowState::default());
+        look(&pad, &mut a, &[], "game.exe", 0, false, true);
+        look(&kbm, &mut b, &[], "game.exe", 0, false, true);
+        // The keyboard row's key moves only the keyboard row on.
+        assert_eq!(look(&pad, &mut a, &[0x7A], "game.exe", 0, false, true), RowAct::default());
+        assert_eq!(look(&kbm, &mut b, &[0x7A], "game.exe", 0, false, true).switch, Some(1));
+        // The pause key flips once per press, and works with mapping off too.
+        look(&pad, &mut a, &[], "game.exe", 0, false, true);
+        assert!(look(&pad, &mut a, &[0x79], "game.exe", 0, false, false).toggle_pause);
+        assert!(!look(&pad, &mut a, &[0x79], "game.exe", 0, false, false).toggle_pause);
+    }
+
+    #[test]
+    fn tabbing_out_lets_go_and_games_bring_their_set() {
+        let row = RowCfg { release_on_tab_out: true, first_on_tab_out: true, games: vec![GameSet { exe: "game.exe".into(), set: 2 }], ..Default::default() };
+        let mut st = RowState::default();
+        // Into the game: everything is let go, and its set comes on rather than the first.
+        assert_eq!(look(&row, &mut st, &[], "game.exe", 1, false, true), RowAct { switch: Some(2), toggle_pause: false, release: true });
+        // Staying there does nothing.
+        assert_eq!(look(&row, &mut st, &[], "game.exe", 2, false, true), RowAct::default());
+        // Over to Padloom: nothing is let go or switched, so you can look at what you were on.
+        assert_eq!(look(&row, &mut st, &[], "padloom.exe", 2, true, true), RowAct::default());
+        // Out to the desktop: let go, back to the first set.
+        assert_eq!(look(&row, &mut st, &[], "explorer.exe", 2, false, true), RowAct { switch: Some(0), toggle_pause: false, release: true });
+        // Without the options, tabbing out changes nothing.
+        let plain = RowCfg::default();
+        let mut st = RowState::default();
+        look(&plain, &mut st, &[], "game.exe", 1, false, true);
+        assert_eq!(look(&plain, &mut st, &[], "explorer.exe", 1, false, true), RowAct::default());
     }
 }

@@ -58,6 +58,12 @@ fn geometry_path() -> std::path::PathBuf {
     storage::root().join("overlay.json")
 }
 
+/// The size to shrink the window to so it hugs its picture, if it is noticeably bigger.
+fn hug(window: Vec2, tight: Vec2) -> Option<Vec2> {
+    let tight = Vec2::new(tight.x.ceil().max(120.0), tight.y.ceil().max(80.0));
+    (window.x - tight.x > 1.5 || window.y - tight.y > 1.5).then(|| tight.min(window))
+}
+
 fn usable(p: &Place) -> bool {
     p.size[0] >= 120.0 && p.size[1] >= 80.0
 }
@@ -205,6 +211,8 @@ impl OverlayApp {
         if mtime != self.config_mtime {
             self.config_mtime = mtime;
             self.config = storage::load_config();
+            // The overlay is its own process: it has to be told the mouse design setting too.
+            crate::mice::set_design(self.config.mouse_design);
         }
     }
 }
@@ -290,6 +298,17 @@ impl eframe::App for OverlayApp {
             if now != *self.geometry.place(kbm) && usable(&now) {
                 *self.geometry.place(kbm) = now;
                 self.geometry_changed = Some(Instant::now());
+            }
+        }
+        // While it can be moved, the frame hugs the keyboard and mouse: once a resize has come to
+        // rest, the window gives up whatever space is left over beside or above them.
+        if kbm && self.mode == Mode::Edit && self.settling.is_none() && self.geometry_changed.is_none() && !crate::platform::key_is_down(0x01) {
+            if let Some(inner) = inner {
+                let tight = super::kbm_overlay::fit(inner.size() - Vec2::splat(12.0), o.kbm_size) + Vec2::splat(12.0);
+                if let Some(size) = hug(inner.size(), tight) {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                    self.settling = Some(Instant::now());
+                }
             }
         }
         if self.geometry_changed.is_some_and(|t| t.elapsed() > Duration::from_millis(600)) {
@@ -586,6 +605,22 @@ mod tests {
         assert_eq!(auto_choice(true, true, false, long), None);
         // Not again straight after a change.
         assert_eq!(auto_choice(false, true, false, Duration::from_millis(100)), None);
+    }
+
+    #[test]
+    fn the_frame_hugs_the_keyboard_and_mouse() {
+        // Space left over beside the mouse is given up; a window that already fits is left alone.
+        assert_eq!(hug(Vec2::new(620.0, 230.0), Vec2::new(468.2, 230.0)), Some(Vec2::new(469.0, 230.0)));
+        assert_eq!(hug(Vec2::new(469.0, 230.0), Vec2::new(468.2, 230.0)), None);
+        assert_eq!(hug(Vec2::new(469.0, 300.0), Vec2::new(469.0, 229.5)), Some(Vec2::new(469.0, 230.0)));
+        // Whatever the space, the picture fills one direction of it exactly and never spills.
+        for size in [KbmSize::Small, KbmSize::Gaming, KbmSize::Full] {
+            for avail in [Vec2::new(600.0, 220.0), Vec2::new(300.0, 400.0)] {
+                let f = super::super::kbm_overlay::fit(avail, size);
+                assert!(f.x <= avail.x + 0.01 && f.y <= avail.y + 0.01);
+                assert!((f.x - avail.x).abs() < 0.01 || (f.y - avail.y).abs() < 0.01);
+            }
+        }
     }
 
     #[test]
