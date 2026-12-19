@@ -20,10 +20,153 @@ use std::time::{Duration, Instant};
 pub struct ScriptDef {
     pub name: String,
     pub code: String,
-    /// Key or mouse button that starts the script, and stops it when it is running.
-    pub toggle_key: Option<u16>,
-    /// Controller button that does the same.
-    pub toggle_pad: Option<Btn>,
+    /// Inputs that start and stop the script. Any one of them does.
+    pub hotkeys: Vec<Hotkey>,
+    /// Whether a hotkey switches the script on and off, or runs it only while held.
+    pub mode: HotMode,
+    /// How 1.26.1 saved its single key and controller button. Read, moved into `hotkeys`, never written.
+    #[serde(skip_serializing)]
+    pub(crate) toggle_key: Option<u16>,
+    #[serde(skip_serializing)]
+    pub(crate) toggle_pad: Option<Btn>,
+}
+
+impl ScriptDef {
+    /// Brings a script saved by an older version up to date.
+    pub fn migrate(&mut self) {
+        let old = [self.toggle_key.take().map(HotInput::Key), self.toggle_pad.take().map(HotInput::Pad)];
+        for input in old.into_iter().flatten() {
+            let hk = Hotkey { mods: Vec::new(), input };
+            if !self.hotkeys.contains(&hk) {
+                self.hotkeys.push(hk);
+            }
+        }
+    }
+}
+
+/// What a hotkey listens for.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HotInput {
+    /// A keyboard key or mouse button, by Windows virtual-key code.
+    Key(u16),
+    Pad(Btn),
+    /// An analogue trigger: 0 left, 1 right.
+    Trigger(u8),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HotMode {
+    /// Press to start, press again to stop.
+    #[default]
+    Toggle,
+    /// Runs while held.
+    Hold,
+}
+
+/// One input, with the modifier keys that must be held with it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Hotkey {
+    /// Modifiers by group: 0x11 Ctrl, 0x10 Shift, 0x12 Alt, 0x5B Win. Either side counts.
+    #[serde(default)]
+    pub mods: Vec<u16>,
+    pub input: HotInput,
+}
+
+/// The modifier groups: the code a hotkey stores, its name, and the keys that count as it.
+const MODS: [(u16, &str, [u16; 3]); 4] = [(0x11, "Ctrl", [0x11, 0xA2, 0xA3]), (0x10, "Shift", [0x10, 0xA0, 0xA1]), (0x12, "Alt", [0x12, 0xA4, 0xA5]), (0x5B, "Win", [0x5B, 0x5B, 0x5C])];
+
+/// The modifier group a key belongs to, if it is a modifier.
+fn mod_group(vk: u16) -> Option<u16> {
+    MODS.iter().find(|m| m.2.contains(&vk)).map(|m| m.0)
+}
+
+/// The state of every input a hotkey can use, at one moment.
+pub struct Inputs<'a> {
+    pub key: &'a dyn Fn(u16) -> bool,
+    pub pad: Option<PadSnapshot>,
+}
+
+impl Inputs<'_> {
+    fn modifier(&self, group: u16) -> bool {
+        MODS.iter().find(|m| m.0 == group).is_some_and(|m| m.2.iter().any(|vk| (self.key)(*vk)))
+    }
+    /// The modifier groups held now, in the usual order.
+    pub fn modifiers(&self) -> Vec<u16> {
+        MODS.iter().map(|m| m.0).filter(|g| self.modifier(*g)).collect()
+    }
+}
+
+/// The name of a modifier group.
+pub fn mod_name(group: u16) -> &'static str {
+    MODS.iter().find(|m| m.0 == group).map_or("?", |m| m.1)
+}
+
+impl Hotkey {
+    /// How the hotkey reads on screen: "Ctrl + Shift + F8", "LB", "RT".
+    pub fn label(&self) -> String {
+        let mut parts: Vec<String> = self.mods.iter().map(|m| mod_name(*m).to_string()).collect();
+        parts.push(match self.input {
+            HotInput::Key(vk) => crate::keys::name(vk),
+            HotInput::Pad(b) => btn_name(b).to_string(),
+            HotInput::Trigger(i) => if i == 0 { "LT" } else { "RT" }.to_string(),
+        });
+        parts.join(" + ")
+    }
+
+    /// Whether the hotkey is held. A trigger counts from 60% and lets go under 40%, so a trigger
+    /// resting near the middle doesn't flicker; `was` says which of the two applies.
+    fn down(&self, inp: &Inputs, was: bool) -> bool {
+        let main = match self.input {
+            HotInput::Key(vk) => (inp.key)(vk),
+            HotInput::Pad(b) => inp.pad.is_some_and(|p| p.buttons[b.index()]),
+            HotInput::Trigger(i) => inp.pad.is_some_and(|p| p.triggers[(i as usize).min(1)] > if was { 0.4 } else { 0.6 }),
+        };
+        main && self.mods.iter().all(|m| inp.modifier(*m))
+    }
+}
+
+/// Works out a hotkey from what is pressed, for the "press any button" picker. Feed it the inputs
+/// every frame until it answers.
+#[derive(Clone, Default)]
+pub struct Picker {
+    /// Nothing counts until everything has been let go once, so the click that opened the picker
+    /// and keys already held are not taken.
+    armed: bool,
+    /// Modifier keys pressed on their own so far, in order: let go, the last becomes the hotkey.
+    alone: Vec<u16>,
+}
+
+impl Picker {
+    pub fn step(&mut self, inp: &Inputs) -> Option<Hotkey> {
+        // Left click is left out: it is how the page itself is used.
+        let key = (0x02u16..=0xFE).find(|vk| mod_group(*vk).is_none() && (inp.key)(*vk)).map(HotInput::Key);
+        let pad = inp.pad.and_then(|p| Btn::ALL.into_iter().find(|b| p.buttons[b.index()]).map(HotInput::Pad).or_else(|| (0..2u8).find(|i| p.triggers[*i as usize] > 0.6).map(HotInput::Trigger)));
+        let main = key.or(pad);
+        // The sided modifier keys held, so a modifier on its own can be the hotkey too.
+        let sided: Vec<u16> = [0xA2, 0xA3, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C].into_iter().filter(|vk| (inp.key)(*vk)).collect();
+        if !self.armed {
+            self.armed = main.is_none() && sided.is_empty() && inp.modifiers().is_empty();
+            return None;
+        }
+        if let Some(input) = main {
+            return Some(Hotkey { mods: inp.modifiers(), input });
+        }
+        if !sided.is_empty() {
+            for vk in sided {
+                if !self.alone.contains(&vk) {
+                    self.alone.push(vk);
+                }
+            }
+            return None;
+        }
+        // Modifiers were pressed and let go with nothing else: the last one is the hotkey, the
+        // others are held with it.
+        let last = self.alone.pop()?;
+        let mut mods: Vec<u16> = self.alone.drain(..).filter_map(mod_group).filter(|g| Some(*g) != mod_group(last)).collect();
+        mods.sort_by_key(|g| MODS.iter().position(|m| m.0 == *g));
+        mods.dedup();
+        Some(Hotkey { mods, input: HotInput::Key(last) })
+    }
 }
 
 /// Latest controller state, written by the engine each tick.
@@ -40,35 +183,69 @@ static LIBRARY: Mutex<Option<Vec<ScriptDef>>> = Mutex::new(None);
 /// Whether each start/stop button was down on the last look, by script name.
 static TOGGLE_WAS: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 
-/// Tells the start/stop buttons about a changed script list (the Scripts page calls it on every edit).
+/// Tells the hotkeys about a changed script list (the Scripts page calls it on every edit).
 pub fn set_library(list: &[ScriptDef]) {
     *LIBRARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.to_vec());
 }
 
-/// Starts or stops scripts whose start/stop button has just been pressed. Called every engine
-/// tick. With `quiet` (Padloom itself in front) presses are only noted, so choosing the button
-/// doesn't run the script.
-pub fn poll_toggles(quiet: bool) {
+/// What a hotkey asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HotAct {
+    Start,
+    Stop,
+}
+
+/// Starts and stops scripts by their hotkeys. Called every engine tick. With `quiet` (Padloom
+/// itself in front) nothing starts or toggles, so choosing a hotkey doesn't run the script.
+pub fn poll_hotkeys(quiet: bool) {
     let list = LIBRARY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(crate::storage::load_scripts).clone();
-    let pad = pad_snapshot();
-    let down = |vk: u16| if matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06) { crate::kbm::pressed(vk) || crate::platform::key_is_down(vk) } else { crate::platform::key_is_down(vk) };
-    for def in toggled(&list, &|vk| down(vk), &|b| pad.is_some_and(|p| p.buttons[b.index()]), quiet) {
-        if is_running(&def.name) { stop(&def.name) } else { start(&def) }
+    if list.iter().all(|d| d.hotkeys.is_empty()) {
+        return;
+    }
+    // The hook sees what is really pressed even when a key Padloom sends would say otherwise;
+    // Windows' own answer covers the moments the hook can't see (a game running as administrator).
+    crate::kbm::observe();
+    let key = |vk: u16| crate::kbm::pressed(vk) || crate::platform::key_is_down(vk);
+    let inp = Inputs { key: &key, pad: pad_snapshot() };
+    for (def, act) in decide(&list, &inp, quiet, allowed(), &is_running) {
+        match act {
+            HotAct::Start => start(&def),
+            HotAct::Stop => stop(&def.name),
+        }
     }
 }
 
-/// The scripts whose start/stop button went from up to down since the last call.
-fn toggled(list: &[ScriptDef], key: &dyn Fn(u16) -> bool, pad: &dyn Fn(Btn) -> bool, quiet: bool) -> Vec<ScriptDef> {
+/// What each script's hotkeys ask for since the last call.
+fn decide(list: &[ScriptDef], inp: &Inputs, quiet: bool, allowed: bool, running: &dyn Fn(&str) -> bool) -> Vec<(ScriptDef, HotAct)> {
     let mut was = TOGGLE_WAS.lock().unwrap_or_else(|e| e.into_inner());
     let was = was.get_or_insert_with(HashMap::new);
     was.retain(|name, _| list.iter().any(|d| &d.name == name));
+    // Every hotkey held right now.
+    let held: Vec<&Hotkey> = list.iter().flat_map(|d| d.hotkeys.iter().filter(|h| h.down(inp, was.get(&d.name).copied().unwrap_or(false)))).collect();
+    // Ctrl+F8 is not also F8: a hotkey gives way to a held one on the same input that asks for more modifiers.
+    let outranked = |h: &Hotkey| held.iter().any(|o| o.input == h.input && o.mods.len() > h.mods.len() && h.mods.iter().all(|m| o.mods.contains(m)));
     let mut out = Vec::new();
-    for def in list.iter().filter(|d| d.toggle_key.is_some() || d.toggle_pad.is_some()) {
-        let now = def.toggle_key.is_some_and(key) || def.toggle_pad.is_some_and(pad);
-        // The first look never fires, so a button already held when it is chosen does nothing.
-        let before = was.insert(def.name.clone(), now).unwrap_or(now);
-        if now && !before && !quiet {
-            out.push(def.clone());
+    for def in list.iter().filter(|d| !d.hotkeys.is_empty()) {
+        let before = was.get(&def.name).copied();
+        let now = def.hotkeys.iter().any(|h| h.down(inp, before.unwrap_or(false)) && !outranked(h));
+        was.insert(def.name.clone(), now);
+        // The first look never acts, so a hotkey already held when it is chosen does nothing; and
+        // a held hotkey acts once, however long it is held.
+        let Some(before) = before else { continue };
+        let (pressed, released) = (now && !before, !now && before);
+        let may_start = !quiet && allowed;
+        match def.mode {
+            HotMode::Toggle if pressed && !quiet => {
+                if running(&def.name) {
+                    out.push((def.clone(), HotAct::Stop));
+                } else if may_start {
+                    out.push((def.clone(), HotAct::Start));
+                }
+            }
+            HotMode::Hold if pressed && may_start && !running(&def.name) => out.push((def.clone(), HotAct::Start)),
+            // Letting go always stops it, wherever you are.
+            HotMode::Hold if released && running(&def.name) => out.push((def.clone(), HotAct::Stop)),
+            _ => {}
         }
     }
     out
@@ -95,7 +272,7 @@ pub fn set_allowed(on: bool) {
     ALLOWED.store(on, Ordering::Relaxed);
 }
 
-pub(crate) fn allowed() -> bool {
+pub fn allowed() -> bool {
     ALLOWED.load(Ordering::Relaxed)
 }
 
@@ -500,22 +677,190 @@ mod tests {
         assert_eq!(btn_by_name("DPad_Up"), Some(Btn::DUp));
     }
 
+    fn hk(mods: &[u16], input: HotInput) -> Hotkey {
+        Hotkey { mods: mods.to_vec(), input }
+    }
+    fn script(name: &str, mode: HotMode, hotkeys: Vec<Hotkey>) -> ScriptDef {
+        ScriptDef { name: name.into(), code: "while true do Sleep(5) end".into(), hotkeys, mode, ..Default::default() }
+    }
+    /// What `decide` asks for with these keys held and this controller state.
+    fn acts(list: &[ScriptDef], keys: &[u16], pad: Option<PadSnapshot>, quiet: bool, allowed: bool, running: &[&str]) -> Vec<(String, HotAct)> {
+        let key = |vk: u16| keys.contains(&vk);
+        decide(list, &Inputs { key: &key, pad }, quiet, allowed, &|n| running.contains(&n)).into_iter().map(|(d, a)| (d.name, a)).collect()
+    }
+    fn pad_with(buttons: &[Btn], triggers: [f32; 2]) -> Option<PadSnapshot> {
+        let mut p = PadSnapshot::default();
+        for b in buttons {
+            p.buttons[b.index()] = true;
+        }
+        p.triggers = triggers;
+        Some(p)
+    }
+
     #[test]
-    fn start_stop_button_fires_once_per_press() {
-        let def = |name: &str, key: Option<u16>, pad: Option<Btn>| ScriptDef { name: name.into(), code: String::new(), toggle_key: key, toggle_pad: pad };
-        let list = vec![def("toggle-k", Some(0x77), None), def("toggle-p", None, Some(Btn::LB)), def("toggle-none", None, None)];
-        let names = |key: bool, pad: bool, quiet: bool| toggled(&list, &|vk| key && vk == 0x77, &|b| pad && b == Btn::LB, quiet).into_iter().map(|d| d.name).collect::<Vec<_>>();
-        // Already held when first seen: nothing. Released, then pressed: once, and not again while held.
-        assert!(names(true, false, false).is_empty());
-        assert!(names(false, false, false).is_empty());
-        assert_eq!(names(true, false, false), vec!["toggle-k"]);
-        assert!(names(true, false, false).is_empty());
-        // A controller button works the same way, and each script only answers to its own.
-        assert_eq!(names(true, true, false), vec!["toggle-p"]);
-        // With Padloom in front a press is only noted, so it doesn't fire then or afterwards.
-        assert!(names(false, false, false).is_empty());
-        assert!(names(true, true, true).is_empty());
-        assert!(names(true, true, false).is_empty());
+    fn toggle_hotkey_fires_once_per_press() {
+        let list = [script("hk-toggle", HotMode::Toggle, vec![hk(&[], HotInput::Key(0x77))])];
+        let on = |name: &str, a| vec![(name.to_string(), a)];
+        // Already held when first seen: nothing. Let go, then pressed: starts, once, however long it is held.
+        assert!(acts(&list, &[0x77], None, false, true, &[]).is_empty());
+        assert!(acts(&list, &[], None, false, true, &[]).is_empty());
+        assert_eq!(acts(&list, &[0x77], None, false, true, &[]), on("hk-toggle", HotAct::Start));
+        for _ in 0..50 {
+            assert!(acts(&list, &[0x77], None, false, true, &["hk-toggle"]).is_empty());
+        }
+        // The next press stops it.
+        assert!(acts(&list, &[], None, false, true, &["hk-toggle"]).is_empty());
+        assert_eq!(acts(&list, &[0x77], None, false, true, &["hk-toggle"]), on("hk-toggle", HotAct::Stop));
+    }
+
+    #[test]
+    fn hold_hotkey_runs_only_while_held() {
+        let list = [script("hk-hold", HotMode::Hold, vec![hk(&[], HotInput::Key(0x05))])];
+        assert!(acts(&list, &[], None, false, true, &[]).is_empty());
+        assert_eq!(acts(&list, &[0x05], None, false, true, &[]), vec![("hk-hold".to_string(), HotAct::Start)]);
+        assert!(acts(&list, &[0x05], None, false, true, &["hk-hold"]).is_empty());
+        assert_eq!(acts(&list, &[], None, false, true, &["hk-hold"]), vec![("hk-hold".to_string(), HotAct::Stop)]);
+        // Letting go stops it even with Padloom in front or mapping paused.
+        acts(&list, &[0x05], None, false, true, &[]);
+        assert_eq!(acts(&list, &[], None, true, false, &["hk-hold"]), vec![("hk-hold".to_string(), HotAct::Stop)]);
+    }
+
+    #[test]
+    fn hotkeys_respect_focus_and_mapping() {
+        let list = [script("hk-focus", HotMode::Toggle, vec![hk(&[], HotInput::Key(0x78))])];
+        assert!(acts(&list, &[], None, false, true, &[]).is_empty());
+        // Padloom in front: the press is only noted, and holding on afterwards doesn't fire either.
+        assert!(acts(&list, &[0x78], None, true, true, &[]).is_empty());
+        assert!(acts(&list, &[0x78], None, false, true, &[]).is_empty());
+        // Mapping off, or "only in games" with no game in front: nothing starts, but a running script can be stopped.
+        assert!(acts(&list, &[], None, false, false, &[]).is_empty());
+        assert!(acts(&list, &[0x78], None, false, false, &[]).is_empty());
+        assert!(acts(&list, &[], None, false, false, &["hk-focus"]).is_empty());
+        assert_eq!(acts(&list, &[0x78], None, false, false, &["hk-focus"]), vec![("hk-focus".to_string(), HotAct::Stop)]);
+    }
+
+    #[test]
+    fn modifiers_controller_buttons_and_triggers() {
+        let list = [
+            script("hk-plain", HotMode::Toggle, vec![hk(&[], HotInput::Key(0x77))]),
+            script("hk-combo", HotMode::Toggle, vec![hk(&[0x11, 0x10], HotInput::Key(0x77))]),
+            script("hk-pad", HotMode::Toggle, vec![hk(&[], HotInput::Pad(Btn::LB)), hk(&[], HotInput::Trigger(1))]),
+        ];
+        let names = |keys: &[u16], pad| acts(&list, keys, pad, false, true, &[]).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert!(names(&[], pad_with(&[], [0.0, 0.0])).is_empty());
+        // The plain key alone starts only the plain script; another modifier held with it doesn't stop it working.
+        assert_eq!(names(&[0x77], None), ["hk-plain"]);
+        assert!(names(&[], None).is_empty());
+        assert_eq!(names(&[0x77, 0xA4], None), ["hk-plain"]);
+        assert!(names(&[], None).is_empty());
+        // The full combination (either Ctrl, either Shift) starts only the combination script.
+        assert_eq!(names(&[0xA3, 0xA0, 0x77], None), ["hk-combo"]);
+        assert!(names(&[], None).is_empty());
+        // Part of the combination is not the combination.
+        assert_eq!(names(&[0xA2, 0x77], None), ["hk-plain"]);
+        assert!(names(&[], None).is_empty());
+        // Either of a script's hotkeys works: a controller button, or a trigger pulled past 60%.
+        assert_eq!(names(&[], pad_with(&[Btn::LB], [0.0, 0.0])), ["hk-pad"]);
+        assert!(names(&[], pad_with(&[], [0.0, 0.0])).is_empty());
+        assert!(names(&[], pad_with(&[], [0.0, 0.5])).is_empty());
+        assert_eq!(names(&[], pad_with(&[], [0.0, 0.7])), ["hk-pad"]);
+        // A trigger hovering around the middle doesn't press again until it has been let go under 40%.
+        assert!(names(&[], pad_with(&[], [0.0, 0.45])).is_empty());
+        assert!(names(&[], pad_with(&[], [0.0, 0.7])).is_empty());
+        assert!(names(&[], pad_with(&[], [0.0, 0.3])).is_empty());
+        assert_eq!(names(&[], pad_with(&[], [0.0, 0.7])), ["hk-pad"]);
+        // No controller: its hotkeys are simply never pressed.
+        assert!(names(&[], None).is_empty());
+    }
+
+    #[test]
+    fn picker_takes_any_input_with_its_modifiers() {
+        let pick = |frames: &[(&[u16], Option<PadSnapshot>)]| {
+            let mut p = Picker::default();
+            frames.iter().find_map(|(keys, pad)| {
+                let key = |vk: u16| keys.contains(&vk);
+                p.step(&Inputs { key: &key, pad: *pad })
+            })
+        };
+        let none: &[u16] = &[];
+        // Whatever is held when the picker opens (the click, a key) is ignored until it is let go.
+        assert_eq!(pick(&[(&[0x77], None), (&[0x77], None), (&[0x77, 0x78], None)]), None);
+        assert_eq!(pick(&[(&[0x77], None), (none, None), (&[0x77], None)]), Some(hk(&[], HotInput::Key(0x77))));
+        // Every key Windows has a code for, and the extra mouse buttons; never a bare left click.
+        for vk in (0x02u16..=0xFE).filter(|vk| mod_group(*vk).is_none()) {
+            assert_eq!(pick(&[(none, None), (&[vk], None)]), Some(hk(&[], HotInput::Key(vk))), "key {vk:#x}");
+        }
+        assert_eq!(pick(&[(none, None), (&[0x01], None), (none, None)]), None);
+        // Modifiers held first join the hotkey, as their group whichever side was used.
+        assert_eq!(pick(&[(none, None), (&[0x11, 0xA3], None), (&[0x11, 0xA3, 0x10, 0xA0], None), (&[0x11, 0xA3, 0x10, 0xA0, 0x06], None)]), Some(hk(&[0x11, 0x10], HotInput::Key(0x06))));
+        // A modifier pressed and let go on its own is the hotkey itself, side and all.
+        assert_eq!(pick(&[(none, None), (&[0x12, 0xA5], None), (none, None)]), Some(hk(&[], HotInput::Key(0xA5))));
+        assert_eq!(pick(&[(none, None), (&[0x11, 0xA2], None), (&[0x11, 0xA2, 0x10, 0xA0], None), (none, None)]), Some(hk(&[0x11], HotInput::Key(0xA0))));
+        // Controller buttons and triggers, with keyboard modifiers if held.
+        assert_eq!(pick(&[(none, pad_with(&[], [0.0, 0.0])), (none, pad_with(&[Btn::Touchpad], [0.0, 0.0]))]), Some(hk(&[], HotInput::Pad(Btn::Touchpad))));
+        assert_eq!(pick(&[(none, pad_with(&[], [0.2, 0.0])), (&[0x12, 0xA4], pad_with(&[], [0.9, 0.0]))]), Some(hk(&[0x12], HotInput::Trigger(0))));
+        // A trigger already pulled when the picker opens waits to be let go.
+        assert_eq!(pick(&[(none, pad_with(&[], [0.0, 0.9])), (none, pad_with(&[], [0.0, 0.9]))]), None);
+        assert_eq!(hk(&[0x11, 0x10], HotInput::Key(0x77)).label(), "Ctrl + Shift + F8");
+        assert_eq!([hk(&[], HotInput::Pad(Btn::LB)).label(), hk(&[0x12], HotInput::Trigger(1)).label()], ["LB", "Alt + RT"]);
+    }
+
+    #[test]
+    fn hotkeys_are_saved_with_each_script_and_come_back() {
+        let list = vec![
+            script("One", HotMode::Hold, vec![hk(&[0x11], HotInput::Key(0x77)), hk(&[], HotInput::Trigger(0))]),
+            script("Two", HotMode::Toggle, vec![hk(&[], HotInput::Pad(Btn::Guide))]),
+            script("Three", HotMode::Toggle, vec![]),
+        ];
+        let saved = serde_json::to_vec_pretty(&list).unwrap();
+        let mut back: Vec<ScriptDef> = serde_json::from_slice(&saved).unwrap();
+        back.iter_mut().for_each(ScriptDef::migrate);
+        assert_eq!(back, list);
+        // Rebinding one script changes only that script.
+        let mut edited = back.clone();
+        edited[1].hotkeys[0] = hk(&[0x10], HotInput::Key(0x05));
+        let again: Vec<ScriptDef> = serde_json::from_slice(&serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert_eq!(again[1].hotkeys, vec![hk(&[0x10], HotInput::Key(0x05))]);
+        assert_eq!((&again[0], &again[2]), (&list[0], &list[2]));
+        // A script saved before hotkeys existed loads as it was, with none.
+        let old: Vec<ScriptDef> = serde_json::from_str(r#"[{"name":"Old","code":"x = 1"}]"#).unwrap();
+        assert_eq!((old[0].name.as_str(), old[0].code.as_str(), old[0].hotkeys.len(), old[0].mode), ("Old", "x = 1", 0, HotMode::Toggle));
+        // 1.26.1 saved one key and one controller button: both carry over, and the old fields are not written again.
+        let mut v1: Vec<ScriptDef> = serde_json::from_str(r#"[{"name":"Was","code":"","toggle_key":119,"toggle_pad":"LB"}]"#).unwrap();
+        v1[0].migrate();
+        assert_eq!(v1[0].hotkeys, vec![hk(&[], HotInput::Key(0x77)), hk(&[], HotInput::Pad(Btn::LB))]);
+        let text = serde_json::to_string(&v1).unwrap();
+        assert!(!text.contains("toggle_key") && !text.contains("toggle_pad"));
+    }
+
+    #[test]
+    fn a_hotkey_starts_and_shuts_down_a_real_script() {
+        set_allowed(false); // nothing reaches the real mouse or keyboard
+        // The script holds a key and loops forever; only being stopped ends it.
+        let def = ScriptDef { name: "hk-live".into(), code: "PressKey(\"a\")\nwhile true do Sleep(5) end".into(), hotkeys: vec![hk(&[], HotInput::Key(0x79))], mode: HotMode::Hold, ..Default::default() };
+        let list = [def];
+        let run = |keys: &[u16]| {
+            let key = |vk: u16| keys.contains(&vk);
+            for (d, a) in decide(&list, &Inputs { key: &key, pad: None }, false, true, &is_running) {
+                match a {
+                    HotAct::Start => start(&d),
+                    HotAct::Stop => stop(&d.name),
+                }
+            }
+        };
+        run(&[]);
+        run(&[0x79]);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(is_running("hk-live"));
+        // Held: it keeps running and is not started a second time.
+        run(&[0x79]);
+        assert!(is_running("hk-live"));
+        // Let go: it is told to stop, and its thread ends without an error in the log.
+        run(&[]);
+        assert!(!is_running("hk-live"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(log("hk-live").iter().all(|l| !l.starts_with("Error")), "{:?}", log("hk-live"));
+        set_allowed(true);
     }
 
     #[test]

@@ -48,7 +48,9 @@ pub fn save_config(c: &Config) -> Result<(), String> {
 }
 
 pub fn load_scripts() -> Vec<crate::scripts::ScriptDef> {
-    std::fs::read(root().join("scripts.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let mut list: Vec<crate::scripts::ScriptDef> = std::fs::read(root().join("scripts.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    list.iter_mut().for_each(crate::scripts::ScriptDef::migrate);
+    list
 }
 
 pub fn save_scripts(s: &[crate::scripts::ScriptDef]) -> Result<(), String> {

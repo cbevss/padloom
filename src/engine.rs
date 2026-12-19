@@ -783,7 +783,7 @@ fn run(shared: Arc<Shared>) {
             mux.tick_wheel(dt, p.wheel_rate);
         }
         crate::scripts::set_pad(first_snap, first_kind);
-        crate::scripts::poll_toggles(fg_padloom);
+        crate::scripts::poll_hotkeys(fg_padloom);
 
         // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
         // can still type and click in it.

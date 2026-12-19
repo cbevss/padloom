@@ -91,7 +91,7 @@ impl App {
                 for (i, s) in list.iter().enumerate() {
                     let on = i == sel;
                     let run = scripts::is_running(&s.name);
-                    let text = RichText::new(if run { format!("● {}", s.name) } else { s.name.clone() }).color(if on { pal().text } else { pal().muted });
+                    let text = RichText::new(format!("{} {}", if run { "●" } else { "○" }, s.name)).color(if on { pal().text } else { pal().muted });
                     let b = egui::Button::new(text)
                         .min_size(vec2(0.0, 28.0))
                         .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
@@ -105,7 +105,6 @@ impl App {
             ui.add_space(8.0);
 
             let mut delete = false;
-            let mut wrong_key = false;
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let running = scripts::is_running(&list[sel].name);
@@ -124,45 +123,97 @@ impl App {
                             if ui.add(primary_button("Stop")).clicked() {
                                 scripts::stop(&list[sel].name);
                             }
-                            ui.label(RichText::new("Running").color(pal().teal));
+                            ui.label(RichText::new("● Running").color(pal().teal));
                         } else if ui.add(primary_button("Run")).on_hover_text("Runs until you press Stop").clicked() {
                             scripts::start(&list[sel]);
+                        }
+                        if !running {
+                            ui.label(RichText::new("○ Stopped").color(pal().muted));
                         }
                     });
                 });
                 ui.add_space(6.0);
-                // A key, mouse button or controller button that starts the script and stops it again.
-                ui.horizontal(|ui| {
-                    ui.label("Start / stop with");
-                    let id = ui.id().with(("script-toggle", sel));
+                // Hotkeys: any key, mouse button, controller button or trigger, with modifiers.
+                let pick_id = egui::Id::new("script-hotkey-pick");
+                // (script, hotkey being replaced or None for a new one, what has been pressed so far, when it began)
+                let mut pick: Option<(usize, Option<usize>, scripts::Picker, std::time::Instant)> = ui.data(|d| d.get_temp(pick_id));
+                if pick.as_ref().is_some_and(|p| p.0 != sel || p.3.elapsed().as_secs() >= 10) {
+                    pick = None;
+                }
+                let mut cancel = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Hotkeys");
                     let def = &mut list[sel];
-                    let mut vk = def.toggle_key.unwrap_or(0);
-                    if def.toggle_key.is_some() || self.cap.active() {
-                        if super::editor::key_field(ui, &mut self.cap, &mut vk, id) {
-                            if vk == 0x01 {
-                                wrong_key = true;
-                            } else {
-                                def.toggle_key = Some(vk);
-                            }
+                    let mut remove = None;
+                    for (i, hk) in def.hotkeys.iter().enumerate() {
+                        let picking = pick.as_ref().is_some_and(|p| p.1 == Some(i));
+                        let text = if picking { RichText::new("Press any button…").color(pal().accent) } else { RichText::new(hk.label()).color(pal().text) };
+                        let chip = egui::Button::new(text).min_size(vec2(0.0, 26.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+                        if ui.add(chip).on_hover_text("Click, then press the new button").clicked() && pick.is_none() {
+                            pick = Some((sel, Some(i), scripts::Picker::default(), std::time::Instant::now()));
                         }
-                    }
-                    if def.toggle_key.is_none() && !self.cap.active() && ui.add(ghost_button("Set key")).on_hover_text("Any key or mouse button except left click").clicked() {
-                        def.toggle_key = Some(0x77); // F8 until the key pressed next replaces it
-                        self.cap.start(id);
-                    }
-                    if def.toggle_key.is_some() && ui.add(egui::Button::new(RichText::new("Remove").size(12.0).color(pal().danger)).frame(false)).clicked() {
-                        def.toggle_key = None;
-                    }
-                    ui.add_space(12.0);
-                    ui.label("or controller button");
-                    egui::ComboBox::from_id_salt("script-toggle-pad").selected_text(def.toggle_pad.map_or("None", scripts::btn_name)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut def.toggle_pad, None, "None");
-                        for b in crate::model::Btn::ALL {
-                            ui.selectable_value(&mut def.toggle_pad, Some(b), scripts::btn_name(b));
+                        if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this hotkey").clicked() {
+                            remove = Some(i);
                         }
+                        ui.add_space(4.0);
+                    }
+                    if pick.as_ref().is_some_and(|p| p.1.is_none()) {
+                        let chip = egui::Button::new(RichText::new("Press any button…").color(pal().accent)).min_size(vec2(0.0, 26.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
+                        ui.add(chip);
+                    }
+                    if pick.is_some() {
+                        cancel = ui.add(ghost_button("Cancel")).clicked();
+                    } else if ui.add(ghost_button("+ Add hotkey")).on_hover_text("Then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.").clicked() {
+                        pick = Some((sel, None, scripts::Picker::default(), std::time::Instant::now()));
+                    }
+                    if let Some(i) = remove {
+                        def.hotkeys.remove(i);
+                        pick = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Laid out from the right, so the options are listed last first.
+                        segmented(ui, &mut def.mode, &[(scripts::HotMode::Hold, "Hold"), (scripts::HotMode::Toggle, "Toggle")]);
                     });
                 });
-                ui.label(RichText::new("Press it in any app to start the script, and again to stop it. It does nothing while Padloom itself is in front.").size(12.0).color(pal().muted));
+                if cancel {
+                    pick = None;
+                }
+                if let Some((_, slot, picker, _)) = &mut pick {
+                    let key = |vk: u16| crate::platform::key_is_down(vk);
+                    if let Some(hk) = picker.step(&scripts::Inputs { key: &key, pad: scripts::pad_snapshot() }) {
+                        let def = &mut list[sel];
+                        // The same hotkey twice on one script would be one hotkey.
+                        let dup = def.hotkeys.iter().position(|h| *h == hk);
+                        match (*slot, dup) {
+                            (Some(i), Some(d)) if i != d => {
+                                def.hotkeys.remove(i);
+                            }
+                            (Some(i), _) => def.hotkeys[i] = hk,
+                            (None, None) => def.hotkeys.push(hk),
+                            (None, Some(_)) => {}
+                        }
+                        pick = None;
+                    }
+                    ui.ctx().request_repaint();
+                }
+                ui.data_mut(|d| match &pick {
+                    Some(p) => d.insert_temp(pick_id, p.clone()),
+                    None => d.remove::<(usize, Option<usize>, scripts::Picker, std::time::Instant)>(pick_id),
+                });
+                let def = &list[sel];
+                let hint = if pick.is_some() {
+                    "Press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination; left click can't be used."
+                } else if def.hotkeys.is_empty() {
+                    "No hotkey yet. Add one to start and stop this script from any app, without editing it."
+                } else if def.mode == scripts::HotMode::Hold {
+                    "Hold: the script runs while a hotkey is held and stops when you let go. Works in any app, not while Padloom is in front."
+                } else {
+                    "Toggle: press a hotkey to start the script, press again to stop it. Works in any app, not while Padloom is in front."
+                };
+                ui.label(RichText::new(hint).size(12.0).color(pal().muted));
+                if !def.hotkeys.is_empty() && !scripts::allowed() {
+                    ui.label(RichText::new(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
+                }
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().id_salt("script-code").max_height(380.0).show(ui, |ui| {
                     ui.add_enabled(
@@ -188,9 +239,6 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
             });
-            if wrong_key {
-                self.notify("Left click would start and stop the script on every click. Pick another key or mouse button.", true);
-            }
             if delete {
                 scripts::stop(&list[sel].name);
                 list.remove(sel);
