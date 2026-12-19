@@ -248,9 +248,12 @@ impl eframe::App for OverlayApp {
         self.mode = mode_for(front, tab_of(self.main_hwnd) == TAB_OVERLAY, self.mode);
         let passthrough = self.mode != Mode::Edit;
 
-        let listed = self.gilrs.as_mut().and_then(|g| engine::read_first_pad(g, &self.config));
+        let mut listed = self.gilrs.as_mut().and_then(|g| engine::read_first_pad(g, &self.config));
         // Always asked, so it knows which controllers Windows lists and leaves those alone.
         let direct = engine::read_first_direct(self.gilrs.as_ref(), &self.direct, &self.config);
+        if let (Some(g), Some((shown, ..))) = (self.gilrs.as_ref(), listed.as_mut()) {
+            engine::fill_virtual_ps4(g, &self.config, direct.as_ref().map(|d| &d.0), shown);
+        }
         // Automatic switching: show whichever is being used. While Padloom is in front on the Overlay
         // tab the choice made there is shown instead, so each overlay can be put in its place.
         if o.auto_switch && self.mode != Mode::Edit {

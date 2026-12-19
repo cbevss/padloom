@@ -79,6 +79,10 @@ pub struct App {
     snapshot: Option<SnapshotJob>,
     kind: ControllerKind,
     update: SharedUpdate,
+    /// Why the last try at installing an update failed, for the popup to say.
+    update_error: Arc<std::sync::Mutex<Option<String>>>,
+    /// A version the user carried on without, after it failed to install.
+    update_skipped: Option<String>,
     learning: Option<(Btn, Vec<u32>, Instant)>,
     /// The settings popup for `selected` is open.
     editor_open: bool,
@@ -211,6 +215,8 @@ impl App {
         Self {
             kind,
             update,
+            update_error: Default::default(),
+            update_skipped: None,
             learning: None,
             editor_open: false,
             page_changed: None,
@@ -337,42 +343,8 @@ impl App {
                 festive_lights(ui.painter(), egui::Rect::from_min_size(egui::pos2(r.left() + 4.0, r.top() + 4.0), vec2(ui.available_width() - 8.0, 16.0)));
             }
             ui.add_space(26.0);
-            // The highlight slides to the selected page; it's painted under the items afterwards.
-            let highlight = ui.painter().add(egui::Shape::Noop);
-            let mut target = None;
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
-                let sel = self.page == page;
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
-                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
-                let p = ui.painter();
-                if hover > 0.0 {
-                    p.rect_filled(rect, Rounding::same(8.0), pal().card.gamma_multiply(hover));
-                }
-                if sel {
-                    target = Some(rect);
-                }
-                let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) };
-                nav_icon(p, rect.left_center() + vec2(18.0, 0.0), page, if sel { pal().accent } else { ink });
-                p.text(rect.left_center() + vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
-                    self.page = page;
-                    self.page_changed = Some(Instant::now());
-                }
-            }
-            if let Some(r) = target {
-                let y = ui.ctx().animate_value_with_time(egui::Id::new("nav-highlight"), r.top(), 0.18);
-                let hl = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
-                let bar = egui::Rect::from_min_size(hl.min + vec2(0.0, 10.0), vec2(3.0, 16.0));
-                ui.painter().set(
-                    highlight,
-                    egui::Shape::Vec(vec![
-                        egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi),
-                        egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent),
-                    ]),
-                );
-            }
-
-            // Footer: its own panel sized to its contents, laid out top-down. Everything in it must fit the
+            // Footer: its own panel sized to its contents, laid out top-down. It takes its room first, so
+            // the update card is always on screen; the pages above share what is left. Everything in it must fit the
             // sidebar's width; anything wider would stretch the whole column and clip the edge.
             egui::TopBottomPanel::bottom("nav_footer").frame(egui::Frame::none()).show_separator_line(false).resizable(false).show_inside(ui, |ui| {
                 ui.set_max_width(ui.available_width());
@@ -407,40 +379,46 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
                     }
                 });
-
-                let upd = self.update.lock().map(|s| s.clone()).unwrap_or_default();
-                if matches!(upd, UpdateState::Available(_) | UpdateState::Installing(_)) {
-                    ui.add_space(8.0);
-                    card().stroke(Stroke::new(1.0_f32, pal().accent)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match &upd {
-                            // Stacked: two buttons side by side are wider than the sidebar.
-                            UpdateState::Available(info) => {
-                                ui.add(egui::Label::new(RichText::new(format!("Version {} is available", info.version)).family(semibold())).wrap());
-                                let w = ui.available_width();
-                                if ui.add_sized([w, 32.0], primary_button("Update now")).clicked() {
-                                    self.start_install(info.clone());
-                                }
-                                if !info.page_url.is_empty() {
-                                    ui.vertical_centered(|ui| {
-                                        let link = ui.add(egui::Label::new(RichText::new("What's new").size(12.0).color(pal().muted)).sense(egui::Sense::click()));
-                                        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                            platform::open_url(&info.page_url);
-                                        }
-                                    });
-                                }
-                            }
-                            UpdateState::Installing(msg) => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.add(egui::Label::new(RichText::new(msg).color(pal().muted)).wrap());
-                                });
-                            }
-                            _ => {}
-                        }
-                    });
-                }
             });
+
+            // The highlight slides to the selected page; it's painted under the items afterwards.
+            let highlight = ui.painter().add(egui::Shape::Noop);
+            let mut target = None;
+            let pages = [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")];
+            // Rows close up when the window is short, so every page stays in reach.
+            let row_h = ((ui.available_height() + ui.spacing().item_spacing.y) / pages.len() as f32 - ui.spacing().item_spacing.y).floor().clamp(22.0, 36.0);
+            for (page, label) in pages {
+                let sel = self.page == page;
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
+                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
+                let p = ui.painter();
+                if hover > 0.0 {
+                    p.rect_filled(rect, Rounding::same(8.0), pal().card.gamma_multiply(hover));
+                }
+                if sel {
+                    target = Some(rect);
+                }
+                let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) };
+                nav_icon(p, rect.left_center() + vec2(18.0, 0.0), page, if sel { pal().accent } else { ink });
+                p.text(rect.left_center() + vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
+                    self.page = page;
+                    self.page_changed = Some(Instant::now());
+                }
+            }
+            if let Some(r) = target {
+                let y = ui.ctx().animate_value_with_time(egui::Id::new("nav-highlight"), r.top(), 0.18);
+                let hl = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
+                let bar = egui::Rect::from_center_size(hl.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0));
+                ui.painter().set(
+                    highlight,
+                    egui::Shape::Vec(vec![
+                        egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi),
+                        egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent),
+                    ]),
+                );
+            }
+
         });
     }
 
@@ -479,18 +457,102 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// A new version takes over the window: a popup that can't be closed, with nothing behind it
+    /// answering until the update is installed. The title bar stays free, to minimise or quit.
+    fn update_popup(&mut self, ctx: &egui::Context) {
+        let upd = self.update.lock().map(|s| s.clone()).unwrap_or_default();
+        if !matches!(upd, UpdateState::Available(_) | UpdateState::Installing(_)) {
+            return;
+        }
+        let error = self.update_error.lock().ok().and_then(|e| e.clone());
+        // After a failed try there is a way on, so a PC that can't reach GitHub isn't locked out.
+        if let UpdateState::Available(info) = &upd {
+            if self.update_skipped.as_deref() == Some(info.version.as_str()) {
+                return;
+            }
+        }
+        let screen = ctx.screen_rect();
+        let behind = egui::Rect::from_min_max(egui::pos2(screen.left(), screen.top() + chrome::TITLE_H), screen.max);
+        // Everything behind: dimmed, and every click, drag, scroll and hover stops here.
+        egui::Area::new(egui::Id::new("update-block")).order(egui::Order::Foreground).fixed_pos(behind.min).show(ctx, |ui| {
+            ui.allocate_rect(behind, egui::Sense::click_and_drag());
+            ui.painter().rect_filled(behind, 0.0, egui::Color32::from_black_alpha(190));
+        });
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let mut start = None;
+        let mut skip = false;
+        egui::Area::new(egui::Id::new("update-popup")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, chrome::TITLE_H / 2.0)).show(ctx, |ui| {
+            card().stroke(Stroke::new(1.0_f32, pal().accent)).inner_margin(egui::Margin::same(26.0)).show(ui, |ui| {
+                ui.set_width(340.0);
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    match &upd {
+                        UpdateState::Available(info) => {
+                            ui.label(RichText::new("Update Padloom").size(20.0).family(semibold()).color(pal().text));
+                            ui.label(RichText::new(format!("Version {} is ready. You have {}.", info.version, updater::current_version())).color(pal().muted));
+                            ui.label(RichText::new("Padloom restarts by itself when it is done. Your profiles and settings are kept.").size(12.0).color(pal().faint));
+                            if let Some(e) = &error {
+                                ui.add(egui::Label::new(RichText::new(format!("The update didn't go through: {e}")).size(12.0).color(pal().danger)).wrap());
+                            }
+                            ui.add_space(6.0);
+                            if ui.add_sized([ui.available_width(), 38.0], primary_button(if error.is_some() { "Try again" } else { "Update now" })).clicked() {
+                                start = Some(info.clone());
+                            }
+                            if !info.page_url.is_empty() {
+                                let link = ui.add(egui::Label::new(RichText::new("What's new").size(12.0).color(pal().muted)).sense(egui::Sense::click()));
+                                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    platform::open_url(&info.page_url);
+                                }
+                            }
+                            if error.is_some() {
+                                let link = ui.add(egui::Label::new(RichText::new("Carry on without updating for now").size(12.0).color(pal().faint)).sense(egui::Sense::click()));
+                                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    skip = true;
+                                }
+                            }
+                        }
+                        UpdateState::Installing(msg) => {
+                            ui.label(RichText::new("Updating Padloom").size(20.0).family(semibold()).color(pal().text));
+                            ui.add_space(4.0);
+                            ui.spinner();
+                            ui.add(egui::Label::new(RichText::new(msg).color(pal().muted)).wrap());
+                        }
+                        _ => {}
+                    }
+                });
+            });
+        });
+        if let Some(info) = start {
+            self.start_install(info);
+        } else if let (true, UpdateState::Available(info)) = (skip, &upd) {
+            self.update_skipped = Some(info.version.clone());
+        }
+    }
+
     fn start_install(&mut self, info: updater::UpdateInfo) {
         self.flush_save(true);
         let state = self.update.clone();
         let shared = self.shared.clone();
+        let failed = self.update_error.clone();
+        if let Ok(mut s) = failed.lock() {
+            *s = None;
+        }
         if let Ok(mut s) = state.lock() {
             *s = UpdateState::Installing(format!("Downloading {}…", info.version));
         }
         std::thread::spawn(move || match updater::install(&info).and_then(|exe| updater::relaunch(&exe)) {
             Ok(()) => crate::shutdown_and_exit(&shared),
+            // Back to the popup, with what went wrong, to try again.
             Err(e) => {
                 if let Ok(mut s) = state.lock() {
-                    *s = UpdateState::Failed(e);
+                    *s = UpdateState::Available(info);
+                }
+                if let Ok(mut s) = failed.lock() {
+                    *s = Some(e);
                 }
             }
         });
@@ -1313,7 +1375,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Updates");
                     let was = cfg.check_updates;
-                    toggle_row(ui, "Check for updates automatically", "Looks for a new release on GitHub at start and every 6 hours", &mut cfg.check_updates);
+                    toggle_row(ui, "Check for updates automatically", "Looks for a new release on GitHub at start and every 15 minutes", &mut cfg.check_updates);
                     if cfg.check_updates && !was {
                         updater::spawn_checker(self.update.clone(), ctx.clone());
                     }
@@ -1332,7 +1394,7 @@ impl App {
                             UpdateState::Idle => (format!("Version {}", updater::current_version()), pal().faint),
                             UpdateState::Checking => ("Checking…".to_string(), pal().muted),
                             UpdateState::UpToDate => (format!("You're on the latest version ({})", updater::current_version()), pal().teal),
-                            UpdateState::Available(i) => (format!("Version {} is available. Use Update now in the sidebar.", i.version), pal().accent),
+                            UpdateState::Available(i) => (format!("Version {} is available.", i.version), pal().accent),
                             UpdateState::Installing(m) => (m.clone(), pal().muted),
                             UpdateState::Failed(e) => (e.clone(), pal().danger),
                         };
@@ -1500,6 +1562,7 @@ impl eframe::App for App {
         self.export_dialog_ui(ctx, &cfg, &status);
         self.mark_wizard_ui(ctx);
         self.intro_ui(ctx);
+        self.update_popup(ctx);
         self.edge_resize(ctx);
         self.poll_pending_import(&mut cfg);
         self.toast_ui(ctx);

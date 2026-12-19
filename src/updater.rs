@@ -177,7 +177,10 @@ pub fn relaunch(exe: &Path) -> Result<(), String> {
         .map_err(|e| format!("Couldn't start the new version: {e}"))
 }
 
-/// Checks shortly after start, then every 6 hours.
+/// How often to look for a new release.
+pub const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// Checks shortly after start, then every 15 minutes.
 pub fn spawn_checker(state: SharedUpdate, ctx: eframe::egui::Context) {
     std::thread::Builder::new()
         .name("padloom-updater".into())
@@ -189,7 +192,7 @@ pub fn spawn_checker(state: SharedUpdate, ctx: eframe::egui::Context) {
                     run_check(&state);
                     ctx.request_repaint();
                 }
-                std::thread::sleep(Duration::from_secs(6 * 3600));
+                std::thread::sleep(CHECK_EVERY);
             }
         })
         .ok();

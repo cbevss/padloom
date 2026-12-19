@@ -246,6 +246,26 @@ pub fn real_pad_in_use(gilrs: &Gilrs, config: &Config) -> bool {
     })
 }
 
+/// Windows doesn't pass on the PS button or the touchpad click of Padloom's virtual PS4 controller,
+/// so when that is the controller being shown, those two are taken from the real controllers
+/// behind it: `direct` and any other controller listed (overlay process).
+pub fn fill_virtual_ps4(gilrs: &Gilrs, config: &Config, direct: Option<&PadSnapshot>, shown: &mut PadSnapshot) {
+    let ours = |gp: &Gamepad<'_>| (gp.vendor_id(), gp.product_id()) == (Some(DS4_ID.vendor), Some(DS4_ID.product));
+    if !(config.virtual_pad && config.virtual_ps4) || !gilrs.gamepads().next().is_some_and(|(_, gp)| ours(&gp)) {
+        return;
+    }
+    let (mut extra, mut raw) = (Vec::new(), Vec::new());
+    let real: Vec<PadSnapshot> = gilrs.gamepads().filter(|(_, gp)| !ours(gp) && gp.vendor_id() != Some(VIRT_ID.vendor)).map(|(_, gp)| read_pad(&gp, config, &mut extra, &mut raw)).chain(direct.cloned()).collect();
+    merge_specials(shown, &real);
+}
+
+/// Lights the PS button and the touchpad on `shown` when any of `real` has them pressed.
+fn merge_specials(shown: &mut PadSnapshot, real: &[PadSnapshot]) {
+    for b in [Btn::Guide, Btn::Touchpad] {
+        shown.buttons[b.index()] |= real.iter().any(|s| s.buttons[b.index()]);
+    }
+}
+
 /// The first PlayStation controller Windows doesn't list (overlay process).
 pub fn read_first_direct(gilrs: Option<&Gilrs>, direct: &DirectPads, config: &Config) -> Option<(PadSnapshot, ControllerKind, bool)> {
     let covered = gilrs.into_iter().flat_map(|g| g.gamepads()).filter(|(_, gp)| gp.vendor_id() == Some(SONY)).filter_map(|(_, gp)| gp.product_id()).collect();
@@ -273,10 +293,18 @@ fn read_pad(gp: &Gamepad<'_>, config: &Config, extra_pressed: &mut Vec<u32>, raw
     }
     extra_pressed.truncate(16);
     raw_pressed.truncate(32);
+    let sony = crate::hidpad::has_default_codes(gp.vendor_id(), gp.product_id());
     for (i, b) in Btn::ALL.into_iter().enumerate() {
         // A code recorded by Button setup wins over the library's own mapping.
         s.buttons[i] = match (config.extra_codes.get(&code_key(b)), gilrs_button(b)) {
             (Some(code), _) => raw_pressed.contains(code),
+            // A PlayStation controller's buttons are at known places: the ones Button setup
+            // learns from it. So it works without being set up, touchpad click and mute included
+            // (and Padloom's own virtual PS4 controller the same). The d-pad counts either way.
+            (None, named) if sony => {
+                let dpad = matches!(b, Btn::DUp | Btn::DDown | Btn::DLeft | Btn::DRight);
+                crate::hidpad::default_code(b).is_some_and(|code| raw_pressed.contains(&code)) || (dpad && named.is_some_and(|gb| gp.is_pressed(gb)))
+            }
             (None, Some(gb)) => gp.is_pressed(gb),
             (None, None) => false,
         };
@@ -1042,6 +1070,25 @@ mod hardware {
 #[cfg(test)]
 mod row_tests {
     use super::*;
+
+    #[test]
+    fn a_virtual_ps4_pad_shows_the_real_touchpad_and_ps_button() {
+        let with = |held: &[Btn]| {
+            let mut s = PadSnapshot::default();
+            held.iter().for_each(|b| s.buttons[b.index()] = true);
+            s
+        };
+        // Only those two are borrowed: the rest is what the virtual controller itself says.
+        let mut shown = with(&[Btn::A]);
+        merge_specials(&mut shown, &[with(&[Btn::B]), with(&[Btn::Touchpad, Btn::X])]);
+        assert_eq!(shown, with(&[Btn::A, Btn::Touchpad]));
+        merge_specials(&mut shown, &[with(&[Btn::Guide])]);
+        assert_eq!(shown, with(&[Btn::A, Btn::Touchpad, Btn::Guide]));
+        // Nothing real, nothing added.
+        let mut shown = with(&[Btn::A]);
+        merge_specials(&mut shown, &[]);
+        assert_eq!(shown, with(&[Btn::A]));
+    }
     use crate::model::{GameSet, RowCfg};
     use crate::scripts::{HotInput, Hotkey, Inputs};
 

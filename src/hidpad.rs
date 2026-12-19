@@ -30,6 +30,17 @@ const CODES: [(Btn, u32); 17] = [
     (Btn::DUp, u32::MAX - 3), (Btn::DRight, u32::MAX - 2), (Btn::DDown, u32::MAX - 1), (Btn::DLeft, u32::MAX),
 ];
 
+/// The raw code a PlayStation controller gives a button, read directly or through Windows. These
+/// are the codes Button setup learns from one, built in so it works without being set up.
+pub fn default_code(b: Btn) -> Option<u32> {
+    CODES.iter().find(|(x, _)| *x == b).map(|(_, c)| *c)
+}
+
+/// Whether a controller is one of the PlayStation ones those codes are for.
+pub fn has_default_codes(vendor: Option<u16>, product: Option<u16>) -> bool {
+    vendor == Some(SONY) && product.is_some_and(|p| [DUALSENSE, EDGE, DS4_V2, 0x05C4].contains(&p))
+}
+
 /// One decoded input report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Input {
@@ -260,6 +271,19 @@ mod tests {
         r[1..5].fill(128);
         r[8] = 8;
         r
+    }
+
+    #[test]
+    fn playstation_buttons_work_without_button_setup() {
+        // What Button setup learned from a DualSense, button by button: the same as what is built in.
+        let learned = [("X", 0u32), ("A", 1), ("B", 2), ("Y", 3), ("LB", 4), ("RB", 5), ("Back", 8), ("Start", 9), ("LStick", 10), ("RStick", 11), ("Guide", 12), ("Touchpad", 13), ("Misc1", 14), ("DUp", 4294967292), ("DRight", 4294967293), ("DDown", 4294967294), ("DLeft", 4294967295)];
+        for b in Btn::ALL {
+            let want = learned.iter().find(|(k, _)| *k == code_key(b)).map(|(_, c)| *c);
+            assert_eq!(default_code(b), want, "{b:?}");
+        }
+        // Only for the PlayStation controllers they were learned from.
+        assert!(has_default_codes(Some(SONY), Some(DUALSENSE)) && has_default_codes(Some(SONY), Some(0x05C4)));
+        assert!(!has_default_codes(Some(0x045E), Some(DUALSENSE)) && !has_default_codes(Some(SONY), Some(0x0268)) && !has_default_codes(None, None));
     }
 
     #[test]
