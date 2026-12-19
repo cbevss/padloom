@@ -4,6 +4,7 @@ mod amgp;
 mod bundle;
 mod drivers;
 mod emulation;
+mod execution;
 mod engine;
 mod haptics;
 mod hidhide;
@@ -13,6 +14,7 @@ mod kbm;
 mod scripts;
 mod keys;
 mod lighting;
+mod mice;
 mod mapping;
 mod model;
 mod output;
@@ -69,6 +71,8 @@ fn main() -> eframe::Result<()> {
         let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
         let mut cfg = model::Config::default();
         cfg.overlay.kbm = view.starts_with("overlay-kbm");
+        // PADLOOM_SNAPSHOT_PLAIN_MOUSE draws the mouse without its design.
+        cfg.mouse_design = std::env::var("PADLOOM_SNAPSHOT_PLAIN_MOUSE").is_err();
         cfg.overlay.kbm_size = match view.as_str() { "overlay-kbm-small" => model::KbmSize::Small, "overlay-kbm-gaming" => model::KbmSize::Gaming, _ => model::KbmSize::Full };
         // PADLOOM_SNAPSHOT_THEME=mode,accent[,glow], e.g. "Light,Green" or "Dark,Blue,White" (names as in Settings).
         if let Ok(t) = std::env::var("PADLOOM_SNAPSHOT_THEME") {
@@ -105,6 +109,15 @@ fn main() -> eframe::Result<()> {
         fps.name = "Shooter".into();
         let demo = model::MacroDef { name: "Reload combo".into(), steps: vec![model::MacroStep::Tap { vk: 0x52 }, model::MacroStep::Wait { ms: 120 }, model::MacroStep::Down { vk: 0x10 }, model::MacroStep::Tap { vk: 0x31 }, model::MacroStep::Up { vk: 0x10 }, model::MacroStep::Text { text: "gg".into() }], repeat: 1, hotkey: Some(0x75) };
         let shared = Shared::new(vec![p, fps], cfg, vec![demo, model::MacroDef { name: "Spam jump".into(), steps: vec![model::MacroStep::Tap { vk: 0x20 }, model::MacroStep::Wait { ms: 60 }], repeat: 5, hotkey: None }]);
+        // PADLOOM_SNAPSHOT_PRESS=1,2,100,x holds those keys and mouse buttons in the picture (hex codes;
+        // 100 and 101 are scroll up and down; x is every button of the mouse's own, such as DPI).
+        if let Ok(list) = std::env::var("PADLOOM_SNAPSHOT_PRESS") {
+            if list.split(',').any(|k| k.trim() == "x") {
+                mice::show_extras();
+            }
+            let keys: Vec<u16> = list.split(',').filter_map(|k| u16::from_str_radix(k.trim(), 16).ok()).collect();
+            kbm::show_pressed(&keys);
+        }
         if args.iter().any(|a| a == "--press") {
             // Simulated input: face-left button held, right trigger pulled, left stick tilted.
             // On the keyboard and mouse picture: both main mouse buttons, W and Space.

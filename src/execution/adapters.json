@@ -1,0 +1,102 @@
+[
+ {
+  "id": "minecraft-rcon",
+  "game": "Minecraft: Java Edition",
+  "name": "Minecraft server (RCON)",
+  "kind": "rcon",
+  "languages": [
+   "mcfunction"
+  ],
+  "default_port": 25575,
+  "strip_slash": true,
+  "marker": true,
+  "comment": "#",
+  "detect": [
+   "%APPDATA%\\.minecraft"
+  ],
+  "processes": [
+   "javaw.exe",
+   "java.exe"
+  ],
+  "setup": "Works with a Minecraft Java server you run or administer. In its server.properties set enable-rcon=true, rcon.password=<a password> and rcon.port=25575, then restart the server. Each line of the script runs as a console command."
+ },
+ {
+  "id": "factorio-rcon",
+  "game": "Factorio",
+  "name": "Factorio (RCON, runs Lua in the game)",
+  "kind": "rcon",
+  "languages": [
+   "lua"
+  ],
+  "default_port": 27015,
+  "whole": true,
+  "prefix": "/silent-command ",
+  "marker": false,
+  "comment": "",
+  "detect": [
+   "%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Factorio",
+   "%ProgramFiles%\\Factorio",
+   "%APPDATA%\\Factorio"
+  ],
+  "processes": [
+   "factorio.exe"
+  ],
+  "setup": "Start Factorio or its headless server with --rcon-port 27015 --rcon-password <a password> (hosting a multiplayer game with those options works too). The whole script is sent as one /silent-command, so it runs as Lua inside the game with Factorio's own API (game, script, storage, rcon.print). Running Lua commands disables achievements for that save, as Factorio itself warns."
+ },
+ {
+  "id": "source-rcon",
+  "game": "Source dedicated server",
+  "name": "Source dedicated server (RCON)",
+  "kind": "rcon",
+  "languages": [
+   "cfg"
+  ],
+  "default_port": 27015,
+  "marker": true,
+  "comment": "//",
+  "detect": [
+   "%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Counter-Strike Global Offensive",
+   "%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Team Fortress 2",
+   "%ProgramFiles(x86)%\\Steam\\steamapps\\common\\GarrysMod",
+   "%ProgramFiles(x86)%\\Steam\\steamapps\\common\\Left 4 Dead 2"
+  ],
+  "processes": [
+   "srcds.exe",
+   "cs2.exe"
+  ],
+  "setup": "Works with a dedicated server you run or administer (Counter-Strike, Team Fortress 2, Garry's Mod, Left 4 Dead 2 and other Source games). Set rcon_password in its server.cfg; the port is the game port, 27015 unless you changed it. Each line of the script runs as a console command."
+ },
+ {
+  "id": "roblox-cloud",
+  "game": "Roblox",
+  "name": "Roblox Open Cloud (runs in your place)",
+  "kind": "roblox-cloud",
+  "languages": [
+   "luau"
+  ],
+  "detect": [
+   "%LOCALAPPDATA%\\Roblox\\Versions",
+   "%LOCALAPPDATA%\\Roblox Studio"
+  ],
+  "processes": [
+   "RobloxStudioBeta.exe"
+  ],
+  "setup": "Runs the script on a Roblox server inside a place you own, through Roblox's Open Cloud Luau Execution API. Create an API key at create.roblox.com/dashboard/credentials with the luau-execution-sessions write permission for your experience, and enter its universe ID and place ID. The script sees the real DataModel of that place; a task may run for up to 5 minutes and there is no player in it."
+ },
+ {
+  "id": "roblox-client",
+  "game": "Roblox",
+  "name": "Roblox game client",
+  "kind": "unavailable",
+  "languages": [
+   "luau"
+  ],
+  "detect": [
+   "%LOCALAPPDATA%\\Roblox\\Versions"
+  ],
+  "processes": [
+   "RobloxPlayerBeta.exe"
+  ],
+  "reason": "Roblox does not provide any interface for running your own scripts inside the game client, and its anti-cheat forbids injecting them. Padloom does not do that. To run a script in a real Roblox place, use the \"Roblox Open Cloud\" target with a place you own; to try a script out, use the \"Roblox simulation\" target."
+ }
+]

@@ -47,10 +47,18 @@ pub fn pressed(vk: u16) -> bool {
     }
 }
 
+/// Is any key or mouse button held, or the wheel turning? Keys Padloom presses itself don't count.
+pub fn any_pressed() -> bool {
+    PRESSED.iter().any(|a| a.load(Ordering::Relaxed)) || pressed(WHEEL_UP) || pressed(WHEEL_DOWN)
+}
+
 /// Dev aid for `--snapshot ... --press`: shows these keys and mouse buttons as held.
 pub fn show_pressed(keys: &[u16]) {
     for vk in keys {
-        if let Some(a) = PRESSED.get(*vk as usize) {
+        if matches!(*vk, WHEEL_UP | WHEEL_DOWN) {
+            // A scroll that never stops.
+            WHEEL[(*vk - WHEEL_UP) as usize].store(u64::MAX, Ordering::Relaxed);
+        } else if let Some(a) = PRESSED.get(*vk as usize) {
             a.store(true, Ordering::Relaxed);
         }
     }

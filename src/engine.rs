@@ -170,6 +170,22 @@ pub fn read_first_pad(gilrs: &mut Gilrs, config: &Config) -> Option<(PadSnapshot
     Some((snap, ControllerKind::detect(gp.vendor_id(), gp.product_id(), gp.name()), ControllerKind::is_edge(gp.vendor_id(), gp.product_id(), gp.name())))
 }
 
+/// Is this controller being used: a button or trigger held, or a stick pushed well off centre?
+pub fn in_use(s: &PadSnapshot) -> bool {
+    s.buttons.iter().any(|b| *b) || s.triggers.iter().any(|t| *t > 0.3) || s.sticks.iter().any(|[x, y]| x.hypot(*y) > 0.5)
+}
+
+/// Is a real controller being used right now (overlay process)? Padloom's own virtual controllers
+/// don't count, so a key bound to a controller button is not controller use.
+pub fn real_pad_in_use(gilrs: &Gilrs, config: &Config) -> bool {
+    gilrs.gamepads().any(|(_, gp)| {
+        let id = (gp.vendor_id(), gp.product_id());
+        let ours = id == (Some(VIRT_ID.vendor), Some(VIRT_ID.product)) || (config.virtual_pad && config.virtual_ps4 && id == (Some(DS4_ID.vendor), Some(DS4_ID.product)));
+        let (mut extra, mut raw) = (Vec::new(), Vec::new());
+        !ours && in_use(&read_pad(&gp, config, &mut extra, &mut raw))
+    })
+}
+
 /// The first PlayStation controller Windows doesn't list (overlay process).
 pub fn read_first_direct(gilrs: Option<&Gilrs>, direct: &DirectPads, config: &Config) -> Option<(PadSnapshot, ControllerKind, bool)> {
     let covered = gilrs.into_iter().flat_map(|g| g.gamepads()).filter(|(_, gp)| gp.vendor_id() == Some(SONY)).filter_map(|(_, gp)| gp.product_id()).collect();

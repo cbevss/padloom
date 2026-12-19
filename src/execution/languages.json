@@ -1,0 +1,630 @@
+[
+ {
+  "id": "luau",
+  "name": "Luau",
+  "extensions": [
+   "luau",
+   "lua"
+  ],
+  "line_comments": [
+   "--"
+  ],
+  "block_comment": [
+   "--[[",
+   "]]"
+  ],
+  "quotes": "\"'`",
+  "keywords": [],
+  "builtins": [],
+  "starter": "print(\"Hello from Luau\")\n\nfor i = 1, 3 do\n    task.wait(0.5)\n    print(`tick {i}`)\nend\n",
+  "about": "Built into Padloom (the Luau engine Roblox uses). Runs sandboxed."
+ },
+ {
+  "id": "python",
+  "name": "Python",
+  "extensions": [
+   "py"
+  ],
+  "commands": [
+   {
+    "run": [
+     "python",
+     "-X",
+     "utf8",
+     "-u",
+     "{file}"
+    ],
+    "version": [
+     "--version"
+    ]
+   },
+   {
+    "run": [
+     "py",
+     "-3",
+     "-X",
+     "utf8",
+     "-u",
+     "{file}"
+    ],
+    "version": [
+     "-3",
+     "--version"
+    ]
+   },
+   {
+    "run": [
+     "python3",
+     "-X",
+     "utf8",
+     "-u",
+     "{file}"
+    ],
+    "version": [
+     "--version"
+    ]
+   }
+  ],
+  "env": {
+   "PYTHONIOENCODING": "utf-8",
+   "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "line_comments": [
+   "#"
+  ],
+  "quotes": "\"'",
+  "keywords": [
+   "False",
+   "None",
+   "True",
+   "and",
+   "as",
+   "assert",
+   "async",
+   "await",
+   "break",
+   "class",
+   "continue",
+   "def",
+   "del",
+   "elif",
+   "else",
+   "except",
+   "finally",
+   "for",
+   "from",
+   "global",
+   "if",
+   "import",
+   "in",
+   "is",
+   "lambda",
+   "nonlocal",
+   "not",
+   "or",
+   "pass",
+   "raise",
+   "return",
+   "try",
+   "while",
+   "with",
+   "yield",
+   "match",
+   "case"
+  ],
+  "builtins": [
+   "abs",
+   "all",
+   "any",
+   "bool",
+   "bytes",
+   "callable",
+   "chr",
+   "dict",
+   "dir",
+   "divmod",
+   "enumerate",
+   "filter",
+   "float",
+   "format",
+   "frozenset",
+   "getattr",
+   "hasattr",
+   "hash",
+   "hex",
+   "id",
+   "input",
+   "int",
+   "isinstance",
+   "issubclass",
+   "iter",
+   "len",
+   "list",
+   "map",
+   "max",
+   "min",
+   "next",
+   "object",
+   "open",
+   "ord",
+   "pow",
+   "print",
+   "range",
+   "repr",
+   "reversed",
+   "round",
+   "set",
+   "setattr",
+   "slice",
+   "sorted",
+   "str",
+   "sum",
+   "super",
+   "tuple",
+   "type",
+   "zip",
+   "Exception",
+   "ValueError",
+   "TypeError",
+   "KeyError",
+   "IndexError",
+   "RuntimeError",
+   "asyncio",
+   "json",
+   "math",
+   "os",
+   "sys",
+   "time",
+   "random",
+   "pathlib",
+   "datetime",
+   "re"
+  ],
+  "starter": "import time\n\nprint(\"Hello from Python\")\nfor i in range(3):\n    time.sleep(0.5)\n    print(f\"tick {i + 1}\")\n",
+  "about": "Uses the Python installed on this PC (python, py or python3)."
+ },
+ {
+  "id": "javascript",
+  "name": "JavaScript",
+  "extensions": [
+   "js",
+   "mjs",
+   "cjs"
+  ],
+  "commands": [
+   {
+    "run": [
+     "node",
+     "{file}"
+    ],
+    "version": [
+     "--version"
+    ]
+   }
+  ],
+  "line_comments": [
+   "//"
+  ],
+  "block_comment": [
+   "/*",
+   "*/"
+  ],
+  "quotes": "\"'`",
+  "keywords": [
+   "async",
+   "await",
+   "break",
+   "case",
+   "catch",
+   "class",
+   "const",
+   "continue",
+   "debugger",
+   "default",
+   "delete",
+   "do",
+   "else",
+   "export",
+   "extends",
+   "false",
+   "finally",
+   "for",
+   "function",
+   "if",
+   "import",
+   "in",
+   "instanceof",
+   "let",
+   "new",
+   "null",
+   "of",
+   "return",
+   "static",
+   "super",
+   "switch",
+   "this",
+   "throw",
+   "true",
+   "try",
+   "typeof",
+   "undefined",
+   "var",
+   "void",
+   "while",
+   "yield"
+  ],
+  "builtins": [
+   "Array",
+   "Boolean",
+   "Date",
+   "Error",
+   "JSON",
+   "Map",
+   "Math",
+   "Number",
+   "Object",
+   "Promise",
+   "RegExp",
+   "Set",
+   "String",
+   "Symbol",
+   "console",
+   "process",
+   "require",
+   "module",
+   "setTimeout",
+   "setInterval",
+   "clearTimeout",
+   "clearInterval",
+   "parseInt",
+   "parseFloat",
+   "fetch",
+   "Buffer",
+   "globalThis"
+  ],
+  "starter": "console.log(\"Hello from JavaScript\");\n\nlet n = 0;\nconst timer = setInterval(() => {\n    n += 1;\n    console.log(`tick ${n}`);\n    if (n === 3) clearInterval(timer);\n}, 500);\n",
+  "about": "Uses the Node.js installed on this PC."
+ },
+ {
+  "id": "powershell",
+  "name": "PowerShell",
+  "extensions": [
+   "ps1"
+  ],
+  "commands": [
+   {
+    "run": [
+     "pwsh",
+     "-NoLogo",
+     "-NoProfile",
+     "-NonInteractive",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "{file}"
+    ],
+    "version": [
+     "-NoLogo",
+     "-NoProfile",
+     "-NonInteractive",
+     "-Command",
+     "\"PowerShell \" + $PSVersionTable.PSVersion.ToString()"
+    ]
+   },
+   {
+    "run": [
+     "powershell",
+     "-NoLogo",
+     "-NoProfile",
+     "-NonInteractive",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "{file}"
+    ],
+    "version": [
+     "-NoLogo",
+     "-NoProfile",
+     "-NonInteractive",
+     "-Command",
+     "\"Windows PowerShell \" + $PSVersionTable.PSVersion.ToString()"
+    ]
+   }
+  ],
+  "line_comments": [
+   "#"
+  ],
+  "block_comment": [
+   "<#",
+   "#>"
+  ],
+  "quotes": "\"'",
+  "keywords": [
+   "begin",
+   "break",
+   "catch",
+   "class",
+   "continue",
+   "data",
+   "do",
+   "dynamicparam",
+   "else",
+   "elseif",
+   "end",
+   "exit",
+   "filter",
+   "finally",
+   "for",
+   "foreach",
+   "from",
+   "function",
+   "if",
+   "in",
+   "param",
+   "process",
+   "return",
+   "switch",
+   "throw",
+   "trap",
+   "try",
+   "until",
+   "using",
+   "while"
+  ],
+  "builtins": [
+   "Write-Output",
+   "Write-Host",
+   "Write-Error",
+   "Write-Warning",
+   "Get-ChildItem",
+   "Get-Content",
+   "Set-Content",
+   "Get-Date",
+   "Get-Process",
+   "Start-Sleep",
+   "ForEach-Object",
+   "Where-Object",
+   "Select-Object",
+   "Sort-Object",
+   "Measure-Object",
+   "Test-Path",
+   "Join-Path",
+   "New-Item",
+   "Remove-Item",
+   "ConvertTo-Json",
+   "ConvertFrom-Json",
+   "$true",
+   "$false",
+   "$null",
+   "$_",
+   "$args",
+   "$PSVersionTable"
+  ],
+  "starter": "Write-Output \"Hello from PowerShell\"\n\nforeach ($i in 1..3) {\n    Start-Sleep -Milliseconds 500\n    Write-Output \"tick $i\"\n}\n",
+  "about": "Uses PowerShell 7 (pwsh) if installed, otherwise the Windows PowerShell that comes with Windows."
+ },
+ {
+  "id": "lua",
+  "name": "Lua",
+  "extensions": [
+   "lua"
+  ],
+  "commands": [
+   {
+    "run": [
+     "lua",
+     "{file}"
+    ],
+    "version": [
+     "-v"
+    ]
+   },
+   {
+    "run": [
+     "lua54",
+     "{file}"
+    ],
+    "version": [
+     "-v"
+    ]
+   },
+   {
+    "run": [
+     "lua5.4",
+     "{file}"
+    ],
+    "version": [
+     "-v"
+    ]
+   },
+   {
+    "run": [
+     "lua53",
+     "{file}"
+    ],
+    "version": [
+     "-v"
+    ]
+   },
+   {
+    "run": [
+     "luajit",
+     "{file}"
+    ],
+    "version": [
+     "-v"
+    ]
+   }
+  ],
+  "line_comments": [
+   "--"
+  ],
+  "block_comment": [
+   "--[[",
+   "]]"
+  ],
+  "quotes": "\"'",
+  "keywords": [
+   "and",
+   "break",
+   "do",
+   "else",
+   "elseif",
+   "end",
+   "false",
+   "for",
+   "function",
+   "goto",
+   "if",
+   "in",
+   "local",
+   "nil",
+   "not",
+   "or",
+   "repeat",
+   "return",
+   "then",
+   "true",
+   "until",
+   "while"
+  ],
+  "builtins": [
+   "assert",
+   "collectgarbage",
+   "error",
+   "getmetatable",
+   "ipairs",
+   "load",
+   "next",
+   "pairs",
+   "pcall",
+   "print",
+   "rawequal",
+   "rawget",
+   "rawset",
+   "require",
+   "select",
+   "setmetatable",
+   "tonumber",
+   "tostring",
+   "type",
+   "xpcall",
+   "coroutine",
+   "io",
+   "math",
+   "os",
+   "string",
+   "table",
+   "utf8",
+   "game",
+   "script",
+   "defines",
+   "storage",
+   "rcon",
+   "helpers"
+  ],
+  "starter": "print(\"Hello from Lua\")\n\nfor i = 1, 3 do\n    print(\"tick \" .. i)\nend\n",
+  "about": "Uses a Lua interpreter installed on this PC (lua, lua54, lua5.4, lua53 or luajit), or runs inside Factorio."
+ },
+ {
+  "id": "mcfunction",
+  "name": "Minecraft commands",
+  "extensions": [
+   "mcfunction"
+  ],
+  "line_comments": [
+   "#"
+  ],
+  "quotes": "\"'",
+  "keywords": [
+   "execute",
+   "as",
+   "at",
+   "if",
+   "unless",
+   "run",
+   "store",
+   "positioned",
+   "in",
+   "facing",
+   "rotated",
+   "align",
+   "anchored"
+  ],
+  "builtins": [
+   "say",
+   "tell",
+   "tellraw",
+   "title",
+   "give",
+   "tp",
+   "teleport",
+   "time",
+   "weather",
+   "gamemode",
+   "gamerule",
+   "difficulty",
+   "summon",
+   "kill",
+   "effect",
+   "enchant",
+   "fill",
+   "setblock",
+   "clone",
+   "scoreboard",
+   "tag",
+   "team",
+   "list",
+   "seed",
+   "data",
+   "function",
+   "reload",
+   "save-all",
+   "whitelist",
+   "op",
+   "deop",
+   "kick",
+   "ban"
+  ],
+  "starter": "# One command per line, as you would type it in the server console.\nsay Hello from Padloom\ntime set day\nlist\n",
+  "about": "Server console commands. They only run on a Minecraft server, through its remote console."
+ },
+ {
+  "id": "cfg",
+  "name": "Source console commands",
+  "extensions": [
+   "cfg"
+  ],
+  "line_comments": [
+   "//"
+  ],
+  "quotes": "\"",
+  "keywords": [
+   "alias",
+   "bind",
+   "exec",
+   "echo"
+  ],
+  "builtins": [
+   "say",
+   "status",
+   "changelevel",
+   "map",
+   "mp_restartgame",
+   "sv_cheats",
+   "sv_gravity",
+   "host_timescale",
+   "kick",
+   "banid",
+   "users",
+   "maps",
+   "hostname",
+   "sv_password",
+   "mp_timelimit",
+   "bot_add",
+   "bot_kick"
+  ],
+  "starter": "// One console command per line.\necho Hello from Padloom\nstatus\n",
+  "about": "Console commands for Source dedicated servers. They only run on a server, through its remote console."
+ }
+]

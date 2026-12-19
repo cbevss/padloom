@@ -12,7 +12,7 @@ It's one native exe of about 5 MB with no runtime to install, and it updates its
 |---|---|
 | ![Keyboard & mouse tab](assets/screenshot-keyboard-mouse.png) | ![Overlay tab](assets/screenshot-overlay.png) |
 
-![Emulation tab: a Luau script running in the preview](assets/screenshot-emulation.png)
+![Execution tab: scripts in several languages, with the Roblox simulation running](assets/screenshot-execution.png)
 
 ## Download
 
@@ -32,7 +32,7 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 | Button setup | Press each button once so every one registers, including the PS button, touchpad and mute |
 | Overlay | A floating, transparent, always-on-top controller overlay for streaming, with no taskbar button of its own. Drag to move, drag edges to resize, and lock it to make it click-through. Pick the model, background (transparent, dark, green, magenta), press colour and opacity |
 | Game macros | Ready-made macros: Rocket League quick chat and an offline-practice Horse Dash, GTA V Story Mode cheats, Skyrim and Minecraft commands, Stardew Valley animation cancel, Windows capture shortcuts |
-| Emulation | Write Script, LocalScript and ModuleScript code in Luau and run it in a small Roblox-like world inside Padloom: services, Instances, events, remotes, tasks and data types, with a highlighting editor, autocomplete, output log, command bar, explorer and live preview. What is emulated and what is simplified is in [docs/emulation.md](docs/emulation.md) |
+| Execution | Write and run scripts in Luau, Python, JavaScript, PowerShell, Lua and game console languages. Each script runs where you choose: sandboxed in Padloom, as a program on this PC, in a simulated Roblox world, or in a real game through its own scripting interface (Minecraft, Factorio and Source servers over RCON, your own Roblox place through Open Cloud). Several can run at once, with a console, run manager, history, limits and permissions. Languages and game adapters are added with manifest files. Details and limitations are in [docs/execution.md](docs/execution.md) |
 | Buttons | Each button maps to any number of keys, mouse buttons, wheel, mouse moves, typed text, programs, macros or set switches |
 | Behaviors | Toggle, turbo (1–30 per second), long press with a separate action list |
 | Triggers | Adjustable activation point, plus a second stage on full pull |
@@ -83,7 +83,7 @@ The script bumps the version, runs the tests, builds the app and then `PadloomSe
 | `--check-update` | Print whether a newer release exists |
 | `--update-now [--no-relaunch]` | Download, verify and install the latest release without opening the window |
 | `--export-icon <file.png>` | Write the 512 px icon |
-| `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `kbm`, `profiles`, `macros`, `scripts`, `emulation`, `games`, `overlay`, `auto`, `settings`; add `-ps`, `-ps4` or `-nin` for other controllers |
+| `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `kbm`, `profiles`, `macros`, `scripts`, `execution`, `games`, `overlay`, `auto`, `settings`; add `-ps`, `-ps4` or `-nin` for other controllers |
 
 Setup supports `PadloomSetup.exe /S` (silent install; add `--launch` to start Padloom afterwards) and `--scan` (list what it would replace).
 

@@ -4,8 +4,10 @@
 //! The overlay shows it; the Keyboard & mouse page shows it too and lets you click a key to pick it.
 
 use crate::kbm::{WHEEL_DOWN, WHEEL_UP};
+use crate::mice::{Extra, Model, Pic, part};
 use crate::model::KbmSize;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Rounding, Stroke, pos2, vec2};
+use std::sync::{Arc, Mutex};
 
 /// One key in a row: label, virtual-key code, width in key units. Code 0 is a gap.
 type K = (&'static str, u16, f32);
@@ -106,7 +108,7 @@ fn extent(keys: &[Key]) -> (f32, f32) {
 }
 
 /// The mouse takes this many key units beside a five-row keyboard.
-const MOUSE_UNITS: f32 = 3.4;
+const MOUSE_UNITS: f32 = 3.8;
 
 /// Width over height of a layout with its mouse, for giving it the right amount of room.
 pub fn aspect(size: KbmSize) -> f32 {
@@ -117,108 +119,242 @@ pub fn aspect(size: KbmSize) -> f32 {
 
 /// Same greys as the controller pictures.
 const BODY: Color32 = Color32::from_rgb(58, 60, 68);
-const PART: Color32 = Color32::from_rgb(40, 41, 47);
-const LABEL: Color32 = Color32::from_rgb(200, 203, 212);
+const LABEL: Color32 = Color32::from_rgb(190, 194, 205);
+const INK: Color32 = Color32::from_rgb(20, 20, 24);
 
-fn cap(p: &egui::Painter, r: Rect, label: &str, on: bool, glow: Color32, size: f32) {
-    let inset = r.width().min(r.height()) * 0.06;
-    let r = r.shrink(inset);
-    let round = Rounding::same(r.width().min(r.height()) * 0.22);
-    p.rect_filled(r, round, BODY);
+/// A lit part: a soft halo, then the colour itself.
+fn lit(glow: Color32) -> Color32 {
+    glow.gamma_multiply(0.92)
+}
+
+fn cap(p: &egui::Painter, r: Rect, label: &str, on: bool, glow: Color32, unit: f32) {
+    let r = r.shrink(unit * 0.055);
+    let round = Rounding::same(unit * 0.17);
     if on {
-        p.rect_filled(r, round, glow.gamma_multiply(0.85));
+        p.rect_filled(r.expand(unit * 0.07), Rounding::same(unit * 0.22), glow.gamma_multiply(0.22));
+        p.rect_filled(r, round, lit(glow));
+    } else {
+        p.rect_filled(r, round, BODY);
+        // A hairline of light along the edge gives each key its shape without any clutter.
+        p.rect_stroke(r.shrink(0.5), round, Stroke::new(1.0_f32, Color32::from_white_alpha(10)));
     }
-    let text = if on { Color32::from_rgb(20, 20, 24) } else { LABEL };
-    // Words get a smaller size than single letters so "Shift" fits a one-wide key.
+    let ink = if on { INK } else { LABEL };
+    // Arrow keys get a drawn arrow, the same weight in every direction.
+    let arrow = match label {
+        "Up" => Some(vec2(0.0, -1.0)),
+        "Down" => Some(vec2(0.0, 1.0)),
+        "Left" => Some(vec2(-1.0, 0.0)),
+        "Right" => Some(vec2(1.0, 0.0)),
+        _ => None,
+    };
+    if let Some(d) = arrow {
+        let (c, s) = (r.center(), unit * 0.13);
+        let side = vec2(-d.y, d.x);
+        p.add(egui::Shape::convex_polygon(vec![c + d * s, c - d * s * 0.7 + side * s, c - d * s * 0.7 - side * s], ink, Stroke::NONE));
+        return;
+    }
+    // One size for letters and one for words, so the legends read as a set.
     let n = label.chars().count() as f32;
-    let size = if n > 2.0 { (size * 0.62).min(r.width() / (n * 0.62)) } else { size };
-    p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(size), text);
+    let size = if n > 1.0 { (unit * 0.2).min(r.width() / (n * 0.56)) } else { unit * 0.3 };
+    p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(size), ink);
 }
 
-/// A spot on the mouse: which button it is, the box that takes the click, and for the two main
-/// buttons their real outline, which follows the curve of the mouse.
-type MouseSpot = (u16, Rect, Option<Vec<egui::Pos2>>);
-
-/// The outline of a main mouse button: the part of the mouse body (inset by `gap`) above the split
-/// and on one side of the middle. `side` is -1 for the left button and 1 for the right.
-fn button_shape(body: Rect, radius: f32, split: f32, gap: f32, side: f32) -> Vec<egui::Pos2> {
-    let inner = body.shrink(gap);
-    let r = (radius - gap).max(0.0).min(inner.width() * 0.5).min(inner.height() * 0.5);
-    let mid = body.center().x;
-    let bottom = split - gap;
-    // Edge of the mouse on this button's side, and the centre of its rounded top corner.
-    let edge = if side < 0.0 { inner.left() } else { inner.right() };
-    let centre = pos2(edge - side * r, inner.top() + r);
-    // On a narrow mouse the corner's curve starts before the middle line: begin part-way round it.
-    let start = if r > 0.0 { (((mid + side * gap - centre.x) * side) / r).clamp(0.0, 1.0).asin() } else { 0.0 };
-    let mut pts = vec![pos2(mid + side * gap, bottom)];
-    if start == 0.0 {
-        pts.push(pos2(mid + side * gap, inner.top()));
-    }
-    const STEPS: usize = 24;
-    for i in 0..=STEPS {
-        let a = start + (std::f32::consts::FRAC_PI_2 - start) * i as f32 / STEPS as f32;
-        let pt = pos2(centre.x + side * r * a.sin(), centre.y - r * a.cos());
-        // A short mouse splits its buttons inside the corner's curve: stop the curve at the split.
-        if pt.y > bottom {
-            let prev = *pts.last().unwrap();
-            let t = ((bottom - prev.y) / (pt.y - prev.y)).clamp(0.0, 1.0);
-            pts.push(pos2(prev.x + (pt.x - prev.x) * t, bottom));
-            return pts;
-        }
-        pts.push(pt);
-    }
-    pts.push(pos2(edge, bottom));
-    pts
+/// A mouse picture decoded: the picture, and for every pixel which part it belongs to and how much.
+struct MouseArt {
+    /// Colour already multiplied by alpha, so scaling it leaves no dark fringe.
+    base: image::RgbaImage,
+    ids: Vec<u8>,
+    cover: Vec<u8>,
+    /// The mouse in its own colours, opaque and at its own size.
+    skin: Option<image::RgbImage>,
 }
 
-/// Draws the mouse and returns where each of its buttons is, for picking.
-fn mouse(p: &egui::Painter, r: Rect, down: &dyn Fn(u16) -> bool, glow: Color32) -> [MouseSpot; 5] {
-    let body = Rect::from_center_size(r.center(), vec2(r.width() * 0.78, r.height() * 0.92));
-    let radius = (body.width() * 0.45).min(body.height() * 0.5);
-    p.rect_filled(body, Rounding::same(radius), BODY);
-    let split = body.top() + body.height() * 0.42;
-    let mid = body.center().x;
-    let lit = glow.gamma_multiply(0.85);
-    // The light fills the button exactly: the mouse's own curve, with the same thin margin on
-    // every side, the split and the middle line included.
-    let gap = (body.width() * 0.035).clamp(1.5, 4.0);
-    let left_shape = button_shape(body, radius, split, gap, -1.0);
-    let right_shape = button_shape(body, radius, split, gap, 1.0);
-    for (vk, shape) in [(0x01, &left_shape), (0x02, &right_shape)] {
-        if down(vk) {
-            p.add(egui::Shape::convex_polygon(shape.clone(), lit, Stroke::NONE));
+impl MouseArt {
+    fn decode(pic: &Pic) -> Option<Self> {
+        let mut base = image::load_from_memory(pic.base).ok()?.to_rgba8();
+        let map = image::load_from_memory(pic.map).ok()?.to_luma_alpha8();
+        if base.dimensions() != map.dimensions() {
+            return None;
+        }
+        for px in base.pixels_mut() {
+            let a = px[3] as u32;
+            for c in 0..3 {
+                px[c] = (px[c] as u32 * a / 255) as u8;
+            }
+        }
+        let (ids, cover) = map.pixels().map(|p| (p[0], p[1])).unzip();
+        let skin = image::load_from_memory(pic.skin).ok().map(|i| i.to_rgb8());
+        Some(Self { base, ids, cover, skin })
+    }
+
+    /// The part under a point given as fractions of the picture, if a part is solidly there.
+    fn part_at(&self, x: f32, y: f32) -> Option<u8> {
+        let (w, h) = self.base.dimensions();
+        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+            return None;
+        }
+        let i = (y * h as f32) as usize * w as usize + (x * w as f32) as usize;
+        (self.cover[i] > 96 && self.ids[i] != 0).then_some(self.ids[i])
+    }
+
+    /// The parts this picture has.
+    fn parts(&self) -> Vec<u8> {
+        let mut seen = [false; 256];
+        for (id, c) in self.ids.iter().zip(&self.cover) {
+            seen[*id as usize] |= *c > 96;
+        }
+        (1..=255u8).filter(|i| seen[*i as usize]).collect()
+    }
+}
+
+fn mouse_art(pic: &'static Pic) -> Option<Arc<MouseArt>> {
+    static ART: Mutex<Vec<(&'static str, Option<Arc<MouseArt>>)>> = Mutex::new(Vec::new());
+    let mut all = ART.lock().unwrap();
+    if let Some((_, a)) = all.iter().find(|(s, _)| *s == pic.slug) {
+        return a.clone();
+    }
+    let art = MouseArt::decode(pic).map(Arc::new);
+    all.push((pic.slug, art.clone()));
+    art
+}
+
+/// A mouse picture scaled to the size it is shown at: the picture and one mask for each part.
+/// Scaled here rather than by the graphics card, which would make thin lines jagged.
+#[derive(Clone)]
+struct MouseTex {
+    slug: &'static str,
+    px: [u32; 2],
+    design: bool,
+    base: egui::TextureHandle,
+    parts: Vec<(u8, egui::TextureHandle)>,
+}
+
+fn mouse_tex(ctx: &egui::Context, pic: &'static Pic, art: &MouseArt, px: [u32; 2], design: bool) -> MouseTex {
+    // One per window: the overlay and the page show it at different sizes at the same time.
+    let id = egui::Id::new(("kbm-mouse-tex", ctx.viewport_id()));
+    if let Some(t) = ctx.data(|d| d.get_temp::<MouseTex>(id)).filter(|t| t.slug == pic.slug && t.px == px && t.design == design) {
+        return t;
+    }
+    use image::imageops::{FilterType, resize};
+    let size = [px[0] as usize, px[1] as usize];
+    let mut base = resize(&art.base, px[0], px[1], FilterType::Triangle);
+    if let Some(skin) = art.skin.as_ref().filter(|_| design) {
+        // The designed mouse, cut out along the plain picture's outline.
+        let skin = resize(skin, px[0], px[1], FilterType::Triangle);
+        for (out, colour) in base.pixels_mut().zip(skin.pixels()) {
+            let a = out[3] as u32;
+            for c in 0..3 {
+                out[c] = (colour[c] as u32 * a / 255) as u8;
+            }
         }
     }
-    let left = Rect::from_min_max(body.min, pos2(mid, split)).shrink(gap);
-    let right = Rect::from_min_max(pos2(mid, body.top()), pos2(body.right(), split)).shrink(gap);
-    p.line_segment([pos2(body.left(), split), pos2(body.right(), split)], Stroke::new(1.5_f32, PART));
-    p.line_segment([pos2(mid, body.top()), pos2(mid, split)], Stroke::new(1.5_f32, PART));
-    // Scroll wheel: all of it lights for a middle click, the top half while scrolling up and the
-    // bottom half while scrolling down.
-    let wheel = Rect::from_center_size(pos2(mid, body.top() + body.height() * 0.2), vec2(body.width() * 0.17, body.height() * 0.24));
-    let half = wheel.width() * 0.5;
-    // A ring of body colour keeps a lit button from touching the wheel.
-    p.rect_filled(wheel.expand(gap), Rounding::same(half + gap), BODY);
-    p.rect_filled(wheel, Rounding::same(half), PART);
-    if down(0x04) {
-        p.rect_filled(wheel, Rounding::same(half), glow);
+    let base = ctx.load_texture(format!("mouse-{}", pic.slug), egui::ColorImage::from_rgba_premultiplied(size, base.as_raw()), egui::TextureOptions::LINEAR);
+    let (w, h) = art.base.dimensions();
+    let parts = art
+        .parts()
+        .into_iter()
+        .map(|part| {
+            let only: Vec<u8> = art.ids.iter().zip(&art.cover).map(|(i, c)| if *i == part { *c } else { 0 }).collect();
+            let mask = resize(&image::GrayImage::from_raw(w, h, only).unwrap(), px[0], px[1], FilterType::Triangle);
+            let rgba: Vec<u8> = mask.as_raw().iter().flat_map(|a| [*a; 4]).collect();
+            (part, ctx.load_texture(format!("mouse-{}-{part}", pic.slug), egui::ColorImage::from_rgba_premultiplied(size, &rgba), egui::TextureOptions::LINEAR))
+        })
+        .collect();
+    let tex = MouseTex { slug: pic.slug, px, design, base, parts };
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+/// The number-row keys a twelve-button thumb grid sends, in the grid's own order.
+const NUMBER_ROW: [u16; 12] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0xBD, 0xBB];
+
+/// The key or mouse button a part of the picture stands for, if Windows has one for it.
+fn part_vk(pic: &Pic, p: u8) -> Option<u16> {
+    match p {
+        part::LEFT => Some(0x01),
+        part::RIGHT => Some(0x02),
+        part::WHEEL_UP | part::WHEEL_DOWN => Some(0x04),
+        part::FORWARD => Some(0x06),
+        part::BACK => Some(0x05),
+        // A twelve-button grid types the number row; on a six-button one the first two are forward and back.
+        _ if p >= part::THUMB_1 && p < part::THUMB_1 + pic.thumbs => match pic.thumbs {
+            12 => Some(NUMBER_ROW[(p - part::THUMB_1) as usize]),
+            _ => [0x06, 0x05].get((p - part::THUMB_1) as usize).copied(),
+        },
+        _ => None,
     }
-    if down(WHEEL_UP) {
-        p.rect_filled(Rect::from_min_max(wheel.min, pos2(wheel.right(), wheel.center().y)), Rounding { nw: half, ne: half, sw: 0.0, se: 0.0 }, glow);
+}
+
+/// Whether a part of the picture is lit: its button is held, the wheel is turning its way, or the
+/// mouse itself says one of its own buttons (DPI and the like) is down.
+fn part_lit(model: &Model, pic: &Pic, p: u8, down: &dyn Fn(u16) -> bool, extra: &dyn Fn(Extra) -> bool) -> bool {
+    (p == part::WHEEL_UP && down(WHEEL_UP))
+        || (p == part::WHEEL_DOWN && down(WHEEL_DOWN))
+        || part_vk(pic, p).is_some_and(down)
+        || model.extras.iter().any(|(e, at)| *at == p && extra(*e))
+}
+
+/// Where the picture sits in the room given to the mouse: as large as fits, on whole pixels.
+fn mouse_rect(r: Rect, art: &MouseArt, ppp: f32) -> (Rect, [u32; 2]) {
+    let (w, h) = art.base.dimensions();
+    let scale = (r.height() * 0.97 / h as f32).min(r.width() * 0.92 / w as f32);
+    let px = [((w as f32 * scale * ppp).round() as u32).max(1), ((h as f32 * scale * ppp).round() as u32).max(1)];
+    let size = vec2(px[0] as f32, px[1] as f32) / ppp;
+    let min = r.center() - size / 2.0;
+    (Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), size), px)
+}
+
+/// Draws the picture of `model` with its held buttons lit inside their own edges. With `pick`, the
+/// buttons can be clicked; returns the one that was.
+fn mouse(ui: &egui::Ui, p: &egui::Painter, r: Rect, model: &Model, down: &dyn Fn(u16) -> bool, extra: &dyn Fn(Extra) -> bool, glow: Color32, pick: Option<&Pick>) -> Option<u16> {
+    let design = crate::mice::design();
+    let pic = model.shown(design);
+    let art = mouse_art(pic)?;
+    let (img, px) = mouse_rect(r, &art, ui.ctx().pixels_per_point());
+    let tex = mouse_tex(ui.ctx(), pic, &art, px, design);
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    p.image(tex.base.id(), img, uv, Color32::WHITE);
+
+    // What the pointer is over, and the click.
+    let mut clicked = None;
+    let mut hovered = None;
+    if pick.is_some() {
+        let resp = ui.interact(img, ui.id().with("kbm-mouse"), egui::Sense::click());
+        hovered = resp
+            .hover_pos()
+            .and_then(|at| art.part_at((at.x - img.left()) / img.width(), (at.y - img.top()) / img.height()))
+            .and_then(|part| part_vk(pic, part))
+            // Only the mouse's own buttons are picked here; the thumb grid's keys are on the keyboard.
+            .filter(|vk| matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06));
+        if hovered.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                clicked = hovered;
+            }
+        }
     }
-    if down(WHEEL_DOWN) {
-        p.rect_filled(Rect::from_min_max(pos2(wheel.left(), wheel.center().y), wheel.max), Rounding { nw: 0.0, ne: 0.0, sw: half, se: half }, glow);
+    for (part, mask) in &tex.parts {
+        let vk = part_vk(pic, *part);
+        let tint = if part_lit(model, pic, *part, down, extra) {
+            Some(lit(glow))
+        } else if let (Some(pick), Some(vk)) = (pick, vk) {
+            if pick.selected == Some(vk) {
+                Some(pick.accent.gamma_multiply(0.6))
+            } else if hovered == Some(vk) {
+                Some(Color32::from_white_alpha(46))
+            } else if (pick.bound)(vk) && matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06) {
+                Some(pick.accent.gamma_multiply(0.3))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(tint) = tint {
+            p.image(mask.id(), img, uv, tint);
+        }
     }
-    // Side buttons: forward above back.
-    let mut side = [Rect::NOTHING; 2];
-    for (i, vk) in [(0, 0x06), (1, 0x05)] {
-        let y = body.top() + body.height() * (0.5 + i as f32 * 0.14);
-        let b = Rect::from_min_size(pos2(body.left() - body.width() * 0.07, y), vec2(body.width() * 0.1, body.height() * 0.11));
-        p.rect_filled(b, Rounding::same(2.0), if down(vk) { glow } else { BODY });
-        side[i] = b.expand(3.0);
-    }
-    [(0x04, wheel.expand(2.0), None), (0x06, side[0], None), (0x05, side[1], None), (0x01, left, Some(left_shape)), (0x02, right, Some(right_shape))]
+    clicked
 }
 
 /// Picking on the Keyboard & mouse page: which key is selected, and which have something bound.
@@ -229,6 +365,8 @@ pub struct Pick<'a> {
 }
 
 fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, glow: Color32, pick: Option<&Pick>) -> Option<u16> {
+    crate::mice::start();
+    let model = crate::mice::current();
     let keys = keys(size);
     let (row_w, rows_h) = extent(&keys);
     // The mouse is never shorter than three rows, so it stays mouse-shaped on small layouts.
@@ -239,7 +377,6 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
     let total = vec2(unit * units_w, unit * h_units);
     let origin = rect.center() - total / 2.0;
     let p = ui.painter_at(rect);
-    let text = unit * if matches!(size, KbmSize::Full | KbmSize::Complete) { 0.3 } else { 0.34 };
     let mut clicked = None;
     // Marks a pickable spot: hover, bound and selected outlines, and the click itself.
     let mut spot = |r: Rect, vk: u16, salt: usize, round: f32, shape: Option<Vec<egui::Pos2>>| {
@@ -272,13 +409,12 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
     };
     for (i, k) in keys.iter().enumerate() {
         let r = Rect::from_min_size(pos2(origin.x + k.x * unit, origin.y + k.y * unit), vec2(unit * k.w, unit * k.h));
-        cap(&p, r, k.label, down(k.vk), glow, text);
-        let inner = r.shrink(unit * 0.06);
-        spot(inner, k.vk, i, inner.width().min(inner.height()) * 0.22, None);
+        cap(&p, r, k.label, down(k.vk), glow, unit);
+        spot(r.shrink(unit * 0.055), k.vk, i, unit * 0.17, None);
     }
     let m = Rect::from_min_size(pos2(origin.x + unit * (row_w + 0.4), origin.y), vec2(unit * (mouse_w - 0.4), total.y));
-    for (i, (vk, r, shape)) in mouse(&p, m, down, glow).into_iter().enumerate() {
-        spot(r, vk, 1000 + i, 4.0, shape);
+    if let Some(vk) = mouse(ui, &p, m, model, down, &crate::mice::extra_down, glow, pick) {
+        clicked = Some(vk);
     }
     clicked
 }
@@ -298,28 +434,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mouse_button_light_follows_the_mouse() {
-        for (w, h) in [(60.0, 140.0), (100.0, 110.0), (30.0, 40.0)] {
-            let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(w, h));
-            let radius = (w * 0.45_f32).min(h * 0.5);
-            let (split, gap) = (body.top() + h * 0.42, 2.0);
-            let centre = pos2(body.left() + radius, body.top() + radius);
-            let shape = button_shape(body, radius, split, gap, -1.0);
-            for pt in &shape {
-                // Inside the button's box, and never outside the mouse's rounded corner.
-                assert!(pt.x >= body.left() + gap - 0.01 && pt.x <= body.center().x - gap + 0.01, "{pt:?}");
-                assert!(pt.y >= body.top() + gap - 0.01 && pt.y <= split - gap + 0.01, "{pt:?}");
-                if pt.x < centre.x && pt.y < centre.y {
-                    assert!((*pt - centre).length() <= radius - gap + 0.01, "{pt:?}");
-                }
+    fn every_mouse_picture_has_its_buttons() {
+        for pic in crate::mice::PICS {
+            let art = MouseArt::decode(pic).unwrap_or_else(|| panic!("{} does not decode", pic.slug));
+            // Its designed version is there, and the same shape as the plain one.
+            let skin = art.skin.as_ref().unwrap_or_else(|| panic!("{} has no design", pic.slug));
+            let (plain, designed) = (art.base.width() as f32 / art.base.height() as f32, skin.width() as f32 / skin.height() as f32);
+            assert!((plain - designed).abs() < 0.01, "{}", pic.slug);
+            let parts = art.parts();
+            // Left and right buttons, both halves of the wheel, and both side buttons or a thumb grid.
+            for need in [part::LEFT, part::RIGHT, part::WHEEL_UP, part::WHEEL_DOWN] {
+                assert!(parts.contains(&need), "{} lacks part {need}", pic.slug);
             }
-            // The right button is the left one mirrored.
-            let right = button_shape(body, radius, split, gap, 1.0);
-            assert_eq!(shape.len(), right.len());
-            for (a, b) in shape.iter().zip(&right) {
-                assert!((a.x + b.x - 2.0 * body.center().x).abs() < 0.01 && (a.y - b.y).abs() < 0.01);
+            for i in 0..pic.thumbs {
+                assert!(parts.contains(&(part::THUMB_1 + i)), "{} lacks thumb button {}", pic.slug, i + 1);
+            }
+            if pic.thumbs == 0 {
+                assert!(parts.contains(&part::FORWARD) && parts.contains(&part::BACK), "{}", pic.slug);
+            }
+            // The left button is left of the right one, and the wheel's upper half is above its lower.
+            let (w, _) = art.base.dimensions();
+            let centre = |part: u8| {
+                let (mut x, mut y, mut n) = (0.0, 0.0, 0.0);
+                for (i, id) in art.ids.iter().enumerate() {
+                    if *id == part && art.cover[i] > 96 {
+                        x += (i % w as usize) as f32;
+                        y += (i / w as usize) as f32;
+                        n += 1.0;
+                    }
+                }
+                (x / n, y / n)
+            };
+            assert!(centre(part::LEFT).0 < centre(part::RIGHT).0, "{}", pic.slug);
+            assert!(centre(part::WHEEL_UP).1 < centre(part::WHEEL_DOWN).1, "{}", pic.slug);
+            assert!(centre(part::WHEEL_UP).0 > centre(part::LEFT).0 && centre(part::WHEEL_UP).0 < centre(part::RIGHT).0, "{}", pic.slug);
+            // A point in the middle of a button is found as that button.
+            let (cx, cy) = centre(part::WHEEL_DOWN);
+            assert_eq!(art.part_at(cx / w as f32, cy / art.base.height() as f32), Some(part::WHEEL_DOWN), "{}", pic.slug);
+        }
+    }
+
+    #[test]
+    fn every_model_lights_parts_its_picture_has() {
+        for m in crate::mice::MODELS.iter().chain([&crate::mice::GENERIC]) {
+            let parts = MouseArt::decode(m.pic).unwrap().parts();
+            for (e, at) in m.extras {
+                assert!(parts.contains(at), "{}: no part {at} for {e:?}", m.name);
+                // Nothing else lights with it, and it lights only when the mouse says so.
+                assert!(part_lit(m, m.pic, *at, &|_| false, &|x| x == *e));
+                assert!(!part_lit(m, m.pic, *at, &|_| false, &|_| false));
             }
         }
+    }
+
+    #[test]
+    fn wheel_lights_by_half_and_buttons_by_key() {
+        let m = &crate::mice::GENERIC;
+        let none = |_: Extra| false;
+        // Scrolling up lights only the top half, down only the bottom; a middle click lights both.
+        assert!(part_lit(m, m.pic, part::WHEEL_UP, &|vk| vk == WHEEL_UP, &none) && !part_lit(m, m.pic, part::WHEEL_DOWN, &|vk| vk == WHEEL_UP, &none));
+        assert!(part_lit(m, m.pic, part::WHEEL_DOWN, &|vk| vk == WHEEL_DOWN, &none) && !part_lit(m, m.pic, part::WHEEL_UP, &|vk| vk == WHEEL_DOWN, &none));
+        assert!(part_lit(m, m.pic, part::WHEEL_UP, &|vk| vk == 0x04, &none) && part_lit(m, m.pic, part::WHEEL_DOWN, &|vk| vk == 0x04, &none));
+        // Forward is the front side button.
+        assert!(part_lit(m, m.pic, part::FORWARD, &|vk| vk == 0x06, &none) && !part_lit(m, m.pic, part::BACK, &|vk| vk == 0x06, &none));
+        assert!(part_lit(m, m.pic, part::LEFT, &|vk| vk == 0x01, &none) && !part_lit(m, m.pic, part::RIGHT, &|vk| vk == 0x01, &none));
+        // A Naga's grid is the number row.
+        let naga = crate::mice::MODELS.iter().find(|m| m.name == "Razer Naga V2 Pro").unwrap();
+        assert_eq!(part_vk(naga.pic, part::THUMB_1), Some(0x31));
+        assert_eq!(part_vk(naga.pic, part::THUMB_1 + 11), Some(0xBB));
+        assert_eq!(part_vk(m.pic, part::THUMB_1), None);
     }
 
     #[test]

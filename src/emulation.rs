@@ -98,6 +98,12 @@ pub struct Frame {
 }
 
 struct Session {
+    /// Error lines logged so far, cleared log or not.
+    errors: AtomicU32,
+    /// When the session ended, in ms since the Unix epoch (0 while it runs).
+    ended: AtomicU64,
+    /// The watchdog ended a task.
+    timed_out: AtomicBool,
     stop: AtomicBool,
     paused: AtomicBool,
     done: AtomicBool,
@@ -118,6 +124,9 @@ struct Session {
 impl Session {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            errors: AtomicU32::new(0),
+            ended: AtomicU64::new(0),
+            timed_out: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             done: AtomicBool::new(false),
@@ -135,6 +144,9 @@ impl Session {
     }
 
     fn push(&self, time: f64, level: Level, text: String) {
+        if level == Level::Error {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
         let mut log = lock(&self.log);
         log.push(LogLine { time: time as f32, level, text });
         if log.len() > 2000 {
@@ -214,51 +226,112 @@ pub fn state() -> State {
     }
 }
 
-pub fn start(scripts: &[EmuScript]) {
+/// How much a session may use. Zero means the default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Limits {
+    /// Megabytes of Luau memory.
+    pub memory_mb: u32,
+    /// Seconds a task may run without yielding before the watchdog ends it.
+    pub timeout_s: u32,
+}
+
+impl Limits {
+    fn options(self) -> Options {
+        let mut o = Options::default();
+        if self.memory_mb > 0 {
+            o.memory = self.memory_mb as usize * 1024 * 1024;
+        }
+        if self.timeout_s > 0 {
+            o.timeout = Duration::from_secs(self.timeout_s as u64);
+        }
+        o
+    }
+}
+
+/// Whether scripts may send real keyboard and mouse input and rumble the controller. Off until
+/// the user allows it on the Execution page.
+static INPUT_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+pub fn allow_input(allowed: bool) {
+    INPUT_ALLOWED.store(allowed, Ordering::Relaxed);
+}
+
+/// One running (or finished) Luau session, for whoever started it.
+#[derive(Clone)]
+pub struct Handle(Arc<Session>);
+
+impl Handle {
+    pub fn state(&self) -> State {
+        if self.0.done.load(Ordering::Relaxed) {
+            State::Idle
+        } else if self.0.paused.load(Ordering::Relaxed) {
+            State::Paused
+        } else {
+            State::Running
+        }
+    }
+    pub fn stop(&self) {
+        self.0.stop.store(true, Ordering::Relaxed);
+    }
+    pub fn set_paused(&self, paused: bool) {
+        self.0.paused.store(paused, Ordering::Relaxed);
+    }
+    pub fn log(&self, from: usize) -> (Vec<LogLine>, usize) {
+        let log = lock(&self.0.log);
+        (log.get(from.min(log.len())..).unwrap_or_default().to_vec(), log.len())
+    }
+    pub fn clear_log(&self) {
+        lock(&self.0.log).clear();
+    }
+    pub fn command(&self, code: String) {
+        lock(&self.0.commands).push(code);
+    }
+    pub fn errors(&self) -> u32 {
+        self.0.errors.load(Ordering::Relaxed)
+    }
+    pub fn timed_out(&self) -> bool {
+        self.0.timed_out.load(Ordering::Relaxed)
+    }
+    /// When it ended, in ms since the Unix epoch.
+    pub fn ended(&self) -> Option<u64> {
+        Some(self.0.ended.load(Ordering::Relaxed)).filter(|t| *t != 0)
+    }
+}
+
+/// Starts the simulated Roblox world with these scripts. One world runs at a time.
+pub fn start_with(scripts: &[EmuScript], limits: Limits) -> Handle {
     stop();
     let session = Session::new();
     *lock(&CURRENT) = Some(session.clone());
     crate::kbm::observe();
     let scripts = scripts.to_vec();
+    let s = session.clone();
     std::thread::Builder::new()
-        .name("padloom-emulation".into())
-        .spawn(move || run_session(&session, &scripts, Options::default()))
+        .name("padloom-simulation".into())
+        .spawn(move || run_session(&s, &scripts, limits.options()))
         .ok();
+    Handle(session)
+}
+
+/// Runs one script as plain Luau, with nothing of the simulated world loaded. It ends when the
+/// script and every task it started have finished. Any number can run at once.
+pub fn start_standalone(name: &str, code: &str, limits: Limits) -> Handle {
+    let session = Session::new();
+    let scripts = vec![EmuScript { name: name.to_string(), kind: ScriptKind::Script, code: code.to_string(), enabled: true }];
+    let s = session.clone();
+    let mut opt = limits.options();
+    opt.standalone = true;
+    opt.end_when_idle = true;
+    std::thread::Builder::new()
+        .name("padloom-luau".into())
+        .spawn(move || run_session(&s, &scripts, opt))
+        .ok();
+    Handle(session)
 }
 
 pub fn stop() {
     if let Some(s) = current() {
         s.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-pub fn set_paused(paused: bool) {
-    if let Some(s) = current() {
-        s.paused.store(paused, Ordering::Relaxed);
-    }
-}
-
-/// Log lines from index `from` on, and the total so far.
-pub fn log(from: usize) -> (Vec<LogLine>, usize) {
-    match current() {
-        Some(s) => {
-            let log = lock(&s.log);
-            (log.get(from.min(log.len())..).unwrap_or_default().to_vec(), log.len())
-        }
-        None => (Vec::new(), 0),
-    }
-}
-
-pub fn clear_log() {
-    if let Some(s) = current() {
-        lock(&s.log).clear();
-    }
-}
-
-/// Runs a line of Luau inside the running session, like Studio's command bar.
-pub fn command(code: String) {
-    if let Some(s) = current() {
-        lock(&s.commands).push(code);
     }
 }
 
@@ -371,11 +444,15 @@ struct Options {
     timeout: Duration,
     /// Give up after this much session time (tests).
     max_time: f64,
+    /// Plain Luau: only the scheduler is loaded, not the simulated world.
+    standalone: bool,
+    /// Bytes of Luau memory the session may use.
+    memory: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { test: false, end_when_idle: false, timeout: Duration::from_secs(10), max_time: f64::INFINITY }
+        Self { test: false, end_when_idle: false, timeout: Duration::from_secs(10), max_time: f64::INFINITY, standalone: false, memory: 512 * 1024 * 1024 }
     }
 }
 
@@ -498,7 +575,7 @@ fn store_path() -> std::path::PathBuf {
 /// Makes the Luau state and loads the emulation library into it. Returns the state and `E`.
 fn build(session: &Arc<Session>, opt: &Options, clock: Arc<Clock>, held: Arc<Mutex<BTreeSet<u16>>>) -> mlua::Result<(Lua, Table)> {
     let lua = Lua::new();
-    lua.set_memory_limit(512 * 1024 * 1024)?;
+    lua.set_memory_limit(opt.memory)?;
     let g = lua.globals();
     // Nothing that reaches outside the state.
     for name in ["require", "loadstring", "package", "collectgarbage"] {
@@ -531,6 +608,7 @@ fn build(session: &Arc<Session>, opt: &Options, clock: Arc<Clock>, held: Arc<Mut
             let mut m = lock(&mark);
             if m.elapsed() > timeout {
                 *m = Instant::now();
+                s.timed_out.store(true, Ordering::Relaxed);
                 return Err(mlua::Error::runtime("Script timeout: exhausted allowed execution time"));
             }
             Ok(mlua::VmState::Continue)
@@ -540,7 +618,8 @@ fn build(session: &Arc<Session>, opt: &Options, clock: Arc<Clock>, held: Arc<Mut
     let sink = Arc::new(Mutex::new(WinSink::default()));
     let test = opt.test;
     // Sending input follows the same rule as the Scripts page ("only in games", mapping paused).
-    let live = move || !test && crate::scripts::allowed();
+    // It also needs the user's say-so on the Execution page.
+    let live = move || !test && INPUT_ALLOWED.load(Ordering::Relaxed) && crate::scripts::allowed();
     // Reading input: with another window in front, the same rule; with Padloom in front, only
     // once the user has clicked into the preview, so typing in the editor moves nothing.
     let listening = Arc::new(AtomicBool::new(false));
@@ -668,7 +747,7 @@ fn build(session: &Arc<Session>, opt: &Options, clock: Arc<Clock>, held: Arc<Mut
     }
     pl.set("pad_names", names)?;
     pl.set("rumble", lua.create_function(move |_, (heavy, light): (f64, f64)| {
-        if !test {
+        if !test && INPUT_ALLOWED.load(Ordering::Relaxed) {
             RUMBLE[0].store((heavy.clamp(0.0, 1.0) * 255.0) as u8, Ordering::Relaxed);
             RUMBLE[1].store((light.clamp(0.0, 1.0) * 255.0) as u8, Ordering::Relaxed);
         }
@@ -714,6 +793,11 @@ fn build(session: &Arc<Session>, opt: &Options, clock: Arc<Clock>, held: Arc<Mut
 
     let e = lua.create_table()?;
     e.set("pl", pl)?;
+    if opt.standalone {
+        lua.load(PARTS[0].1).set_name(PARTS[0].0).call::<()>(e.clone())?;
+        lua.load(include_str!("emulation/standalone.luau")).set_name("=padloom/standalone").call::<()>(e.clone())?;
+        return Ok((lua, e));
+    }
     for (name, source) in PARTS {
         lua.load(source).set_name(name).call::<()>(e.clone())?;
     }
@@ -727,7 +811,7 @@ fn run_session(session: &Arc<Session>, scripts: &[EmuScript], opt: Options) {
     if let Err(e) = result {
         let text = e.to_string();
         if !session.stop.load(Ordering::Relaxed) && !text.contains(STOPPED) {
-            session.push(clock.now(), Level::Error, format!("Emulation stopped: {}", text.strip_prefix("runtime error: ").unwrap_or(&text)));
+            session.push(clock.now(), Level::Error, format!("Stopped: {}", text.strip_prefix("runtime error: ").unwrap_or(&text)));
         }
     }
     // Let go of anything the scripts left pressed, and stop any rumble.
@@ -739,6 +823,7 @@ fn run_session(session: &Arc<Session>, scripts: &[EmuScript], opt: Options) {
         RUMBLE[0].store(0, Ordering::Relaxed);
         RUMBLE[1].store(0, Ordering::Relaxed);
     }
+    session.ended.store(unix_ms().max(1), Ordering::Relaxed);
     session.done.store(true, Ordering::Relaxed);
 }
 
@@ -793,7 +878,7 @@ fn run(session: &Arc<Session>, scripts: &[EmuScript], opt: &Options, clock: Arc<
 #[cfg(test)]
 pub(crate) fn run_for_test(scripts: &[EmuScript], max_time: f64) -> Vec<LogLine> {
     let session = Session::new();
-    run_session(&session, scripts, Options { test: true, end_when_idle: false, timeout: Duration::from_secs(10), max_time });
+    run_session(&session, scripts, Options { test: true, max_time, ..Options::default() });
     let log = lock(&session.log).clone();
     log
 }

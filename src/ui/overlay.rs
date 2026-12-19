@@ -151,6 +151,17 @@ fn mode_for(front: Front, on_overlay_tab: bool, was: Mode) -> Mode {
     }
 }
 
+/// Automatic switching: which overlay to change to, if any. `pad` and `keys` say whether a real
+/// controller and the real keyboard or mouse are in use (inputs Padloom makes itself never count),
+/// `showing_kbm` is what is up now and `since` how long ago it last changed.
+fn auto_choice(pad: bool, keys: bool, showing_kbm: bool, since: Duration) -> Option<bool> {
+    // Both at once says nothing, and a short pause after a change stops it flickering.
+    if pad == keys || since < Duration::from_millis(600) {
+        return None;
+    }
+    (keys != showing_kbm).then_some(keys)
+}
+
 /// The overlay's press colour: its own fixed choice, or the app's input light-up colour.
 fn overlay_glow(g: GlowColour, app_glow: Color32) -> Color32 {
     g.rgb().map_or(app_glow, |[r, g, b]| Color32::from_rgb(r, g, b))
@@ -182,6 +193,9 @@ struct OverlayApp {
     mode: Mode,
     /// Padloom's main window, once seen in front.
     main_hwnd: isize,
+    /// With automatic switching on: which overlay the device in use last asked for, and when.
+    auto_kbm: Option<bool>,
+    auto_at: Instant,
 }
 
 impl OverlayApp {
@@ -225,6 +239,23 @@ impl eframe::App for OverlayApp {
         self.mode = mode_for(front, tab_of(self.main_hwnd) == TAB_OVERLAY, self.mode);
         let passthrough = self.mode != Mode::Edit;
 
+        let listed = self.gilrs.as_mut().and_then(|g| engine::read_first_pad(g, &self.config));
+        // Always asked, so it knows which controllers Windows lists and leaves those alone.
+        let direct = engine::read_first_direct(self.gilrs.as_ref(), &self.direct, &self.config);
+        // Automatic switching: show whichever is being used. While Padloom is in front on the Overlay
+        // tab the choice made there is shown instead, so each overlay can be put in its place.
+        if o.auto_switch && self.mode != Mode::Edit {
+            crate::kbm::observe();
+            let pad = self.gilrs.as_ref().is_some_and(|g| engine::real_pad_in_use(g, &self.config)) || direct.as_ref().is_some_and(|(s, ..)| engine::in_use(s));
+            if let Some(kbm) = auto_choice(pad, crate::kbm::any_pressed(), self.auto_kbm.unwrap_or(o.kbm), self.auto_at.elapsed()) {
+                self.auto_kbm = Some(kbm);
+                self.auto_at = Instant::now();
+            }
+        } else {
+            self.auto_kbm = None;
+        }
+        let kbm = self.auto_kbm.unwrap_or(o.kbm);
+
         // Apply window behaviour when it changes.
         if self.applied != Some((o.always_on_top, passthrough)) {
             self.applied = Some((o.always_on_top, passthrough));
@@ -234,13 +265,13 @@ impl eframe::App for OverlayApp {
         let mut move_to = None;
         if o.reset_token != self.geometry.reset_token {
             self.geometry = Geometry::fresh(o.reset_token);
-            move_to = Some(*self.geometry.place(o.kbm));
+            move_to = Some(*self.geometry.place(kbm));
             save_geometry(&self.geometry);
         }
         // Switching between controller and keyboard & mouse: each goes back to its own place.
-        if o.kbm != self.placed_kbm {
-            self.placed_kbm = o.kbm;
-            move_to = Some(*self.geometry.place(o.kbm));
+        if kbm != self.placed_kbm {
+            self.placed_kbm = kbm;
+            move_to = Some(*self.geometry.place(kbm));
             save_geometry(&self.geometry);
         }
         if let Some(place) = move_to {
@@ -266,9 +297,6 @@ impl eframe::App for OverlayApp {
             save_geometry(&self.geometry);
         }
 
-        let listed = self.gilrs.as_mut().and_then(|g| engine::read_first_pad(g, &self.config));
-        // Always asked, so it knows which controllers Windows lists and leaves those alone.
-        let direct = engine::read_first_direct(self.gilrs.as_ref(), &self.direct, &self.config);
         let (snap, detected, detected_edge) = listed
             .or(direct)
             .unwrap_or((PadSnapshot::default(), self.config.last_kind, self.config.last_edge));
@@ -285,7 +313,7 @@ impl eframe::App for OverlayApp {
                 return;
             }
             ui.set_opacity(o.opacity.clamp(0.1, 1.0));
-            if o.kbm {
+            if kbm {
                 // Its own watcher, so keys Padloom rebinds (and hides from other apps) still light up.
                 crate::kbm::observe();
                 super::kbm_overlay::paint(ui, rect.shrink(6.0), o.kbm_size, crate::kbm::pressed, glow);
@@ -379,6 +407,8 @@ pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
                 // Click-through until the first frame works out who is in front.
                 mode: Mode::Shown,
                 main_hwnd: 0,
+                auto_kbm: None,
+                auto_at: Instant::now(),
             }))
         }),
     )
@@ -435,7 +465,11 @@ impl App {
                             segmented(ui, &mut o.kbm, &[(true, "Keyboard & mouse"), (false, "Controller")]);
                         });
                     });
-                    if o.kbm {
+                    toggle_row(ui, "Switch automatically", "Shows the controller while you use it and the keyboard and mouse while you use those. A button rebound to the other device doesn't switch it.", &mut o.auto_switch);
+                    if o.auto_switch {
+                        ui.label(RichText::new("While this tab is open the overlay shows the one picked above, so you can put each where you want it.").size(12.0).color(pal().muted));
+                    }
+                    if o.kbm || o.auto_switch {
                         ui.horizontal(|ui| {
                             ui.label("Keyboard size");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -443,7 +477,7 @@ impl App {
                             });
                         });
                     }
-                    if !o.kbm {
+                    if !o.kbm || o.auto_switch {
                     ui.horizontal(|ui| {
                         ui.label("Controller");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -537,6 +571,21 @@ mod tests {
         assert_eq!(mode_for(Front::Overlay, true, Mode::Edit), Mode::Edit);
         assert_eq!(mode_for(Front::Overlay, true, Mode::Shown), Mode::Shown);
         assert_eq!(mode_for(Front::Overlay, false, Mode::Edit), Mode::Shown);
+    }
+
+    #[test]
+    fn auto_switch_follows_the_device_in_use() {
+        let long = Duration::from_secs(5);
+        // Keys while the controller shows: switch to keyboard & mouse, and the other way round.
+        assert_eq!(auto_choice(false, true, false, long), Some(true));
+        assert_eq!(auto_choice(true, false, true, long), Some(false));
+        // Already showing the right one, nothing in use, or both in use: stay.
+        assert_eq!(auto_choice(false, true, true, long), None);
+        assert_eq!(auto_choice(true, false, false, long), None);
+        assert_eq!(auto_choice(false, false, true, long), None);
+        assert_eq!(auto_choice(true, true, false, long), None);
+        // Not again straight after a change.
+        assert_eq!(auto_choice(false, true, false, Duration::from_millis(100)), None);
     }
 
     #[test]

@@ -811,6 +811,8 @@ pub struct Config {
     pub overlay: OverlayCfg,
     /// How much keyboard the Keyboard & mouse page shows.
     pub kbm_view: KbmSize,
+    /// Draw mice with their own colours and markings, rather than as plain grey shapes.
+    pub mouse_design: bool,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
     /// Colour that replaces the purple across the app.
@@ -1129,6 +1131,8 @@ pub struct OverlayCfg {
     /// Show a keyboard and mouse instead of the controller.
     pub kbm: bool,
     pub kbm_size: KbmSize,
+    /// Show whichever of the two is being used, switching by itself.
+    pub auto_switch: bool,
 }
 
 impl Default for OverlayCfg {
@@ -1145,6 +1149,7 @@ impl Default for OverlayCfg {
             reset_token: 0,
             kbm: false,
             kbm_size: KbmSize::Full,
+            auto_switch: false,
         }
     }
 }
@@ -1174,6 +1179,7 @@ impl Default for Config {
             check_updates: true,
             overlay: OverlayCfg::default(),
             kbm_view: KbmSize::Complete,
+            mouse_design: true,
             theme: ThemeMode::Default,
             accent: AccentColour::Violet,
             input_glow: InputGlow::MatchAccent,

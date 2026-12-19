@@ -4,7 +4,7 @@ use super::*;
 
 fn run_all(scripts: &[EmuScript], max_time: f64) -> Vec<LogLine> {
     let session = Session::new();
-    let opt = Options { test: true, end_when_idle: true, timeout: Duration::from_secs(10), max_time };
+    let opt = Options { test: true, end_when_idle: true, max_time, ..Options::default() };
     run_session(&session, scripts, opt);
     let log = lock(&session.log).clone();
     log
@@ -173,7 +173,7 @@ fn syntax_and_runtime_errors_are_clear() {
 #[test]
 fn infinite_loops_are_ended_by_the_watchdog() {
     let session = Session::new();
-    let opt = Options { test: true, end_when_idle: true, timeout: Duration::from_millis(300), max_time: 30.0 };
+    let opt = Options { test: true, end_when_idle: true, timeout: Duration::from_millis(300), max_time: 30.0, ..Options::default() };
     let scripts = [
         script(ScriptKind::Script, "Spinner", "while true do end"),
         script(ScriptKind::Script, "Handler", "game:GetService('RunService').Heartbeat:Once(function() while true do end end)"),
@@ -193,7 +193,7 @@ fn background(scripts: Vec<EmuScript>, commands: &[&str]) -> (Arc<Session>, std:
     let session = Session::new();
     lock(&session.commands).extend(commands.iter().map(|c| c.to_string()));
     let s = session.clone();
-    let opt = Options { test: true, end_when_idle: false, timeout: Duration::from_secs(10), max_time: f64::INFINITY };
+    let opt = Options { test: true, ..Options::default() };
     let handle = std::thread::spawn(move || run_session(&s, &scripts, opt));
     (session, handle)
 }

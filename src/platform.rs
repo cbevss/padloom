@@ -398,7 +398,7 @@ pub fn clipboard_text() -> Option<String> {
 }
 
 pub fn open_script_dialog(owner: isize) -> Option<std::path::PathBuf> {
-    file_dialog(false, owner, "", "Scripts (*.lua;*.luau;*.txt)\0*.lua;*.luau;*.txt\0All files (*.*)\0*.*\0\0", "lua")
+    file_dialog(false, owner, "", "Scripts (*.luau;*.lua;*.py;*.js;*.mjs;*.ps1;*.mcfunction;*.cfg;*.txt)\0*.luau;*.lua;*.py;*.js;*.mjs;*.ps1;*.mcfunction;*.cfg;*.txt\0All files (*.*)\0*.*\0\0", "lua")
 }
 
 pub fn save_padloom_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
