@@ -30,6 +30,57 @@ fn summary(set: &Set, vk: u16, kind: ControllerKind) -> Option<String> {
 }
 
 impl App {
+    /// The plus after the set tabs: adds a set and goes to it. Says whether it did.
+    pub(super) fn add_set_button(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.edit.shown_sets() >= SET_COUNT {
+            return false;
+        }
+        let plus = egui::Button::new(RichText::new("+").size(16.0).color(pal().muted)).min_size(vec2(32.0, 28.0)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
+        if !ui.add(plus).on_hover_text("Add a set").clicked() {
+            return false;
+        }
+        if let Some(i) = self.edit.add_set() {
+            self.edit_set = i;
+            self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
+        }
+        true
+    }
+
+    /// The key that moves on to the next set: shown as a chip, chosen by pressing it.
+    pub(super) fn set_cycle_ui(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        let id = egui::Id::new("set-cycle-pick");
+        let mut pick: Option<(crate::scripts::Picker, std::time::Instant)> = ui.data(|d| d.get_temp(id));
+        if pick.as_ref().is_some_and(|p| p.1.elapsed().as_secs() >= 10) {
+            pick = None;
+        }
+        ui.add_space(8.0);
+        let text = match (&pick, &cfg.set_cycle) {
+            (Some(_), _) => RichText::new("Press any button…").color(pal().accent),
+            (None, Some(hk)) => RichText::new(format!("Next set: {}", hk.label())).color(pal().text),
+            (None, None) => RichText::new("Set a key for next set").color(pal().muted),
+        };
+        let chip = egui::Button::new(text).min_size(vec2(0.0, 28.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+        let hint = "Click, then press a key, mouse button, controller button or trigger (hold Ctrl, Shift, Alt or Win first for a combination). Pressing it in any app moves on to the next set, and from the last back to the first.";
+        if ui.add(chip).on_hover_text(hint).clicked() {
+            pick = if pick.is_some() { None } else { Some((crate::scripts::Picker::default(), std::time::Instant::now())) };
+        }
+        if pick.is_none() && cfg.set_cycle.is_some() && ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this key").clicked() {
+            cfg.set_cycle = None;
+        }
+        if let Some((picker, _)) = &mut pick {
+            let key = |vk: u16| crate::platform::key_is_down(vk);
+            if let Some(hk) = picker.step(&crate::scripts::Inputs { key: &key, pad: crate::scripts::pad_snapshot() }) {
+                cfg.set_cycle = Some(hk);
+                pick = None;
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| match &pick {
+            Some(p) => d.insert_temp(id, p.clone()),
+            None => d.remove::<(crate::scripts::Picker, std::time::Instant)>(id),
+        });
+    }
+
     pub(super) fn kbm_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         let mut changed = false;
         let sel_id = egui::Id::new("kbm-selected");
@@ -42,9 +93,11 @@ impl App {
             self.header(ui, "Keyboard & mouse", cfg);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // Sets, same as on the Controller page: click to switch.
+                let shown = self.edit.shown_sets();
+                self.edit_set = self.edit_set.min(shown - 1);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    for i in 0..SET_COUNT {
+                    for i in 0..shown {
                         let sel = self.edit_set == i;
                         let s = &self.edit.sets[i];
                         let label = if s.name.is_empty() { format!("{}", i + 1) } else { format!("{}  {}", i + 1, s.name) };
@@ -54,11 +107,13 @@ impl App {
                             .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0_f32, if sel { pal().accent } else { pal().border }))
                             .rounding(Rounding::same(7.0));
-                        if ui.add(btn).on_hover_text("Switch to this set (rename sets on the Controller page)").clicked() {
+                        if ui.add(btn).on_hover_text("Switch to this set (rename or remove sets on the Controller page)").clicked() {
                             self.edit_set = i;
                             self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
                         }
                     }
+                    changed |= self.add_set_button(ui);
+                    self.set_cycle_ui(ui, cfg);
                 });
                 ui.add_space(6.0);
                 ui.label(RichText::new("Bound keys are hidden from games and do what you set instead. Nothing is rebound while Padloom is in front, so you can always type and click here.").size(12.0).color(pal().muted));

@@ -535,6 +535,8 @@ fn run(shared: Arc<Shared>) {
     let mut last = Instant::now();
     // Keyboard/mouse hotkeys for saved macros: previous key state, and macros currently playing.
     let mut hot_prev: HashMap<String, bool> = HashMap::new();
+    // Whether the set cycle key was down on the last look.
+    let mut cycle_was: Option<bool> = None;
     let mut hot_enabled = true;
     let mut fg_padloom = false;
     let mut fg_game = false;
@@ -784,6 +786,19 @@ fn run(shared: Arc<Shared>) {
         }
         crate::scripts::set_pad(first_snap, first_kind);
         crate::scripts::poll_hotkeys(fg_padloom);
+        // The set cycle key: on to the next set, back to the first after the last.
+        match (&config.set_cycle, &profile) {
+            (Some(hk), Some(p)) => {
+                crate::kbm::observe();
+                let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
+                let inp = crate::scripts::Inputs { key: &key, pad: first_snap };
+                if crate::scripts::just_pressed(hk, &inp, fg_padloom || !active, &mut cycle_was) {
+                    let current = statuses.first().map_or(kbm.sets.current(), |s| s.set);
+                    shared.switch_set.store(p.next_set(current), Ordering::Release);
+                }
+            }
+            _ => cycle_was = None,
+        }
 
         // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
         // can still type and click in it.

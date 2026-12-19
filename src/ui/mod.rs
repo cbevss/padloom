@@ -649,9 +649,11 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Controller", cfg);
+            let shown = self.edit.shown_sets();
+            self.edit_set = self.edit_set.min(shown - 1);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for i in 0..SET_COUNT {
+                for i in 0..shown {
                     let sel = self.edit_set == i;
                     let used = {
                         let s = &self.edit.sets[i];
@@ -697,11 +699,21 @@ impl App {
                             ui.data_mut(|d| d.insert_temp(rename_id, i));
                             ui.close_menu();
                         }
+                        // Only the last can go, so the numbers of the others stay as they are.
+                        if i + 1 == shown && shown > 1 && ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and everything bound in it").clicked() {
+                            self.edit.remove_last_set();
+                            self.edit_set = self.edit_set.min(shown - 2);
+                            self.shared.switch_set.store(self.edit_set as u8, std::sync::atomic::Ordering::Release);
+                            changed = true;
+                            ui.close_menu();
+                        }
                     });
                 }
+                changed |= self.add_set_button(ui);
+                self.set_cycle_ui(ui, cfg);
                 ui.add_space(8.0);
                 ui.menu_button(RichText::new("Copy set to…").color(pal().muted), |ui| {
-                    for i in (0..SET_COUNT).filter(|i| *i != self.edit_set) {
+                    for i in (0..shown).filter(|i| *i != self.edit_set) {
                         if ui.button(format!("Set {}", i + 1)).clicked() {
                             let mut copy = self.edit.sets[self.edit_set].clone();
                             copy.name = self.edit.sets[i].name.clone();

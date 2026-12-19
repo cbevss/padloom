@@ -102,7 +102,8 @@ jobs:
             exit 0
           }
           $notes = "$env:RUNNER_TEMP\notes.md"
-          $notesArg = if ((Get-Item $notes).Length -gt 0) { @('--notes-file', $notes) } else { @('--generate-notes') }
+          # @( ) keeps a one-item list a list: without it the lone flag is splatted letter by letter.
+          $notesArg = @(if ((Get-Item $notes).Length -gt 0) { @('--notes-file', $notes) } else { @('--generate-notes') })
           gh release create $tag `
             "out\PadloomSetup.exe#PadloomSetup.exe (installer, download this)" `
             "out\Padloom.exe#Padloom.exe (app only, no install)" `

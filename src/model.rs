@@ -725,20 +725,57 @@ impl Set {
 pub struct Profile {
     pub name: String,
     pub sets: Vec<Set>,
+    /// How many sets the profile has: you start with one and add more with the plus button.
+    /// A set with something in it always counts, so a profile saved before sets could be added
+    /// (0 here) keeps every set it used.
+    #[serde(default)]
+    pub set_count: u8,
     /// Wheel notches per second while a wheel action is held.
     pub wheel_rate: f32,
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), wheel_rate: 12.0 }
+        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), set_count: 1, wheel_rate: 12.0 }
     }
 }
 
 impl Profile {
+    /// How many sets to show and cycle through, from 1 to SET_COUNT.
+    pub fn shown_sets(&self) -> usize {
+        let used = self.sets.iter().rposition(|s| *s != Set::default()).map_or(0, |i| i + 1);
+        used.max(self.set_count as usize).clamp(1, SET_COUNT)
+    }
+
+    /// Adds a set at the end and says which one it is, or None when all of them are in use.
+    pub fn add_set(&mut self) -> Option<usize> {
+        let n = self.shown_sets();
+        (n < SET_COUNT).then(|| {
+            self.set_count = n as u8 + 1;
+            n
+        })
+    }
+
+    /// Takes the last set away, emptying it. The first set always stays.
+    pub fn remove_last_set(&mut self) {
+        let n = self.shown_sets();
+        if n > 1 {
+            if let Some(s) = self.sets.get_mut(n - 1) {
+                *s = Set::default();
+            }
+            self.set_count = n as u8 - 1;
+        }
+    }
+
+    /// The set after `current`, going back to the first after the last.
+    pub fn next_set(&self, current: usize) -> u8 {
+        ((current + 1) % self.shown_sets()) as u8
+    }
+
     pub fn normalize(&mut self) {
         self.sets.resize_with(SET_COUNT, Set::default);
         self.sets.truncate(SET_COUNT);
+        self.set_count = self.shown_sets() as u8;
         self.wheel_rate = self.wheel_rate.clamp(1.0, 60.0);
         for set in &mut self.sets {
             for s in &mut set.sticks {
@@ -789,6 +826,8 @@ pub struct AutoRule {
 #[serde(default)]
 pub struct Config {
     pub active_profile: String,
+    /// A key, mouse button, controller button or trigger that moves on to the next set.
+    pub set_cycle: Option<crate::scripts::Hotkey>,
     pub enabled: bool,
     pub auto_switch: bool,
     pub rules: Vec<AutoRule>,
@@ -1158,6 +1197,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             active_profile: "Default".into(),
+            set_cycle: None,
             enabled: true,
             auto_switch: true,
             rules: Vec::new(),
@@ -1184,5 +1224,59 @@ impl Default for Config {
             accent: AccentColour::Violet,
             input_glow: InputGlow::MatchAccent,
         }
+    }
+}
+
+#[cfg(test)]
+mod set_tests {
+    use super::*;
+
+    #[test]
+    fn sets_are_added_removed_and_cycled() {
+        let mut p = Profile::default();
+        assert_eq!((p.shown_sets(), p.next_set(0)), (1, 0));
+        assert_eq!([p.add_set(), p.add_set()], [Some(1), Some(2)]);
+        assert_eq!([p.next_set(0), p.next_set(1), p.next_set(2)], [1, 2, 0]);
+        // Removing takes the last one and empties it; the first always stays.
+        p.sets[2].name = "Driving".into();
+        p.remove_last_set();
+        assert_eq!((p.shown_sets(), p.sets[2].clone()), (2, Set::default()));
+        p.remove_last_set();
+        p.remove_last_set();
+        assert_eq!(p.shown_sets(), 1);
+        // No more than there is room for.
+        while p.add_set().is_some() {}
+        assert_eq!((p.shown_sets(), p.add_set()), (SET_COUNT, None));
+        // The count is saved and comes back.
+        let mut q = Profile::default();
+        q.add_set();
+        let back: Profile = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        assert_eq!(back.shown_sets(), 2);
+    }
+
+    #[test]
+    fn older_profiles_keep_every_set_they_used() {
+        // Saved before sets could be added: eight sets, the first and the fourth in use.
+        let mut old = Profile::default();
+        old.sets[3].name = "Menus".into();
+        let mut v = serde_json::to_value(&old).unwrap();
+        v.as_object_mut().unwrap().remove("set_count");
+        let mut p: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(p.set_count, 0);
+        assert_eq!(p.shown_sets(), 4);
+        p.normalize();
+        assert_eq!((p.set_count, p.sets.len()), (4, SET_COUNT));
+        // Never used beyond the first: just the one.
+        let mut v = serde_json::to_value(Profile::default()).unwrap();
+        v.as_object_mut().unwrap().remove("set_count");
+        assert_eq!(serde_json::from_value::<Profile>(v).unwrap().shown_sets(), 1);
+    }
+
+    #[test]
+    fn the_cycle_key_is_saved() {
+        let mut c = Config::default();
+        c.set_cycle = Some(crate::scripts::Hotkey { mods: vec![0x12], input: crate::scripts::HotInput::Key(0x78) });
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.set_cycle, c.set_cycle);
     }
 }

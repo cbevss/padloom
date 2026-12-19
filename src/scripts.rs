@@ -115,7 +115,7 @@ impl Hotkey {
 
     /// Whether the hotkey is held. A trigger counts from 60% and lets go under 40%, so a trigger
     /// resting near the middle doesn't flicker; `was` says which of the two applies.
-    fn down(&self, inp: &Inputs, was: bool) -> bool {
+    pub(crate) fn down(&self, inp: &Inputs, was: bool) -> bool {
         let main = match self.input {
             HotInput::Key(vk) => (inp.key)(vk),
             HotInput::Pad(b) => inp.pad.is_some_and(|p| p.buttons[b.index()]),
@@ -213,6 +213,14 @@ pub fn poll_hotkeys(quiet: bool) {
             HotAct::Stop => stop(&def.name),
         }
     }
+}
+
+/// Whether the hotkey has just been pressed: true once per press, and never for a press made
+/// while `quiet`. `was` is the caller's memory of it between calls (None before the first).
+pub fn just_pressed(hk: &Hotkey, inp: &Inputs, quiet: bool, was: &mut Option<bool>) -> bool {
+    let now = hk.down(inp, was.unwrap_or(false));
+    let before = was.replace(now);
+    now && before == Some(false) && !quiet
 }
 
 /// What each script's hotkeys ask for since the last call.
@@ -716,6 +724,27 @@ mod tests {
         // The next press stops it.
         assert!(acts(&list, &[], None, false, true, &["hk-toggle"]).is_empty());
         assert_eq!(acts(&list, &[0x77], None, false, true, &["hk-toggle"]), on("hk-toggle", HotAct::Stop));
+    }
+
+    #[test]
+    fn a_lone_hotkey_fires_once_per_press() {
+        let hotkey = hk(&[0x12], HotInput::Key(0x78));
+        let mut was = None;
+        let mut press = |keys: &[u16], quiet: bool| {
+            let key = |vk: u16| keys.contains(&vk);
+            just_pressed(&hotkey, &Inputs { key: &key, pad: None }, quiet, &mut was)
+        };
+        // Held when first seen: nothing. Then once per press, and only with its modifier.
+        assert!(!press(&[0xA4, 0x78], false));
+        assert!(!press(&[], false));
+        assert!(!press(&[0x78], false));
+        assert!(!press(&[], false));
+        assert!(press(&[0xA4, 0x78], false));
+        assert!(!press(&[0xA4, 0x78], false));
+        // A press made while Padloom is in front is ignored, also once Padloom is left.
+        assert!(!press(&[], false));
+        assert!(!press(&[0xA4, 0x78], true));
+        assert!(!press(&[0xA4, 0x78], false));
     }
 
     #[test]

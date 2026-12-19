@@ -70,6 +70,7 @@ if (-not $Local) {
     return
 }
 
-$notesArg = if ($Notes) { @('--notes', $Notes) } else { @('--generate-notes') }
+# @( ) keeps a one-item list a list: without it the lone flag is splatted letter by letter.
+$notesArg = @(if ($Notes) { @('--notes', $Notes) } else { @('--generate-notes') })
 Invoke-Checked "gh release" { gh release create "v$Version" "out\PadloomSetup.exe#PadloomSetup.exe (installer, download this)" "out\Padloom.exe#Padloom.exe (app only, no install)" --title "Padloom v$Version" @notesArg }
 Write-Host "Released v$Version ($hash)"
