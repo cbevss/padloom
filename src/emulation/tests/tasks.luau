@@ -1,0 +1,57 @@
+-- task library, the legacy wait/spawn/delay, and signals: Connect, Once, Wait, Disconnect.
+local order = {}
+task.spawn(function(tag) table.insert(order, tag) end, "spawn")
+task.defer(function() table.insert(order, "defer") end)
+table.insert(order, "main")
+task.delay(0.1, function(mark) table.insert(order, "delay" .. mark) end, "!")
+local started = time()
+local waited = task.wait(0.25)
+assert(waited >= 0.25 and waited < 0.3, waited)
+near(time() - started, waited, 1e-6)
+eq(table.concat(order, ","), "spawn,main,defer,delay!")
+
+task.cancel(task.delay(0.05, function() error("a cancelled delay ran") end))
+task.cancel(task.defer(function() error("a cancelled defer ran") end))
+local sleeper = task.spawn(function() task.wait(10) error("a cancelled thread ran") end)
+task.cancel(sleeper)
+eq(coroutine.status(sleeper), "dead")
+task.synchronize() task.desynchronize() task.synchronize()
+local co = coroutine.create(function(v) return v end)
+task.spawn(co, 1)
+eq(coroutine.status(co), "dead")
+eq(task.wait() > 0, true)
+
+local elapsed, now = wait(0.05)
+assert(elapsed >= 0.05 and now > 0)
+local ran, late = false, false
+spawn(function() ran = true end)
+delay(0.05, function() late = true end)
+task.wait(0.15)
+eq(ran, true) eq(late, true)
+
+local event = Instance.new("BindableEvent")
+local hits, once = 0, 0
+local conn = event.Event:Connect(function(n) hits += n end)
+event.Event:Once(function() once += 1 end)
+eq(conn.Connected, true)
+event:Fire(2) event:Fire(3)
+eq(hits, 5) eq(once, 1)
+conn:Disconnect()
+eq(conn.Connected, false)
+event:Fire(100)
+eq(hits, 5)
+task.delay(0.1, function() event:Fire("late", 2) end)
+local word, number = event.Event:Wait()
+eq(word, "late") eq(number, 2)
+-- A handler that yields does not hold up the one that fired it.
+local finished = false
+event.Event:Connect(function() task.wait(0.05) finished = true end)
+event:Fire()
+eq(finished, false)
+task.wait(0.1)
+eq(finished, true)
+-- An error in a handler is reported and does not stop the firing script.
+local quiet = Instance.new("BindableEvent")
+quiet.Event:Connect(function() error("handler failed on purpose") end)
+quiet:Fire()
+print("PASS")

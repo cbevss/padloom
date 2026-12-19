@@ -509,7 +509,27 @@ impl KbmRuntime {
     /// Keys bound in the current set (to tell the hooks what to hide).
     pub fn bound(&self, profile: &Profile) -> Vec<u16> {
         let set = profile.sets.get(self.sets.current().min(profile.sets.len().saturating_sub(1)));
-        set.map(|s| s.keys.iter().filter(|(_, b)| !b.is_empty() || b.turbo).map(|(k, _)| *k).collect()).unwrap_or_default()
+        set.map(|s| s.keys.iter().filter(|(k, b)| (!b.is_empty() || b.turbo) && !s.key_pad.contains_key(k)).map(|(k, _)| *k).chain(s.key_pad.keys().copied()).collect()).unwrap_or_default()
+    }
+
+    /// Does the current set have any key that presses a controller input?
+    pub fn has_pad_keys(&self, profile: &Profile) -> bool {
+        let set = profile.sets.get(self.sets.current().min(profile.sets.len().saturating_sub(1)));
+        set.is_some_and(|s| !s.key_pad.is_empty())
+    }
+
+    /// Presses the controller inputs of every held key that stands in for one.
+    pub fn press_pad_keys(&self, pressed: impl Fn(u16) -> bool, profile: &Profile, snap: &mut PadSnapshot) {
+        let Some(set) = profile.sets.get(self.sets.current().min(profile.sets.len().saturating_sub(1))) else { return };
+        for (vk, target) in &set.key_pad {
+            if pressed(*vk) {
+                match target {
+                    PadTarget::Button(b) => snap.buttons[b.index()] = true,
+                    PadTarget::LeftTrigger => snap.triggers[0] = 1.0,
+                    PadTarget::RightTrigger => snap.triggers[1] = 1.0,
+                }
+            }
+        }
     }
 
     pub fn tick<S: Sink>(&mut self, pressed: impl Fn(u16) -> bool, profile: &Profile, now: f64, mux: &mut Mux<S>) {
@@ -519,7 +539,8 @@ impl KbmRuntime {
         {
             let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
             for (vk, b) in &set.keys {
-                if b.is_empty() && !b.turbo {
+                // A key that stands in for a controller input is handled as that input instead.
+                if (b.is_empty() && !b.turbo) || set.key_pad.contains_key(vk) {
                     continue;
                 }
                 let own;
@@ -533,7 +554,7 @@ impl KbmRuntime {
             }
             // Keys that stopped being bound (set switch, edit) let go cleanly.
             for (vk, v) in self.keys.iter_mut() {
-                if !set.keys.get(vk).is_some_and(|b| !b.is_empty() || b.turbo) {
+                if !set.keys.get(vk).is_some_and(|b| !b.is_empty() || b.turbo) || set.key_pad.contains_key(vk) {
                     v.update(false, None, now, &mut ctx);
                 }
             }
@@ -959,6 +980,39 @@ mod tests {
         far.sticks[0] = [1.0, 0.0];
         let log = run(&p, &[(0.0, PadSnapshot::default()), (0.01, far), (0.02, PadSnapshot::default())]);
         assert_eq!(log, vec!["+16", "-16"]);
+    }
+
+    #[test]
+    fn keys_press_controller_inputs() {
+        // F presses A, which is bound to the Q key; G presses the right trigger, which has nothing bound.
+        let mut p = profile_with(Btn::A, key(0x51));
+        p.sets[0].key_pad.insert(0x46, PadTarget::Button(Btn::A));
+        p.sets[0].key_pad.insert(0x47, PadTarget::RightTrigger);
+        // F also has an ordinary bind, which the controller bind replaces.
+        p.sets[0].keys.insert(0x46, key(0x5A));
+        let kbm = KbmRuntime::default();
+        assert!(kbm.has_pad_keys(&p));
+        let mut bound = kbm.bound(&p);
+        bound.sort_unstable();
+        assert_eq!(bound, vec![0x46, 0x47], "both keys are hidden from games");
+
+        let mut rt = PadRuntime::default();
+        let mut krt = KbmRuntime::default();
+        let mut mux = Mux::new(Rec::default());
+        for (t, held) in [(0.0, false), (0.01, true), (0.02, true), (0.03, false)] {
+            let down = |vk: u16| held && (vk == 0x46 || vk == 0x47);
+            let mut snap = PadSnapshot::default();
+            krt.press_pad_keys(down, &p, &mut snap);
+            assert_eq!(snap.buttons[Btn::A.index()], held);
+            assert_eq!(snap.triggers[1], if held { 1.0 } else { 0.0 });
+            rt.tick(&snap, &p, t, 0.01, &mut mux);
+            krt.tick(down, &p, t, &mut mux);
+            if held {
+                assert!(!rt.virt.buttons[Btn::A.index()], "A is bound, so the virtual pad doesn't see it");
+                assert_eq!(rt.virt.triggers[1], 1.0, "the unbound trigger is pressed on the virtual pad");
+            }
+        }
+        assert_eq!(mux.sink.log, vec!["+81", "-81"], "F did A's bind (Q) and not its own (Z)");
     }
 
     #[test]

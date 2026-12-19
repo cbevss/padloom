@@ -670,6 +670,35 @@ pub struct Set {
     pub sticks: [StickCfg; 2],
     /// Keyboard keys and mouse buttons (by virtual-key code) rebound in this set.
     pub keys: BTreeMap<u16, Binding>,
+    /// Keys and mouse buttons that press a controller input: the key then does whatever that
+    /// input is bound to in this set, or presses it on the virtual controller if nothing is.
+    pub key_pad: BTreeMap<u16, PadTarget>,
+}
+
+/// A controller input a key can stand in for.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PadTarget {
+    Button(Btn),
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl PadTarget {
+    pub fn all() -> Vec<PadTarget> {
+        let mut v: Vec<PadTarget> = Btn::ALL.iter().filter(|b| **b != Btn::Misc1).map(|b| PadTarget::Button(*b)).collect();
+        v.insert(6, PadTarget::LeftTrigger);
+        v.insert(7, PadTarget::RightTrigger);
+        v
+    }
+
+    /// The input's name as printed on this family of controller.
+    pub fn label(self, kind: ControllerKind) -> String {
+        match self {
+            PadTarget::Button(b) => kind.label(b).to_string(),
+            PadTarget::LeftTrigger => kind.trigger_label(Side::Left).to_string(),
+            PadTarget::RightTrigger => kind.trigger_label(Side::Right).to_string(),
+        }
+    }
 }
 
 impl Default for Set {
@@ -680,6 +709,7 @@ impl Default for Set {
             triggers: [TriggerCfg::default(), TriggerCfg::default()],
             sticks: [StickCfg::default(), StickCfg::default()],
             keys: BTreeMap::new(),
+            key_pad: BTreeMap::new(),
         }
     }
 }
@@ -779,6 +809,8 @@ pub struct Config {
     pub extra_codes: BTreeMap<String, u32>,
     pub check_updates: bool,
     pub overlay: OverlayCfg,
+    /// How much keyboard the Keyboard & mouse page shows.
+    pub kbm_view: KbmSize,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
     /// Colour that replaces the purple across the app.
@@ -996,8 +1028,11 @@ impl OverlayModel {
 /// How much keyboard the keyboard & mouse overlay shows.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum KbmSize {
+    /// The main block with its F row: every key but the navigation keys and number pad.
     #[default]
     Full,
+    /// A full-size keyboard: main block, navigation keys, arrows and number pad.
+    Complete,
     /// The left half: Esc to 5, Tab to T, down to the space bar.
     Gaming,
     /// Just Q W E, Shift A S D, Ctrl and Space.
@@ -1085,8 +1120,6 @@ pub struct OverlayCfg {
     pub opacity: f32,
     pub background: OverlayBackground,
     pub always_on_top: bool,
-    /// Locked overlays ignore the mouse entirely (clicks pass through to the game).
-    pub locked: bool,
     pub move_sticks: bool,
     pub glow: GlowColour,
     /// Show your own controller picture without its plain backdrop.
@@ -1106,7 +1139,6 @@ impl Default for OverlayCfg {
             opacity: 1.0,
             background: OverlayBackground::Transparent,
             always_on_top: true,
-            locked: false,
             move_sticks: true,
             remove_picture_bg: true,
             glow: GlowColour::MatchApp,
@@ -1141,6 +1173,7 @@ impl Default for Config {
             extra_codes: BTreeMap::new(),
             check_updates: true,
             overlay: OverlayCfg::default(),
+            kbm_view: KbmSize::Complete,
             theme: ThemeMode::Default,
             accent: AccentColour::Violet,
             input_glow: InputGlow::MatchAccent,

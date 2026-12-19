@@ -3,6 +3,7 @@ mod editor;
 mod guide;
 mod intro;
 mod scripts_page;
+mod emulation_page;
 mod script_library;
 mod kbm_page;
 mod kbm_overlay;
@@ -36,6 +37,7 @@ enum Page {
     Profiles,
     Macros,
     Scripts,
+    Emulation,
     GameMacros,
     Overlay,
     AutoSwitch,
@@ -115,6 +117,7 @@ impl SnapshotJob {
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
             "scripts" => (Page::Scripts, Element::Button(Btn::A)),
+            "emulation" => (Page::Emulation, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
@@ -326,7 +329,7 @@ impl App {
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
             let mut target = None;
-            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
+            for (page, label) in [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Emulation, "Emulation"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")] {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
@@ -1461,6 +1464,7 @@ impl eframe::App for App {
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
             Page::Scripts => self.scripts_page(ctx, &mut cfg),
+            Page::Emulation => self.emulation_page(ctx, &mut cfg),
             Page::GameMacros => self.game_macros_page(ctx, &mut cfg),
             Page::Overlay => self.overlay_page(ctx, &mut cfg, &status),
             Page::AutoSwitch => self.auto_page(ctx, &mut cfg, &status),
@@ -1473,6 +1477,7 @@ impl eframe::App for App {
         self.poll_pending_import(&mut cfg);
         self.toast_ui(ctx);
 
+        overlay::publish_tab(self.hwnd.load(Ordering::Relaxed), self.page == Page::Overlay);
         if !self.overlay_proc.supervise(cfg.overlay.enabled && self.snapshot.is_none()) {
             cfg.overlay.enabled = false;
         }
@@ -1526,6 +1531,13 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
         }
         Page::Scripts => {
             p.text(c, egui::Align2::CENTER_CENTER, "{ }", egui::FontId::monospace(11.0), col);
+        }
+        Page::Emulation => {
+            // A cube: the emulated world.
+            let top = [vec2(0.0, -7.5), vec2(6.5, -4.0), vec2(0.0, -0.5), vec2(-6.5, -4.0), vec2(0.0, -7.5)];
+            p.add(egui::Shape::line(top.iter().map(|v| c + *v).collect(), st));
+            p.add(egui::Shape::line([vec2(-6.5, -4.0), vec2(-6.5, 3.5), vec2(0.0, 7.5), vec2(6.5, 3.5), vec2(6.5, -4.0)].iter().map(|v| c + *v).collect(), st));
+            p.line_segment([c + vec2(0.0, -0.5), c + vec2(0.0, 7.5)], st);
         }
         Page::GameMacros => {
             let pts = [vec2(1.5, -8.0), vec2(-4.5, 1.0), vec2(0.5, 1.0), vec2(-1.5, 8.0), vec2(4.5, -1.0), vec2(-0.5, -1.0), vec2(1.5, -8.0)];

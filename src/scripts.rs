@@ -2,6 +2,8 @@
 //! and calls functions like `MoveMouseRelative`, `PressKey` and `Sleep`. Pasted G Hub scripts run
 //! as they are. Padloom adds controller events and a few controller functions on top.
 //! A script runs from Run until Stop; stopping releases anything it was holding.
+//! The engine is Luau (a superset of the Lua 5.1 that G Hub scripts are written in), shared with
+//! the Emulation page.
 
 use crate::mapping::{PadSnapshot, Sink};
 use crate::model::{Btn, WheelDir};
@@ -35,7 +37,7 @@ pub fn set_allowed(on: bool) {
     ALLOWED.store(on, Ordering::Relaxed);
 }
 
-fn allowed() -> bool {
+pub(crate) fn allowed() -> bool {
     ALLOWED.load(Ordering::Relaxed)
 }
 
@@ -45,6 +47,10 @@ pub fn is_running(name: &str) -> bool {
 
 pub fn log(name: &str) -> Vec<String> {
     LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(name).cloned()).unwrap_or_default()
+}
+
+pub(crate) fn pad_snapshot() -> Option<PadSnapshot> {
+    *PAD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn push_log(name: &str, line: String) {
@@ -110,7 +116,12 @@ fn mouse_vk(n: i64) -> Option<u16> {
 
 /// G Hub key names ("a", "lshift", "spacebar", "f1"...) or scan codes.
 fn key_vk(v: &Value) -> Option<u16> {
-    if let Some(n) = v.as_i64() {
+    let number = match v {
+        Value::Integer(n) => Some(*n as i64),
+        Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
+        _ => None,
+    };
+    if let Some(n) = number {
         let vk = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW(n as u32, 3) };
         return (vk != 0).then_some(vk as u16);
     }
@@ -196,7 +207,7 @@ fn btn_by_name(s: &str) -> Option<Btn> {
     })
 }
 
-fn btn_name(b: Btn) -> &'static str {
+pub(crate) fn btn_name(b: Btn) -> &'static str {
     match b {
         Btn::A => "A",
         Btn::B => "B",
@@ -231,11 +242,13 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
     // Busy loops without Sleep still stop.
     {
         let stop = stop.clone();
-        lua.set_hook(mlua::HookTriggers::new().every_nth_instruction(2000), move |_, _| {
+        lua.set_interrupt(move |_| {
             if stop.load(Ordering::Relaxed) { Err(mlua::Error::runtime(STOPPED)) } else { Ok(mlua::VmState::Continue) }
         });
     }
     let g = lua.globals();
+    // Names from newer Lua that G Hub scripts may use and Luau spells differently.
+    lua.load("load = load or loadstring\nmath.tointeger = math.tointeger or function(x) local n = tonumber(x) return n and n % 1 == 0 and n or nil end\nmath.type = math.type or function(x) return type(x) == 'number' and (x % 1 == 0 and 'integer' or 'float') or nil end").set_name("=padloom").exec()?;
     let primary = Arc::new(AtomicBool::new(false));
     let name = def.name.clone();
 

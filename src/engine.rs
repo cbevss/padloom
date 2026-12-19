@@ -118,6 +118,9 @@ impl Shared {
 }
 
 /// One controller's input this tick, wherever it was read from.
+/// The stand-in controller that keys press when no real controller is connected.
+const KEY_PAD: PadId = PadId::Direct(usize::MAX);
+
 struct PadInput {
     id: PadId,
     name: String,
@@ -677,6 +680,22 @@ fn run(shared: Arc<Shared>) {
             });
         }
         // Directly read controllers have no disconnect event, so let go of any that have gone.
+        let switch_kbm = shared.switch_set.load(Ordering::Acquire);
+        // Keys that stand in for controller inputs press them on the first controller, so they do
+        // whatever those inputs are bound to. With no controller connected a stand-in takes its place.
+        if let (Some(p), true) = (&profile, active) {
+            if switch_kbm != u8::MAX {
+                kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_kbm));
+            }
+            if kbm.has_pad_keys(p) {
+                if inputs.is_empty() {
+                    inputs.push(PadInput { id: KEY_PAD, name: "Keyboard & mouse".into(), vendor: None, product: None, snap: PadSnapshot::default(), extra_pressed: Vec::new(), raw_pressed: Vec::new() });
+                }
+                if !fg_padloom {
+                    kbm.press_pad_keys(crate::kbm::pressed, p, &mut inputs[0].snap);
+                }
+            }
+        }
         let gone: Vec<PadId> = pads.keys().copied().filter(|id| matches!(id, PadId::Direct(_)) && !inputs.iter().any(|p| p.id == *id)).collect();
         for id in gone {
             if let Some(mut rt) = pads.remove(&id) {
@@ -709,6 +728,12 @@ fn run(shared: Arc<Shared>) {
                     pulse_rumble(&mut gilrs, id, strength);
                 }
             }
+            // Rumble an emulated script asked for through HapticService.
+            if vendor != Some(SONY) {
+                if let (PadId::Lib(id), Some(strength)) = (id, crate::emulation::rumble_pulse()) {
+                    pulse_rumble(&mut gilrs, id, strength);
+                }
+            }
             first_snap.get_or_insert(snap);
             let mut mapped = false;
             if active {
@@ -725,6 +750,7 @@ fn run(shared: Arc<Shared>) {
             if let (Some(SONY), Some(product)) = (vendor, product) {
                 let game = virt.feedback.get(&id).map(|f| f.motors()).unwrap_or_default();
                 let mut extra = buzzes.get(&id).map(|(m, _)| *m).unwrap_or_default();
+                extra = extra.max(crate::emulation::rumble());
                 if test_until.is_some() {
                     extra = extra.max(Motors { heavy: 255, light: 255 }.scaled(config.haptics.vibration.scale()));
                 }
@@ -740,7 +766,7 @@ fn run(shared: Arc<Shared>) {
 
         // Keyboard and mouse rebinding. While Padloom is in front nothing is hidden or fired, so you
         // can still type and click in it.
-        if switch_to != u8::MAX {
+        if switch_to != u8::MAX && !(active && profile.is_some()) {
             kbm.sets.apply(crate::mapping::SetEffect::Switch(switch_to));
         }
         match (&profile, active) {

@@ -3,6 +3,7 @@
 mod amgp;
 mod bundle;
 mod drivers;
+mod emulation;
 mod engine;
 mod haptics;
 mod hidhide;

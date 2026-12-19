@@ -4,8 +4,9 @@
 //! injected input is never touched, and nothing is swallowed while Padloom's window is in front.
 
 use crate::output::INJECT_TAG;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Once, OnceLock};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -17,9 +18,33 @@ static BOUND: [AtomicBool; N] = [const { AtomicBool::new(false) }; N];
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static START: Once = Once::new();
 
+/// Not real keys: the wheel being scrolled up or down. `pressed` is true for a moment after each notch.
+pub const WHEEL_UP: u16 = 0x100;
+pub const WHEEL_DOWN: u16 = 0x101;
+/// How long a wheel notch stays lit.
+const WHEEL_MS: u64 = 160;
+/// When the wheel last moved up and down, in ms on `clock` (0 = never).
+static WHEEL: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+fn clock() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
 /// Is this key or mouse button physically held right now (as the hook last saw it)?
+/// Shift, Ctrl and Alt (0x10 to 0x12) are held when either side is.
 pub fn pressed(vk: u16) -> bool {
-    PRESSED.get(vk as usize).is_some_and(|a| a.load(Ordering::Relaxed))
+    let held = |vk: u16| PRESSED.get(vk as usize).is_some_and(|a| a.load(Ordering::Relaxed));
+    match vk {
+        WHEEL_UP | WHEEL_DOWN => {
+            let at = WHEEL[(vk - WHEEL_UP) as usize].load(Ordering::Relaxed);
+            at != 0 && clock().saturating_sub(at) < WHEEL_MS
+        }
+        0x10 => held(0x10) || held(0xA0) || held(0xA1),
+        0x11 => held(0x11) || held(0xA2) || held(0xA3),
+        0x12 => held(0x12) || held(0xA4) || held(0xA5),
+        _ => held(vk),
+    }
 }
 
 /// Set by the engine when the game in front runs as administrator and Padloom doesn't.
@@ -81,6 +106,12 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let m = &*(l as *const MSLLHOOKSTRUCT);
             if m.dwExtraInfo != INJECT_TAG {
                 let x = if (m.mouseData >> 16) & 0xFFFF == 1 { 0x05 } else { 0x06 };
+                if w as u32 == WM_MOUSEWHEEL {
+                    let notch = (m.mouseData >> 16) as u16 as i16;
+                    if notch != 0 {
+                        WHEEL[if notch > 0 { 0 } else { 1 }].store(clock(), Ordering::Relaxed);
+                    }
+                }
                 let hit = match w as u32 {
                     WM_LBUTTONDOWN => Some((0x01, true)),
                     WM_LBUTTONUP => Some((0x01, false)),
@@ -117,10 +148,13 @@ fn run_hooks() {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if msg.message == WM_TIMER {
-                UnhookWindowsHookEx(kb);
-                UnhookWindowsHookEx(ms);
+                // The new hooks go in before the old ones come out, so no key press or release
+                // can slip through the gap (which left keys unlit or stuck in the overlay).
+                let (old_kb, old_ms) = (kb, ms);
                 kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), me, 0);
                 ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), me, 0);
+                UnhookWindowsHookEx(old_kb);
+                UnhookWindowsHookEx(old_ms);
                 continue;
             }
             TranslateMessage(&msg);

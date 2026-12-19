@@ -56,6 +56,15 @@ pub fn save_scripts(s: &[crate::scripts::ScriptDef]) -> Result<(), String> {
     write_atomic(&root().join("scripts.json"), &data).map_err(|e| e.to_string())
 }
 
+pub fn load_emulation() -> Vec<crate::emulation::EmuScript> {
+    std::fs::read(root().join("emulation.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_emulation(s: &[crate::emulation::EmuScript]) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+    write_atomic(&root().join("emulation.json"), &data).map_err(|e| e.to_string())
+}
+
 pub fn load_macros() -> Vec<crate::model::MacroDef> {
     std::fs::read(root().join("macros.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }

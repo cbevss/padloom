@@ -1,6 +1,8 @@
 //! Controller overlay: a borderless, transparent, always-on-top window (its own process, `--overlay`)
-//! that shows the controller and lights up presses. Drag to move, drag an edge to resize; when locked it
-//! is click-through. The Overlay tab in the main app edits its settings; the overlay follows them live.
+//! that shows the controller (or a keyboard and mouse) and lights up presses. It can be dragged and
+//! resized only while Padloom is in front on the Overlay tab; with anything else in front it shows and
+//! lets clicks through, and with Padloom in front on another tab it stays out of the way.
+//! The Overlay tab in the main app edits its settings; the overlay follows them live.
 
 use super::App;
 use super::controller::{self, PaintOpts};
@@ -13,19 +15,69 @@ use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2, ViewportComm
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime};
 
+/// Where one overlay sits on screen.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-struct Geometry {
+struct Place {
     pos: [f32; 2],
     size: [f32; 2],
+}
+
+/// The controller overlay and the keyboard & mouse overlay each remember their own place, so
+/// switching between them puts each back where you left it.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+struct Geometry {
+    controller: Place,
+    kbm: Place,
     reset_token: u32,
+    /// Where the single overlay sat before each kind had its own place.
+    pos: Option<[f32; 2]>,
+    size: Option<[f32; 2]>,
+}
+
+const DEFAULT_SIZE: [f32; 2] = [420.0, 270.0];
+const DEFAULT_KBM_SIZE: [f32; 2] = [760.0, 230.0];
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self { controller: Place { pos: [120.0, 120.0], size: DEFAULT_SIZE }, kbm: Place { pos: [120.0, 420.0], size: DEFAULT_KBM_SIZE }, reset_token: 0, pos: None, size: None }
+    }
+}
+
+impl Geometry {
+    fn fresh(reset_token: u32) -> Self {
+        Self { reset_token, ..Self::default() }
+    }
+
+    fn place(&mut self, kbm: bool) -> &mut Place {
+        if kbm { &mut self.kbm } else { &mut self.controller }
+    }
 }
 
 fn geometry_path() -> std::path::PathBuf {
     storage::root().join("overlay.json")
 }
 
-fn load_geometry() -> Option<Geometry> {
-    std::fs::read(geometry_path()).ok().and_then(|b| serde_json::from_slice(&b).ok())
+fn usable(p: &Place) -> bool {
+    p.size[0] >= 120.0 && p.size[1] >= 80.0
+}
+
+/// The saved places, or the defaults when there are none or "Reset position" was pressed since.
+fn load_geometry(reset_token: u32) -> Geometry {
+    let saved: Option<Geometry> = std::fs::read(geometry_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let Some(mut g) = saved.filter(|g| g.reset_token == reset_token) else { return Geometry::fresh(reset_token) };
+    // An older file holds one place: the controller overlay keeps it.
+    if let (Some(pos), Some(size)) = (g.pos.take(), g.size.take()) {
+        g.controller = Place { pos, size };
+    }
+    let fresh = Geometry::fresh(reset_token);
+    if !usable(&g.controller) {
+        g.controller = fresh.controller;
+    }
+    if !usable(&g.kbm) {
+        g.kbm = fresh.kbm;
+    }
+    g
 }
 
 fn save_geometry(g: &Geometry) {
@@ -35,7 +87,69 @@ fn save_geometry(g: &Geometry) {
     }
 }
 
-const DEFAULT_SIZE: [f32; 2] = [420.0, 270.0];
+/// The main window tells the overlay which tab it is on through a window property, which the
+/// overlay process can read straight off the window.
+const TAB_PROP: &str = "PadloomTab";
+const TAB_OTHER: isize = 1;
+const TAB_OVERLAY: isize = 2;
+
+/// Called by the main app every frame.
+pub fn publish_tab(hwnd: isize, on_overlay_tab: bool) {
+    if hwnd != 0 {
+        let name = crate::platform::wide(TAB_PROP);
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetPropW(hwnd as _, name.as_ptr(), (if on_overlay_tab { TAB_OVERLAY } else { TAB_OTHER }) as _) };
+    }
+}
+
+/// What the overlay does with the mouse, decided by which window is in front.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// Padloom is in front on the Overlay tab: the overlay can be dragged and resized.
+    Edit,
+    /// Padloom is in front on another tab: the overlay is out of the way.
+    Hidden,
+    /// Anything else is in front: the overlay shows and clicks go through it.
+    Shown,
+}
+
+/// The window in front and the process it belongs to.
+fn foreground() -> (isize, u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0u32;
+        if !hwnd.is_null() {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        (hwnd as isize, pid)
+    }
+}
+
+fn tab_of(hwnd: isize) -> isize {
+    if hwnd == 0 {
+        return 0;
+    }
+    let name = crate::platform::wide(TAB_PROP);
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(hwnd as _, name.as_ptr()) as isize }
+}
+
+/// Pure rule for the overlay's mode. `front` is who is in front; `was` is the mode last frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Front {
+    Padloom,
+    Overlay,
+    Other,
+}
+
+fn mode_for(front: Front, on_overlay_tab: bool, was: Mode) -> Mode {
+    match front {
+        Front::Padloom if on_overlay_tab => Mode::Edit,
+        Front::Padloom => Mode::Hidden,
+        // Clicking the overlay to drag it puts the overlay itself in front: keep editing.
+        Front::Overlay if on_overlay_tab && was == Mode::Edit => Mode::Edit,
+        _ => Mode::Shown,
+    }
+}
 
 /// The overlay's press colour: its own fixed choice, or the app's input light-up colour.
 fn overlay_glow(g: GlowColour, app_glow: Color32) -> Color32 {
@@ -61,9 +175,13 @@ struct OverlayApp {
     geometry_changed: Option<Instant>,
     applied: Option<(bool, bool)>,
     parent: Option<u32>,
-    /// Focus state last frame, and whether the window was already focused when the current press began.
-    was_focused: bool,
-    press_was_focused: bool,
+    /// Which overlay the window is currently placed for (keyboard & mouse or controller).
+    placed_kbm: bool,
+    /// The window is being moved to another place: don't record where it is until then.
+    settling: Option<Instant>,
+    mode: Mode,
+    /// Padloom's main window, once seen in front.
+    main_hwnd: isize,
 }
 
 impl OverlayApp {
@@ -92,25 +210,54 @@ impl eframe::App for OverlayApp {
         }
         let o = self.config.overlay;
 
+        // Who is in front decides whether the overlay can be moved, shows click-through, or hides.
+        let (fg, fg_pid) = foreground();
+        let front = if self.parent == Some(fg_pid) {
+            if tab_of(fg) != 0 {
+                self.main_hwnd = fg;
+            }
+            Front::Padloom
+        } else if fg_pid == std::process::id() {
+            Front::Overlay
+        } else {
+            Front::Other
+        };
+        self.mode = mode_for(front, tab_of(self.main_hwnd) == TAB_OVERLAY, self.mode);
+        let passthrough = self.mode != Mode::Edit;
+
         // Apply window behaviour when it changes.
-        if self.applied != Some((o.always_on_top, o.locked)) {
-            self.applied = Some((o.always_on_top, o.locked));
+        if self.applied != Some((o.always_on_top, passthrough)) {
+            self.applied = Some((o.always_on_top, passthrough));
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if o.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
-            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(o.locked));
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
         }
+        let mut move_to = None;
         if o.reset_token != self.geometry.reset_token {
-            self.geometry = Geometry { pos: [120.0, 120.0], size: DEFAULT_SIZE, reset_token: o.reset_token };
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(120.0, 120.0)));
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::from(DEFAULT_SIZE)));
+            self.geometry = Geometry::fresh(o.reset_token);
+            move_to = Some(*self.geometry.place(o.kbm));
             save_geometry(&self.geometry);
         }
+        // Switching between controller and keyboard & mouse: each goes back to its own place.
+        if o.kbm != self.placed_kbm {
+            self.placed_kbm = o.kbm;
+            move_to = Some(*self.geometry.place(o.kbm));
+            save_geometry(&self.geometry);
+        }
+        if let Some(place) = move_to {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(place.pos[0], place.pos[1])));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::from(place.size)));
+            self.settling = Some(Instant::now());
+            self.geometry_changed = None;
+        }
+        self.settling = self.settling.filter(|t| t.elapsed() < Duration::from_millis(500));
 
         // Track where the user puts it; save once it settles.
         let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
-        if let (Some(outer), Some(inner)) = (outer, inner) {
-            let now = Geometry { pos: [outer.min.x, outer.min.y], size: [inner.width(), inner.height()], reset_token: self.geometry.reset_token };
-            if now != self.geometry {
-                self.geometry = now;
+        if let (Some(outer), Some(inner), None) = (outer, inner, self.settling) {
+            let now = Place { pos: [outer.min.x, outer.min.y], size: [inner.width(), inner.height()] };
+            let kbm = self.placed_kbm;
+            if now != *self.geometry.place(kbm) && usable(&now) {
+                *self.geometry.place(kbm) = now;
                 self.geometry_changed = Some(Instant::now());
             }
         }
@@ -131,8 +278,12 @@ impl eframe::App for OverlayApp {
         let app_glow = super::theme::Palette::build(self.config.theme, self.config.accent, self.config.input_glow).glow;
         let glow = overlay_glow(o.glow, app_glow);
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(bg_colour(o.background))).show(ctx, |ui| {
+        let fill = if self.mode == Mode::Hidden { Color32::TRANSPARENT } else { bg_colour(o.background) };
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(fill)).show(ctx, |ui| {
             let rect = ui.max_rect();
+            if self.mode == Mode::Hidden {
+                return;
+            }
             ui.set_opacity(o.opacity.clamp(0.1, 1.0));
             if o.kbm {
                 // Its own watcher, so keys Padloom rebinds (and hides from other apps) still light up.
@@ -142,14 +293,7 @@ impl eframe::App for OverlayApp {
                 controller::paint(ui, rect.shrink(6.0), None, &snap, kind, &PaintOpts { target: None, move_sticks: o.move_sticks, glow, slot: "overlay", edge, cutout: o.remove_picture_bg });
             }
 
-            // Only a focused overlay moves: the first click selects it, then drag to move or resize.
-            // A stray click while playing never shifts it.
-            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
-            if ctx.input(|i| i.pointer.any_pressed()) {
-                self.press_was_focused = self.was_focused;
-            }
-            self.was_focused = focused;
-            if !o.locked && focused {
+            if self.mode == Mode::Edit {
                 // Move by dragging anywhere; resize from an 8 px edge band.
                 let resp = ui.interact(rect, ui.id().with("drag"), egui::Sense::click_and_drag());
                 let edge = 8.0;
@@ -179,16 +323,15 @@ impl eframe::App for OverlayApp {
                 } else if resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
-                if resp.drag_started() && self.press_was_focused {
+                if resp.drag_started() {
                     match dir {
                         Some(d) => ctx.send_viewport_cmd(ViewportCommand::BeginResize(d)),
                         None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
                     }
                 }
-                // A faint frame while the pointer is over an unlocked overlay, so its edges can be found.
-                if resp.hovered() || dir.is_some() {
-                    ui.painter().rect_stroke(rect.shrink(1.0), Rounding::same(8.0), Stroke::new(1.0_f32, Color32::from_white_alpha(70)));
-                }
+                // A frame while it can be moved, so its edges can be found; brighter under the pointer.
+                let alpha = if resp.hovered() || dir.is_some() { 110 } else { 50 };
+                ui.painter().rect_stroke(rect.shrink(1.0), Rounding::same(8.0), Stroke::new(1.0_f32, Color32::from_white_alpha(alpha)));
             }
         });
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -198,11 +341,9 @@ impl eframe::App for OverlayApp {
 /// Entry point for `Padloom.exe --overlay`.
 pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
     let config = storage::load_config();
-    let geometry = load_geometry().filter(|g| g.reset_token == config.overlay.reset_token && g.size[0] >= 120.0 && g.size[1] >= 80.0).unwrap_or(Geometry {
-        pos: [120.0, 120.0],
-        size: DEFAULT_SIZE,
-        reset_token: config.overlay.reset_token,
-    });
+    let mut geometry = load_geometry(config.overlay.reset_token);
+    let placed_kbm = config.overlay.kbm;
+    let place = *geometry.place(placed_kbm);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Padloom Overlay")
         // Only the main window gets a taskbar button; OBS Window Capture still finds the overlay by title.
@@ -211,8 +352,8 @@ pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
         .with_transparent(true)
         .with_resizable(true)
         .with_min_inner_size([120.0, 80.0])
-        .with_inner_size(geometry.size)
-        .with_position(geometry.pos)
+        .with_inner_size(place.size)
+        .with_position(place.pos)
         .with_icon(egui::IconData { rgba: crate::icon::render(64), width: 64, height: 64 });
     if config.overlay.always_on_top {
         viewport = viewport.with_always_on_top();
@@ -233,8 +374,11 @@ pub fn run_overlay(parent: Option<u32>) -> eframe::Result<()> {
                 geometry_changed: None,
                 applied: None,
                 parent,
-                was_focused: false,
-                press_was_focused: false,
+                placed_kbm,
+                settling: None,
+                // Click-through until the first frame works out who is in front.
+                mode: Mode::Shown,
+                main_hwnd: 0,
             }))
         }),
     )
@@ -295,7 +439,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label("Keyboard size");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                segmented(ui, &mut o.kbm_size, &[(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Full")]);
+                                segmented(ui, &mut o.kbm_size, &[(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Compact"), (KbmSize::Complete, "Full size")]);
                             });
                         });
                     }
@@ -317,8 +461,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Window");
                     toggle_row(ui, "Always on top", "Stays above games in borderless or windowed mode. No window can draw over exclusive fullscreen.", &mut o.always_on_top);
-                    toggle_row(ui, "Lock in place", "Locked overlays let clicks pass through to the game. Unlock to move or resize.", &mut o.locked);
-                    ui.label(RichText::new("When unlocked: click the overlay once to select it, then drag it anywhere on screen or drag an edge or corner to resize. Clicks on it while it isn't selected never move it.").size(12.0).color(pal().muted));
+                    ui.label(RichText::new("While this tab is open, drag the overlay anywhere on screen or drag an edge or corner to resize it. The controller overlay and the keyboard & mouse overlay each keep their own place. With a game or anything else in front the overlay stays put and clicks go straight through it; on Padloom's other tabs it hides until you switch away from Padloom.").size(12.0).color(pal().muted));
                     if ui.add(ghost_button("Reset position and size")).clicked() {
                         o.reset_token = o.reset_token.wrapping_add(1);
                     }
@@ -359,9 +502,10 @@ impl App {
                     let snap = pad.map(|p| p.snap).unwrap_or_default();
                     let kind = o.model.kind(self.kind);
                     let edge = o.model.edge(self.edge);
-                    let w = ui.available_width().min(520.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), w * 0.62), egui::Sense::hover());
-                    let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * 0.62));
+                    // The keyboard gets a preview as wide as the layout it shows.
+                    let (w, ratio) = if o.kbm { (ui.available_width().min(860.0), (1.0 / super::kbm_overlay::aspect(o.kbm_size)).clamp(0.2, 0.62)) } else { (ui.available_width().min(520.0), 0.62) };
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), w * ratio), egui::Sense::hover());
+                    let preview = egui::Rect::from_center_size(rect.center(), vec2(w, w * ratio));
                     ui.painter().rect_filled(preview, Rounding::same(10.0), if o.background == OverlayBackground::Transparent { pal().inset } else { bg_colour(o.background) });
                     let glow = overlay_glow(o.glow, pal().glow);
                     if o.kbm {
@@ -374,5 +518,39 @@ impl App {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_mode_follows_focus_and_tab() {
+        // Padloom in front: movable on the Overlay tab, hidden on the others.
+        assert_eq!(mode_for(Front::Padloom, true, Mode::Shown), Mode::Edit);
+        assert_eq!(mode_for(Front::Padloom, false, Mode::Edit), Mode::Hidden);
+        // Something else in front: shown and click-through, whatever tab Padloom is on.
+        assert_eq!(mode_for(Front::Other, true, Mode::Edit), Mode::Shown);
+        assert_eq!(mode_for(Front::Other, false, Mode::Hidden), Mode::Shown);
+        // Dragging puts the overlay itself in front; that must not end the drag.
+        assert_eq!(mode_for(Front::Overlay, true, Mode::Edit), Mode::Edit);
+        assert_eq!(mode_for(Front::Overlay, true, Mode::Shown), Mode::Shown);
+        assert_eq!(mode_for(Front::Overlay, false, Mode::Edit), Mode::Shown);
+    }
+
+    #[test]
+    fn each_overlay_keeps_its_own_place() {
+        let mut g = Geometry::fresh(3);
+        assert_ne!(g.controller.pos, g.kbm.pos);
+        *g.place(true) = Place { pos: [900.0, 40.0], size: [800.0, 240.0] };
+        *g.place(false) = Place { pos: [10.0, 700.0], size: [300.0, 200.0] };
+        let back: Geometry = serde_json::from_slice(&serde_json::to_vec(&g).unwrap()).unwrap();
+        assert_eq!(back.kbm.pos, [900.0, 40.0]);
+        assert_eq!(back.controller.pos, [10.0, 700.0]);
+        // A file from before the split still loads: its one place is the controller's.
+        let old: Geometry = serde_json::from_str(r#"{"pos":[55.0,66.0],"size":[400.0,250.0],"reset_token":3}"#).unwrap();
+        assert_eq!(old.pos, Some([55.0, 66.0]));
+        assert_eq!(old.kbm, Geometry::default().kbm);
     }
 }
