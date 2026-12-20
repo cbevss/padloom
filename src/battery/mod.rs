@@ -692,13 +692,15 @@ impl Service {
 }
 
 /// For `--battery`: one reading, as text.
-pub fn report(listen_only: bool, allowed: &[u16], low_at: u8) -> String {
+pub fn report(mut listen_only: bool, allowed: &[u16], low_at: u8) -> String {
     let cfg = crate::storage::load_config();
     let mut allowed = allowed.to_vec();
     // Dev aid, debug builds only: PADLOOM_BATTERY_ALLOW=046D,1038 allows brands for this one run.
     if cfg!(debug_assertions) {
         if let Ok(v) = std::env::var("PADLOOM_BATTERY_ALLOW") {
             allowed.extend(v.split(',').filter_map(|s| u16::from_str_radix(s.trim(), 16).ok()));
+            // Naming brands to ask is asking: it overrides "Listen only" for this one run.
+            listen_only = false;
         }
     }
     let s = Settings { enabled: true, listen_only, allowed, low_at, own_ds4: cfg.virtual_pad && cfg.virtual_ps4 };

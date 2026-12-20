@@ -47,6 +47,8 @@ const fn spec(name: &'static str, pids: &'static [u16], interface: u8, usage_pag
 }
 
 const NOVA_STATUS: &[u8] = &[0x00, 0xB0];
+/// The Omni's base numbers its reports: the question is report 1, and so is the answer.
+const OMNI_STATUS: &[u8] = &[0x01, 0xB0];
 const AEROX_DONGLE: &[u8] = &[0x00, 0xD2];
 const AEROX_CABLE: &[u8] = &[0x00, 0x92];
 const RIVAL_STATUS: &[u8] = &[0x00, 0xAA, 0x01];
@@ -61,6 +63,9 @@ static SPECS: &[Spec] = &[
     spec("SteelSeries Arctis Nova 3P/3X Wireless", &[0x2269, 0x226D], 3, 0xFFC0, NOVA_STATUS, nova5, Kind::Headset, false),
     spec("SteelSeries Arctis GameBuds", &[0x230A], 3, 0xFFC0, NOVA_STATUS, game_buds, Kind::Headset, false),
     spec("SteelSeries Arctis Nova Pro Wireless", &[0x12E0, 0x12E5], 4, 0, &[0x06, 0xB0], nova_pro, Kind::Headset, false),
+    // Not in Joule's released tables. From HeadsetControl (steelseries_arctis_nova_pro_omni.hpp)
+    // and arctis-omni-linux, and checked on a real Omni.
+    spec("SteelSeries Arctis Nova Pro Omni", &[0x2290], 3, 0xFFC0, OMNI_STATUS, nova_pro_omni, Kind::Headset, false),
     // Mice (rivalcfg).
     spec("SteelSeries Aerox 3 Wireless", &[0x1838, 0x1878], 3, 0, AEROX_DONGLE, aerox, Kind::Mouse, false),
     spec("SteelSeries Aerox 3 Wireless", &[0x183A, 0x187A], 3, 0, AEROX_CABLE, aerox, Kind::Mouse, true),
@@ -143,7 +148,9 @@ fn read(spec: &Spec, pid: u16, cols: &[&Collection]) -> Reading {
     let Some(mut request) = hid::Request::open(&[target]) else {
         return Reading::no_data("the battery channel didn't open");
     };
-    let Some(reply) = request.ask(target, spec.request, &|r: &[u8]| r.len() >= 2, ASK_TIMEOUT) else {
+    // The Omni's base also sends reports of its own (volume, ChatMix): only the echo is the answer.
+    let echoed = spec.request == OMNI_STATUS;
+    let Some(reply) = request.ask(target, spec.request, &|r: &[u8]| r.len() >= 2 && (!echoed || r.starts_with(spec.request)), ASK_TIMEOUT) else {
         return Reading::no_data("didn't answer; turn the device on and refresh");
     };
     match (spec.parse)(normalize(spec.request, &reply), pid) {
@@ -245,6 +252,16 @@ fn nova_pro(d: &[u8], _pid: u16) -> Parsed {
     Ok(Some(pct(steps(at(d, 6)?, 8), status == 0x02)))
 }
 
+/// The Omni: byte 6 is the headset's level as a percentage, byte 14 the wireless link (8 is
+/// connected; 1, 2 and 4 are not) and byte 15 the charge state (1 unknown, 2 charging).
+fn nova_pro_omni(d: &[u8], _pid: u16) -> Parsed {
+    let (level, link, charge) = (at(d, 6)?, at(d, 14)?, at(d, 15)?);
+    if level > 100 || charge == 0x01 || matches!(link, 0x01 | 0x02 | 0x04) {
+        return Ok(None);
+    }
+    Ok(Some(pct(level as i32, charge == 0x02)))
+}
+
 /// Aerox and Prime: bit 7 of byte 1 is charging, the rest is the level in steps of 5% from 1.
 /// Level 0 is the receiver answering with no level: no data with a clear reason, not "-5".
 fn aerox(d: &[u8], _pid: u16) -> Parsed {
@@ -313,6 +330,23 @@ mod tests {
         assert_eq!(percent(game_buds(&[0xB0, 0, 0, 0x03, 0x03, 70, 40], 0x230A)), Some(40));
         assert_eq!(percent(game_buds(&[0xB0, 0, 0, 0x03, 0x02, 70, 40], 0x230A)), Some(70));
         assert!(is_off(game_buds(&[0xB0, 0, 0, 0x02, 0x02, 70, 40], 0x230A)));
+    }
+
+    #[test]
+    fn the_omni_gives_a_percentage_and_nothing_when_the_headset_is_off() {
+        // A real answer, headset on: 48%.
+        let on = [0x01, 0xB0, 0, 0, 0x04, 0x01, 0x30, 0x3C, 0x08, 0x01, 0, 0x0A, 0x05, 0, 0x08, 0x08, 0x03];
+        assert_eq!(percent(nova_pro_omni(&on, 0x2290)), Some(48));
+        let mut charging = on;
+        charging[15] = 0x02;
+        assert_eq!(nova_pro_omni(&charging, 0x2290).unwrap().unwrap().charge_text.as_deref(), Some("charging"));
+        let mut off = on;
+        off[14] = 0x02;
+        assert!(is_off(nova_pro_omni(&off, 0x2290)));
+        let mut no_level = on;
+        no_level[6] = 0xFF;
+        assert!(is_off(nova_pro_omni(&no_level, 0x2290)));
+        assert!(nova_pro_omni(&on[..10], 0x2290).is_err());
     }
 
     #[test]
