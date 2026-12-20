@@ -974,6 +974,10 @@ pub struct Config {
     pub kbm_view: KbmSize,
     /// Draw mice with their own colours and markings, rather than as plain grey shapes.
     pub mouse_design: bool,
+    /// How the connected keyboard is shown on the Keyboard & mouse page; the overlay copies its keycaps.
+    pub keyboard_look: crate::keyboards::KeyboardLook,
+    /// The keyboard picture picked by hand (its slug); empty shows the connected keyboard's.
+    pub keyboard_pic: String,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
     /// The Christmas theme has been put on once already, so the theme is the user's choice again.
@@ -1355,6 +1359,8 @@ impl Default for Config {
             overlay: OverlayCfg::default(),
             kbm_view: KbmSize::Complete,
             mouse_design: true,
+            keyboard_look: Default::default(),
+            keyboard_pic: String::new(),
             theme: ThemeMode::Default,
             christmas_given: false,
             known_games: Vec::new(),

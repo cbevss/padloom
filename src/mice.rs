@@ -201,7 +201,7 @@ pub static MODELS: &[Model] = &[
 ];
 
 /// Lower case, with everything but letters and digits turned into single spaces, and a space at each end.
-fn normalise(name: &str) -> String {
+pub(crate) fn normalise(name: &str) -> String {
     let mut out = String::from(" ");
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -392,7 +392,7 @@ fn watch_use() {
 }
 
 /// Maker and product ID from a device path, USB or Bluetooth.
-fn ids(path: &str) -> Option<(u16, u16)> {
+pub(crate) fn ids(path: &str) -> Option<(u16, u16)> {
     let p = path.to_ascii_lowercase();
     let hex_after = |tag: &str, skip: usize| -> Option<u16> {
         let at = p.find(tag)? + tag.len() + skip;
@@ -421,15 +421,15 @@ fn open(path: &str, access: u32) -> Option<Handle> {
 }
 
 /// What kind of HID collection a path is, and the name the device gives itself.
-struct Probe {
-    usage_page: u16,
-    usage: u16,
-    input_len: u16,
-    output_len: u16,
-    product: String,
+pub(crate) struct Probe {
+    pub usage_page: u16,
+    pub usage: u16,
+    pub input_len: u16,
+    pub output_len: u16,
+    pub product: String,
 }
 
-fn probe(path: &str) -> Option<Probe> {
+pub(crate) fn probe(path: &str) -> Option<Probe> {
     // No access asked for: enough to ask what the device is, and it works on mice and keyboards too.
     let h = open(path, 0)?;
     unsafe {
@@ -556,15 +556,16 @@ fn feature_index(w: &Handle, rx: &Receiver<Vec<u8>>, device: u8, feature: u16) -
 }
 
 /// Finds the mouse on this channel: plugged in directly (index 0xFF) or paired to a receiver (1 up).
-fn identify(w: &Handle, rx: &Receiver<Vec<u8>>) -> Option<(HidppDevice, String)> {
+fn identify(w: &Handle, rx: &Receiver<Vec<u8>>, keyboards: &mut Vec<String>) -> Option<(HidppDevice, String)> {
     for index in [0xFF, 1, 2, 3] {
         let name_at = feature_index(w, rx, index, FEATURE_NAME);
         if name_at == 0 {
             continue;
         }
         // Device type 3 is a mouse and 5 a trackball; keyboards and the rest are left alone.
+        // Type 0 is a keyboard: its name is passed on to the keyboard module.
         let kind = ask(w, rx, index, name_at, 2, &[]).map(|r| r[4]);
-        if !matches!(kind, Some(3) | Some(5)) {
+        if !matches!(kind, Some(0) | Some(3) | Some(5)) {
             continue;
         }
         let Some(len) = ask(w, rx, index, name_at, 0, &[]).map(|r| r[4] as usize) else { continue };
@@ -578,6 +579,12 @@ fn identify(w: &Handle, rx: &Receiver<Vec<u8>>) -> Option<(HidppDevice, String)>
             name.extend(chunk);
         }
         let name = String::from_utf8_lossy(&name).trim().to_string();
+        if kind == Some(0) {
+            if !name.is_empty() {
+                keyboards.push(name);
+            }
+            continue;
+        }
         let device = HidppDevice { index, onboard: feature_index(w, rx, index, FEATURE_ONBOARD_PROFILES), controls: feature_index(w, rx, index, FEATURE_REPROG_CONTROLS), model: find(LOGITECH, 0, &name) };
         return Some((device, name));
     }
@@ -625,9 +632,13 @@ fn hidpp(path: String) {
         // A wireless mouse that is off or asleep doesn't answer: keep asking now and then.
         if device.is_none() && asked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
             asked = Some(Instant::now());
-            if let Some((d, name)) = identify(&w, &rx) {
+            let mut keyboards = Vec::new();
+            if let Some((d, name)) = identify(&w, &rx, &mut keyboards) {
                 publish(&path, format!("Logitech {name}"), d.model);
                 device = Some(d);
+            }
+            if let Some(name) = keyboards.first() {
+                crate::keyboards::offer(&path, LOGITECH, &format!("Logitech {name}"));
             }
         }
         match rx.recv_timeout(Duration::from_millis(500)) {
@@ -641,6 +652,7 @@ fn hidpp(path: String) {
         }
     }
     found().retain(|f| f.key != path);
+    crate::keyboards::forget(&path);
 }
 
 // ---- Razer ----

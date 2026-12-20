@@ -4,6 +4,7 @@
 //! The overlay shows it; the Keyboard & mouse page shows it too and lets you click a key to pick it.
 
 use crate::kbm::{WHEEL_DOWN, WHEEL_UP};
+use crate::keyboards::{Art, CapStyle, KeyboardLook};
 use crate::mice::{Extra, Model, Pic, part};
 use crate::model::KbmSize;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Rounding, Stroke, pos2, vec2};
@@ -136,6 +137,54 @@ pub fn fit(avail: egui::Vec2, size: KbmSize) -> egui::Vec2 {
     vec2(unit * units_w, unit * h_units)
 }
 
+/// How tall a keyboard picture counts as, in key units, when it stands in for the drawn keys.
+const PICTURE_ROWS: f32 = 6.0;
+
+/// The connected keyboard's own picture, when there is one and the look asks for it.
+fn keyboard_picture() -> Option<(Arc<Art>, KeyboardLook)> {
+    crate::keyboards::start();
+    let look = crate::keyboards::look();
+    crate::keyboards::art().filter(|a| a.image(look).is_some()).map(|a| (a, look))
+}
+
+/// Width and height in key units of what stands beside the mouse: the picture, or the drawn keys.
+fn board_units(keys: &[Key], picture: Option<&(Arc<Art>, KeyboardLook)>) -> (f32, f32) {
+    match picture.and_then(|(a, look)| a.image(*look)) {
+        Some(img) => (PICTURE_ROWS * img.width() as f32 / img.height().max(1) as f32, PICTURE_ROWS),
+        None => extent(keys),
+    }
+}
+
+/// The same for the Keyboard & mouse page, which shows the connected keyboard's picture when
+/// there is one.
+pub fn aspect_page(size: KbmSize) -> f32 {
+    let (w, h) = board_units(&keys(size), keyboard_picture().as_ref());
+    let h = h.max(3.0);
+    (w + mouse_units(h)) / h
+}
+
+/// A keyboard picture as a texture, made once for each look.
+fn keyboard_tex(ctx: &egui::Context, art: &Art, look: KeyboardLook) -> Option<egui::TextureHandle> {
+    type Cache = std::collections::HashMap<(String, u8), egui::TextureHandle>;
+    let id = egui::Id::new("keyboard-pictures");
+    let key = (art.slug.clone(), look as u8);
+    if let Some(hit) = ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(id).get(&key).cloned()) {
+        return Some(hit);
+    }
+    let img = art.image(look)?;
+    // Big enough to stay sharp, small enough for any graphics card.
+    let shrunk;
+    let img = if img.width().max(img.height()) > 4096 {
+        shrunk = image::imageops::resize(img, img.width() * 4096 / img.width().max(img.height()), img.height() * 4096 / img.width().max(img.height()), image::imageops::FilterType::Triangle);
+        &shrunk
+    } else {
+        img
+    };
+    let tex = ctx.load_texture(format!("keyboard:{}:{}", art.slug, look as u8), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(id).insert(key, tex.clone()));
+    Some(tex)
+}
+
 /// Width over height of a layout with its mouse, for giving it the right amount of room.
 pub fn aspect(size: KbmSize) -> f32 {
     let (w, h) = extent(&keys(size));
@@ -143,28 +192,32 @@ pub fn aspect(size: KbmSize) -> f32 {
     (w + mouse_units(h)) / h
 }
 
-/// Same greys as the controller pictures.
-const BODY: Color32 = Color32::from_rgb(58, 60, 68);
-const LABEL: Color32 = Color32::from_rgb(190, 194, 205);
-const INK: Color32 = Color32::from_rgb(20, 20, 24);
 
 /// A lit part: a soft halo, then the colour itself.
 fn lit(glow: Color32) -> Color32 {
     glow.gamma_multiply(0.92)
 }
 
-fn cap(p: &egui::Painter, r: Rect, label: &str, on: bool, glow: Color32, unit: f32) {
-    let r = r.shrink(unit * 0.055);
-    let round = Rounding::same(unit * 0.17);
+fn cap(p: &egui::Painter, r: Rect, label: &str, on: bool, glow: Color32, unit: f32, style: &CapStyle) {
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let r = r.shrink(unit * style.gap);
+    let round = Rounding::same(unit * style.round);
     if on {
-        p.rect_filled(r.expand(unit * 0.07), Rounding::same(unit * 0.22), glow.gamma_multiply(0.22));
+        p.rect_filled(r.expand(unit * 0.07), Rounding::same(unit * (style.round + 0.05)), glow.gamma_multiply(0.22));
         p.rect_filled(r, round, lit(glow));
     } else {
-        p.rect_filled(r, round, BODY);
+        p.rect_filled(r, round, rgb(style.body));
+        // A sculpted cap: its raised face, set a little high like the real thing.
+        if let Some(face) = style.face {
+            let inner = Rect::from_min_max(r.min + vec2(unit * 0.07, unit * 0.04), r.max - vec2(unit * 0.07, unit * 0.11));
+            if inner.is_positive() {
+                p.rect_filled(inner, Rounding::same(unit * style.round * 0.8), rgb(face));
+            }
+        }
         // A hairline of light along the edge gives each key its shape without any clutter.
         p.rect_stroke(r.shrink(0.5), round, Stroke::new(1.0_f32, Color32::from_white_alpha(10)));
     }
-    let ink = if on { INK } else { LABEL };
+    let ink = if on { rgb(style.lit_label) } else { rgb(style.label) };
     // Arrow keys get a drawn arrow, the same weight in every direction.
     let arrow = match label {
         "Up" => Some(vec2(0.0, -1.0)),
@@ -394,7 +447,11 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
     crate::mice::start();
     let model = crate::mice::current();
     let keys = keys(size);
-    let (row_w, rows_h) = extent(&keys);
+    // Where keys can be picked, the connected keyboard's own picture stands in for the drawn
+    // keys. Anywhere else (the overlay) the keys are drawn, with that keyboard's keycaps.
+    let picture = pick.and_then(|_| keyboard_picture());
+    let style = crate::keyboards::cap_style();
+    let (row_w, rows_h) = board_units(&keys, picture.as_ref());
     // The mouse is never shorter than three rows, so it stays mouse-shaped on small layouts.
     let h_units = rows_h.max(3.0);
     let mouse_w = mouse_units(h_units);
@@ -433,10 +490,30 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     };
-    for (i, k) in keys.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(origin.x + k.x * unit, origin.y + k.y * unit), vec2(unit * k.w, unit * k.h));
-        cap(&p, r, k.label, down(k.vk), glow, unit);
-        spot(r.shrink(unit * 0.055), k.vk, i, unit * 0.17, None);
+    match &picture {
+        Some((art, look)) => {
+            let board = Rect::from_min_size(pos2(origin.x, origin.y + (total.y - unit * rows_h) / 2.0), vec2(unit * row_w, unit * rows_h));
+            if let Some(tex) = keyboard_tex(ui.ctx(), art, *look) {
+                p.image(tex.id(), board, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            for (i, k) in art.plan.keys.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(board.left() + k.x * board.width(), board.top() + k.y * board.height()), vec2(k.w * board.width(), k.h * board.height()));
+                let round = r.width().min(r.height()) * 0.16;
+                if down(k.vk) {
+                    // See-through, so what is printed on the key still shows.
+                    p.rect_filled(r.expand(round * 0.4), Rounding::same(round * 1.3), glow.gamma_multiply(0.22));
+                    p.rect(r, Rounding::same(round), glow.gamma_multiply(0.6), Stroke::new(1.5_f32, glow));
+                }
+                spot(r, k.vk, i, round, None);
+            }
+        }
+        None => {
+            for (i, k) in keys.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(origin.x + k.x * unit, origin.y + k.y * unit), vec2(unit * k.w, unit * k.h));
+                cap(&p, r, k.label, down(k.vk), glow, unit, &style);
+                spot(r.shrink(unit * style.gap), k.vk, i, unit * style.round, None);
+            }
+        }
     }
     let m = Rect::from_min_size(pos2(origin.x + unit * (row_w + MOUSE_GAP), origin.y), vec2(unit * (mouse_w - MOUSE_GAP), total.y));
     if let Some(vk) = mouse(ui, &p, m, model, down, &crate::mice::extra_down, glow, pick) {

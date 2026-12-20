@@ -288,9 +288,41 @@ impl App {
                         });
                     });
                     ui.label(RichText::new("Keys light up as you press them, and the wheel lights at the top or bottom as you scroll. Click a key or mouse button to choose what it does. Outlined keys already do something in this set.").size(12.0).color(pal().muted));
+                    // Which keyboard this is, which picture stands for it, and how it is shown.
+                    crate::keyboards::start();
+                    crate::keyboards::set_choice(&cfg.keyboard_pic);
+                    ui.horizontal(|ui| {
+                        use crate::keyboards::KeyboardLook as Look;
+                        let chosen = crate::keyboards::pic(&cfg.keyboard_pic);
+                        let text = match (chosen, crate::keyboards::detected()) {
+                            (Some(pic), _) => format!("Showing the {}.", pic.name),
+                            (None, Some((name, _, true))) => format!("Showing your {name}."),
+                            (None, Some((name, _, false))) => format!("{name} is connected. Padloom has no picture of it, so pick the closest one."),
+                            (None, None) => "No keyboard found yet. Pick yours to see it here.".to_string(),
+                        };
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::keyboards::shown().is_some() {
+                                segmented(ui, &mut cfg.keyboard_look, &[(Look::Standard, "Standard"), (Look::Basic, "Basic"), (Look::Realistic, "Realistic")]);
+                            }
+                            let label = chosen.map_or("Automatic", |p| p.name);
+                            egui::ComboBox::from_id_salt("keyboard-pic").width(230.0).height(320.0).selected_text(label).show_ui(ui, |ui| {
+                                if ui.selectable_label(chosen.is_none(), "Automatic").clicked() {
+                                    cfg.keyboard_pic.clear();
+                                }
+                                for pic in crate::keyboards::PICS {
+                                    if ui.selectable_label(cfg.keyboard_pic == pic.slug, pic.name).clicked() {
+                                        cfg.keyboard_pic = pic.slug.to_string();
+                                    }
+                                }
+                            });
+                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().muted)).truncate());
+                        });
+                        crate::keyboards::set_look(cfg.keyboard_look);
+                        crate::keyboards::set_choice(&cfg.keyboard_pic);
+                    });
                     ui.add_space(6.0);
                     let w = ui.available_width();
-                    let h = (w / kbm_overlay::aspect(cfg.kbm_view)).clamp(150.0, 360.0);
+                    let h = (w / kbm_overlay::aspect_page(cfg.kbm_view)).clamp(150.0, 360.0);
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
                     let bound = |vk: u16| summary(set, vk, kind).is_some();
                     let pick = kbm_overlay::Pick { selected, bound: &bound, accent: pal().accent };

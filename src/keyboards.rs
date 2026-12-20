@@ -1,0 +1,930 @@
+//! Knows keyboards and works out which one is plugged in, the way `mice` does for mice, so the
+//! Keyboard & mouse page can show a picture of that keyboard and the overlay can draw its keys in
+//! the same style.
+//!
+//! A keyboard's picture comes as three files in `assets/keyboards`: `<slug>.png` (realistic),
+//! `<slug>.basic.png` (plain) and `<slug>.keys.json`, which says where each key is in the picture
+//! and, optionally, how its keycaps look. See [`Plan`].
+
+use crate::lighting::hid_paths;
+use crate::mice::{ids, normalise, probe};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::time::Duration;
+
+const LOGITECH: u16 = 0x046D;
+const RAZER: u16 = 0x1532;
+const CORSAIR: u16 = 0x1B1C;
+const STEELSERIES: u16 = 0x1038;
+const WOOTING: u16 = 0x31E3;
+const KEYCHRON: u16 = 0x3434;
+const ASUS: u16 = 0x0B05;
+
+/// How the keyboard is shown on the Keyboard & mouse page (the overlay copies the keycaps).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum KeyboardLook {
+    /// Padloom's own drawing, whatever keyboard is connected.
+    Standard,
+    /// The connected keyboard, drawn plainly.
+    Basic,
+    /// The connected keyboard as it really looks.
+    #[default]
+    Realistic,
+}
+
+/// How a keycap is drawn: by the overlay, and anywhere else Padloom draws keys itself.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct CapStyle {
+    /// The keycap, its legend, and the legend while the key is lit.
+    pub body: [u8; 3],
+    pub label: [u8; 3],
+    pub lit_label: [u8; 3],
+    /// A raised face inside the cap, for sculpted keycaps. None is a flat cap.
+    pub face: Option<[u8; 3]>,
+    /// Corner rounding and the gap around each cap, as fractions of one key's width.
+    pub round: f32,
+    pub gap: f32,
+}
+
+impl CapStyle {
+    /// Padloom's own grey keycaps.
+    pub const PLAIN: CapStyle = CapStyle { body: [58, 60, 68], label: [190, 194, 205], lit_label: [20, 20, 24], face: None, round: 0.17, gap: 0.055 };
+
+    fn tidy(mut self) -> Self {
+        let fix = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        self.round = fix(self.round, 0.0, 0.5, Self::PLAIN.round);
+        self.gap = fix(self.gap, 0.0, 0.2, Self::PLAIN.gap);
+        self
+    }
+
+    /// Reads a keycap style off a picture: the colour most of each key is, and the colour of what
+    /// is printed on it. Rounding and spacing stay Padloom's own.
+    pub fn sample(img: &image::RgbaImage, keys: &[KeyRect]) -> CapStyle {
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        let mut px: Vec<[u8; 3]> = Vec::new();
+        for k in keys {
+            // The middle of the key, clear of its edges and its neighbours.
+            let (x0, x1) = ((k.x + k.w * 0.25) * w, (k.x + k.w * 0.75) * w);
+            let (y0, y1) = ((k.y + k.h * 0.25) * h, (k.y + k.h * 0.75) * h);
+            let step = (((x1 - x0) * (y1 - y0) / 64.0).sqrt()).max(1.0);
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    if let Some(p) = img.get_pixel_checked(x as u32, y as u32).filter(|p| p[3] > 200) {
+                        px.push([p[0], p[1], p[2]]);
+                    }
+                    x += step;
+                }
+                y += step;
+            }
+        }
+        if px.is_empty() {
+            return Self::PLAIN;
+        }
+        let median = |c: usize, of: &[[u8; 3]]| {
+            let mut v: Vec<u8> = of.iter().map(|p| p[c]).collect();
+            v.sort_unstable();
+            v[v.len() / 2]
+        };
+        let body = [median(0, &px), median(1, &px), median(2, &px)];
+        let far = |p: &[u8; 3]| (0..3).map(|c| (p[c] as i32 - body[c] as i32).abs()).sum::<i32>();
+        let ink: Vec<[u8; 3]> = px.iter().filter(|p| far(p) > 110).copied().collect();
+        let bright = body.iter().map(|c| *c as u32).sum::<u32>() > 380;
+        // Enough of it to be the print rather than a stray highlight; otherwise whatever reads.
+        let label = if ink.len() * 200 >= px.len() { [median(0, &ink), median(1, &ink), median(2, &ink)] } else if bright { [30, 30, 34] } else { [225, 227, 232] };
+        CapStyle { body, label, ..Self::PLAIN }
+    }
+}
+
+impl Default for CapStyle {
+    fn default() -> Self {
+        Self::PLAIN
+    }
+}
+
+/// Where one key is in a picture: its virtual-key code, and its box as fractions of the picture's
+/// width (x, w) and height (y, h).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct KeyRect {
+    pub vk: u16,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// What a picture's `.keys.json` says: every key's place, and the keycap style of each version
+/// (left out, it is read off the picture).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Plan {
+    pub keys: Vec<KeyRect>,
+    pub caps: Option<CapStyle>,
+    pub caps_basic: Option<CapStyle>,
+}
+
+impl Plan {
+    /// Reads a plan, dropping keys that aren't inside the picture or aren't keys at all.
+    pub fn parse(json: &str) -> Result<Plan, String> {
+        let mut plan: Plan = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        plan.keys.retain(|k| {
+            let inside = [k.x, k.y, k.w, k.h].iter().all(|v| v.is_finite()) && k.x >= 0.0 && k.y >= 0.0 && k.w > 0.0 && k.h > 0.0 && k.x + k.w <= 1.001 && k.y + k.h <= 1.001;
+            inside && (1..=0xFE).contains(&k.vk)
+        });
+        plan.caps = plan.caps.map(CapStyle::tidy);
+        plan.caps_basic = plan.caps_basic.map(CapStyle::tidy);
+        if plan.keys.is_empty() { Err("no keys".into()) } else { Ok(plan) }
+    }
+}
+
+/// One keyboard's pictures, built into the app.
+pub struct Pic {
+    pub slug: &'static str,
+    /// What it is called in the list of keyboards.
+    pub name: &'static str,
+    pub real: &'static [u8],
+    pub basic: &'static [u8],
+    pub keys: &'static str,
+}
+
+/// For adding a keyboard: `kpic!("g915-tkl", "Logitech G915 TKL")` takes its three files from
+/// `assets/keyboards`.
+macro_rules! kpic {
+    ($slug:literal, $name:literal) => {
+        Pic { slug: $slug, name: $name, real: include_bytes!(concat!("../assets/keyboards/", $slug, ".png")), basic: include_bytes!(concat!("../assets/keyboards/", $slug, ".basic.png")), keys: include_str!(concat!("../assets/keyboards/", $slug, ".keys.json")) }
+    };
+}
+
+/// Every picture built in, in the order they are listed for choosing.
+pub static PICS: &[&Pic] = &[
+    &kpic!("wooting-one", "Wooting One"),
+    &kpic!("wooting-two", "Wooting Two"),
+    &kpic!("wooting-two-lekker", "Wooting Two Lekker Edition"),
+    &kpic!("wooting-two-he", "Wooting Two HE"),
+    &kpic!("wooting-60he", "Wooting 60HE"),
+    &kpic!("wooting-60he-plus", "Wooting 60HE+"),
+    &kpic!("wooting-60he-v2", "Wooting 60HE v2"),
+    &kpic!("wooting-80he", "Wooting 80HE"),
+    &kpic!("wooting-80he-plus", "Wooting 80HE+"),
+    &kpic!("wooting-80he-tenz-takeover", "Wooting 80HE TenZ Takeover"),
+    &kpic!("wooting-uwu", "Wooting UwU"),
+    &kpic!("razer-huntsman-v3-pro-tkl", "Razer Huntsman V3 Pro TKL"),
+    &kpic!("razer-huntsman-v3-pro-mini", "Razer Huntsman V3 Pro Mini"),
+    &kpic!("razer-huntsman-v3-pro", "Razer Huntsman V3 Pro"),
+    &kpic!("razer-huntsman-mini", "Razer Huntsman Mini"),
+    &kpic!("razer-huntsman-tournament-edition", "Razer Huntsman Tournament Edition"),
+    &kpic!("razer-huntsman-v2-tkl", "Razer Huntsman V2 TKL"),
+    &kpic!("razer-huntsman-v2", "Razer Huntsman V2"),
+    &kpic!("razer-blackwidow-v4-pro", "Razer BlackWidow V4 Pro"),
+    &kpic!("razer-blackwidow-v4-75", "Razer BlackWidow V4 75%"),
+    &kpic!("razer-blackwidow-v3-tkl", "Razer BlackWidow V3 TKL"),
+    &kpic!("razer-blackwidow-v3-mini-hyperspeed", "Razer BlackWidow V3 Mini HyperSpeed"),
+    &kpic!("razer-deathstalker-v2-pro-tkl", "Razer DeathStalker V2 Pro TKL"),
+    &kpic!("razer-deathstalker-v2-pro", "Razer DeathStalker V2 Pro · White"),
+    &kpic!("logitech-g-pro", "Logitech G PRO"),
+    &kpic!("logitech-g-pro-x", "Logitech G PRO X"),
+    &kpic!("logitech-g-pro-x-tkl", "Logitech G PRO X TKL"),
+    &kpic!("logitech-g-pro-x-tkl-rapid", "Logitech G PRO X TKL RAPID"),
+    &kpic!("logitech-g-pro-x2-rapid", "Logitech G PRO X2 RAPID"),
+    &kpic!("logitech-g-pro-x-60", "Logitech G PRO X 60"),
+    &kpic!("logitech-g915-lightspeed", "Logitech G915 LIGHTSPEED"),
+    &kpic!("logitech-g915-tkl", "Logitech G915 TKL"),
+    &kpic!("logitech-g915-x-lightspeed", "Logitech G915 X LIGHTSPEED"),
+    &kpic!("logitech-g915-x-lightspeed-tkl", "Logitech G915 X LIGHTSPEED TKL"),
+    &kpic!("logitech-g815", "Logitech G815"),
+    &kpic!("logitech-g413-tkl-se", "Logitech G413 TKL SE"),
+    &kpic!("logitech-g715", "Logitech G715"),
+    &kpic!("steelseries-apex-pro", "SteelSeries Apex Pro"),
+    &kpic!("steelseries-apex-pro-tkl", "SteelSeries Apex Pro TKL"),
+    &kpic!("steelseries-apex-pro-mini", "SteelSeries Apex Pro Mini · White × Gold"),
+    &kpic!("steelseries-apex-pro-tkl-wireless-2023", "SteelSeries Apex Pro TKL Wireless 2023"),
+    &kpic!("steelseries-apex-pro-gen-3", "SteelSeries Apex Pro Gen 3"),
+    &kpic!("steelseries-apex-pro-tkl-gen-3", "SteelSeries Apex Pro TKL Gen 3"),
+    &kpic!("steelseries-apex-pro-tkl-wireless-gen-3", "SteelSeries Apex Pro TKL Wireless Gen 3"),
+    &kpic!("steelseries-apex-7-tkl", "SteelSeries Apex 7 TKL"),
+    &kpic!("steelseries-apex-9-mini", "SteelSeries Apex 9 Mini"),
+    &kpic!("steelseries-apex-9-tkl", "SteelSeries Apex 9 TKL"),
+    &kpic!("hyperx-alloy-origins", "HyperX Alloy Origins"),
+    &kpic!("hyperx-alloy-origins-core", "HyperX Alloy Origins Core"),
+    &kpic!("hyperx-alloy-origins-60", "HyperX Alloy Origins 60"),
+    &kpic!("hyperx-alloy-origins-65", "HyperX Alloy Origins 65"),
+    &kpic!("hyperx-alloy-fps-pro", "HyperX Alloy FPS Pro"),
+    &kpic!("hyperx-alloy-rise-75", "HyperX Alloy Rise 75"),
+    &kpic!("hyperx-alloy-rise", "HyperX Alloy Rise"),
+    &kpic!("corsair-k65-rgb-mini", "Corsair K65 RGB MINI"),
+    &kpic!("corsair-k65-pro-mini", "Corsair K65 PRO MINI"),
+    &kpic!("corsair-k65-plus-wireless", "Corsair K65 PLUS WIRELESS"),
+    &kpic!("corsair-k70-rgb-pro", "Corsair K70 RGB PRO"),
+    &kpic!("corsair-k70-rgb-tkl", "Corsair K70 RGB TKL"),
+    &kpic!("corsair-k70-core", "Corsair K70 CORE"),
+    &kpic!("corsair-k70-max", "Corsair K70 MAX"),
+    &kpic!("corsair-k100-rgb", "Corsair K100 RGB"),
+    &kpic!("corsair-k70-pro-tkl", "Corsair K70 PRO TKL"),
+    &kpic!("asus-rog-falchion-ace-75-he", "ASUS ROG Falchion Ace 75 HE"),
+    &kpic!("asus-rog-falchion-ace", "ASUS ROG Falchion Ace"),
+    &kpic!("asus-rog-falchion-ace-hfx", "ASUS ROG Falchion Ace HFX"),
+    &kpic!("asus-rog-falchion-rx-low-profile", "ASUS ROG Falchion RX Low Profile"),
+    &kpic!("asus-rog-azoth", "ASUS ROG Azoth"),
+    &kpic!("asus-rog-azoth-extreme", "ASUS ROG Azoth Extreme"),
+    &kpic!("asus-rog-strix-scope-ii-96-wireless", "ASUS ROG Strix Scope II 96 Wireless"),
+    &kpic!("asus-rog-strix-scope-ii", "ASUS ROG Strix Scope II"),
+    &kpic!("asus-rog-strix-scope-rx", "ASUS ROG Strix Scope RX"),
+    &kpic!("keychron-q1-he", "Keychron Q1 HE"),
+    &kpic!("keychron-q1-max", "Keychron Q1 Max"),
+    &kpic!("keychron-q2-max", "Keychron Q2 Max"),
+    &kpic!("keychron-q3-max", "Keychron Q3 Max"),
+    &kpic!("keychron-q5-max", "Keychron Q5 Max"),
+    &kpic!("keychron-q6-max", "Keychron Q6 Max"),
+    &kpic!("keychron-k2-he", "Keychron K2 HE"),
+    &kpic!("keychron-k2-pro", "Keychron K2 Pro"),
+    &kpic!("keychron-k6", "Keychron K6"),
+    &kpic!("keychron-k8-pro", "Keychron K8 Pro"),
+    &kpic!("keychron-v1-max", "Keychron V1 Max"),
+    &kpic!("ducky-one-2-mini", "Ducky One 2 Mini"),
+    &kpic!("ducky-one-2-sf", "Ducky One 2 SF"),
+    &kpic!("ducky-one-3-mini", "Ducky One 3 Mini"),
+    &kpic!("ducky-one-3-tkl", "Ducky One 3 TKL"),
+    &kpic!("ducky-one-3", "Ducky One 3"),
+    &kpic!("drunkdeer-a75", "DrunkDeer A75"),
+    &kpic!("drunkdeer-g65", "DrunkDeer G65"),
+    &kpic!("endgame-gear-kb65he", "Endgame Gear KB65HE"),
+    &kpic!("pulsar-pcmk-2-he-tkl", "Pulsar PCMK 2 HE TKL"),
+    &kpic!("nuphy-air75-v2", "NuPhy Air75 V2"),
+    &kpic!("nuphy-air60-v2", "NuPhy Air60 V2"),
+    &kpic!("melgeek-made68", "MelGeek MADE68"),
+    &kpic!("aula-f75", "AULA F75"),
+    &kpic!("wobkey-rainy75", "WOBKEY Rainy75"),
+    &kpic!("monsgeek-m1w", "MonsGeek M1W"),
+    &kpic!("akko-5075b-plus", "Akko 5075B Plus"),
+    &kpic!("glorious-gmmk-pro", "Glorious GMMK PRO"),
+    &kpic!("wooting-60he-v2-split", "Wooting 60HE v2 · Split"),
+    &kpic!("wooting-80he-plus-abs", "Wooting 80HE+ · ABS"),
+    &kpic!("wooting-80he-plus-module-split", "Wooting 80HE+ Module · Split"),
+    &kpic!("wooting-60he-plus-optimum", "Wooting 60HE+ · Optimum"),
+    &kpic!("wooting-uwu-stealth", "Wooting UwU · Stealth"),
+    &kpic!("wooting-80he-ghost", "Wooting 80HE · Ghost"),
+    &kpic!("wooting-60he-v2-aluminium", "Wooting 60HE v2 · Aluminium"),
+    &kpic!("wooting-60he-plus-module", "Wooting 60HE+ Module"),
+    &kpic!("wooting-80he-plus-module-split-knob", "Wooting 80HE+ Module · Split & knob"),
+    &kpic!("wooting-60he-plus-alumaze60", "Wooting 60HE+ · Alumaze60"),
+    &kpic!("wooting-80he-module", "Wooting 80HE Module"),
+    &kpic!("wooting-60he-v2-module", "Wooting 60HE v2 Module"),
+    &kpic!("wooting-80he-plus-module", "Wooting 80HE+ Module"),
+    &kpic!("wooting-uwu-full-motion", "Wooting UwU · Full Motion"),
+    &kpic!("wooting-one-uk", "Wooting One (UK)"),
+    &kpic!("wooting-two-uk", "Wooting Two (UK)"),
+    &kpic!("wooting-two-lekker-uk", "Wooting Two Lekker Edition (UK)"),
+    &kpic!("wooting-two-he-uk", "Wooting Two HE (UK)"),
+    &kpic!("wooting-60he-uk", "Wooting 60HE (UK)"),
+    &kpic!("wooting-60he-plus-uk", "Wooting 60HE+ (UK)"),
+    &kpic!("wooting-60he-v2-uk", "Wooting 60HE v2 (UK)"),
+    &kpic!("wooting-80he-uk", "Wooting 80HE (UK)"),
+    &kpic!("wooting-80he-plus-uk", "Wooting 80HE+ (UK)"),
+    &kpic!("wooting-80he-tenz-takeover-uk", "Wooting 80HE TenZ Takeover (UK)"),
+    &kpic!("wooting-60he-v2-split-uk", "Wooting 60HE v2 · Split (UK)"),
+    &kpic!("wooting-80he-plus-abs-uk", "Wooting 80HE+ · ABS (UK)"),
+    &kpic!("wooting-80he-plus-module-split-uk", "Wooting 80HE+ Module · Split (UK)"),
+    &kpic!("wooting-60he-plus-optimum-uk", "Wooting 60HE+ · Optimum (UK)"),
+    &kpic!("wooting-80he-ghost-uk", "Wooting 80HE · Ghost (UK)"),
+    &kpic!("wooting-60he-v2-aluminium-uk", "Wooting 60HE v2 · Aluminium (UK)"),
+    &kpic!("wooting-60he-plus-module-uk", "Wooting 60HE+ Module (UK)"),
+    &kpic!("wooting-80he-plus-module-split-knob-uk", "Wooting 80HE+ Module · Split & knob (UK)"),
+    &kpic!("wooting-60he-plus-alumaze60-uk", "Wooting 60HE+ · Alumaze60 (UK)"),
+    &kpic!("wooting-80he-module-uk", "Wooting 80HE Module (UK)"),
+    &kpic!("wooting-60he-v2-module-uk", "Wooting 60HE v2 Module (UK)"),
+    &kpic!("wooting-80he-plus-module-uk", "Wooting 80HE+ Module (UK)"),
+    &kpic!("logitech-g713", "Logitech G713"),
+    &kpic!("logitech-g515", "Logitech G515"),
+    &kpic!("logitech-g513", "Logitech G513"),
+    &kpic!("logitech-g413", "Logitech G413 · Silver"),
+    &kpic!("logitech-g213", "Logitech G213"),
+    &kpic!("logitech-mx-mechanical-mini", "Logitech MX Mechanical Mini"),
+    &kpic!("logitech-mx-mechanical", "Logitech MX Mechanical"),
+    &kpic!("logitech-mx-keys-mini", "Logitech MX Keys Mini"),
+    &kpic!("logitech-mx-keys", "Logitech MX Keys"),
+    &kpic!("razer-huntsman", "Razer Huntsman"),
+    &kpic!("razer-blackwidow-v4", "Razer BlackWidow V4"),
+    &kpic!("razer-blackwidow-v3", "Razer BlackWidow V3"),
+    &kpic!("razer-blackwidow", "Razer BlackWidow"),
+    &kpic!("razer-ornata-v3", "Razer Ornata V3"),
+    &kpic!("razer-ornata", "Razer Ornata"),
+    &kpic!("razer-cynosa", "Razer Cynosa"),
+    &kpic!("corsair-k55", "Corsair K55"),
+    &kpic!("steelseries-apex-7", "SteelSeries Apex 7"),
+    &kpic!("steelseries-apex-3", "SteelSeries Apex 3"),
+    &kpic!("keychron-q1", "Keychron Q1"),
+    &kpic!("keychron-k2", "Keychron K2"),
+    &kpic!("corsair-k65", "Corsair K65"),
+    &kpic!("corsair-k70", "Corsair K70"),
+    &kpic!("razer-deathstalker-v2", "Razer DeathStalker V2"),
+];
+
+/// A built-in picture by its slug.
+pub fn pic(slug: &str) -> Option<&'static Pic> {
+    PICS.iter().copied().find(|p| p.slug == slug)
+}
+
+/// Whether Windows is set to a UK keyboard, which has a taller Enter and one more key.
+fn uk_layout() -> bool {
+    static UK: OnceLock<bool> = OnceLock::new();
+    *UK.get_or_init(|| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(0) } as usize & 0xFFFF == 0x0809)
+}
+
+/// A model's picture: its UK version where there is one and Windows is set to a UK keyboard.
+fn pic_for(slug: &str, uk: bool) -> Option<&'static Pic> {
+    uk.then(|| pic(&format!("{slug}-uk"))).flatten().or_else(|| pic(slug))
+}
+
+/// A keyboard's pictures decoded and ready to draw.
+pub struct Art {
+    pub slug: String,
+    pub real: image::RgbaImage,
+    pub basic: image::RgbaImage,
+    pub plan: Plan,
+    caps_real: CapStyle,
+    caps_basic: CapStyle,
+}
+
+impl Art {
+    pub fn decode(slug: &str, real: &[u8], basic: &[u8], keys: &str) -> Result<Art, String> {
+        let plan = Plan::parse(keys)?;
+        let real = image::load_from_memory(real).map_err(|e| format!("realistic picture: {e}"))?.to_rgba8();
+        let basic = image::load_from_memory(basic).map_err(|e| format!("basic picture: {e}"))?.to_rgba8();
+        // One plan places the keys in both, so both must be the same shape.
+        let ratio = |i: &image::RgbaImage| i.width() as f32 / i.height().max(1) as f32;
+        if (ratio(&real) / ratio(&basic) - 1.0).abs() > 0.02 {
+            return Err("the realistic and basic pictures are different shapes".into());
+        }
+        let caps_real = plan.caps.unwrap_or_else(|| CapStyle::sample(&real, &plan.keys));
+        let caps_basic = plan.caps_basic.unwrap_or_else(|| CapStyle::sample(&basic, &plan.keys));
+        Ok(Art { slug: slug.to_string(), real, basic, plan, caps_real, caps_basic })
+    }
+
+    /// The picture for a look. Standard has none: Padloom draws that itself.
+    pub fn image(&self, look: KeyboardLook) -> Option<&image::RgbaImage> {
+        match look {
+            KeyboardLook::Standard => None,
+            KeyboardLook::Basic => Some(&self.basic),
+            KeyboardLook::Realistic => Some(&self.real),
+        }
+    }
+
+    pub fn caps(&self, look: KeyboardLook) -> CapStyle {
+        match look {
+            KeyboardLook::Standard => CapStyle::PLAIN,
+            KeyboardLook::Basic => self.caps_basic,
+            KeyboardLook::Realistic => self.caps_real,
+        }
+    }
+}
+
+pub struct Model {
+    pub name: &'static str,
+    /// Its maker's USB vendor IDs. None means any maker: the name alone decides.
+    vendors: &'static [u16],
+    /// Ways the keyboard's own name gives it away: each is a few lower-case words, and a name
+    /// with all of them, in any order, is this keyboard.
+    names: &'static [&'static str],
+    /// USB product IDs, where the name alone isn't enough.
+    pids: &'static [u16],
+    /// The slug of its picture.
+    pub pic: &'static str,
+}
+
+const ANY: &[u16] = &[];
+
+const fn kb(name: &'static str, vendors: &'static [u16], names: &'static [&'static str], pic: &'static str) -> Model {
+    Model { name, vendors, names, pids: &[], pic }
+}
+
+/// Names with the most words first, so a TKL or Mini is never taken for the full-size keyboard of
+/// the same family: the first model that matches wins.
+pub static MODELS: &[Model] = &[
+    kb("SteelSeries Apex Pro TKL Wireless Gen 3", &[STEELSERIES], &["apex pro tkl wireless gen 3", "apex pro tenkeyless wireless gen 3"], "steelseries-apex-pro-tkl-wireless-gen-3"),
+    kb("SteelSeries Apex Pro TKL Gen 3", &[STEELSERIES], &["apex pro tkl gen 3", "apex pro tenkeyless gen 3"], "steelseries-apex-pro-tkl-gen-3"),
+    kb("Razer Huntsman V3 Pro TKL", &[RAZER], &["huntsman v3 pro tkl", "huntsman v3 pro tenkeyless"], "razer-huntsman-v3-pro-tkl"),
+    kb("Razer Huntsman V3 Pro Mini", &[RAZER], &["huntsman v3 pro mini"], "razer-huntsman-v3-pro-mini"),
+    kb("Razer DeathStalker V2 Pro TKL", &[RAZER], &["deathstalker v2 pro tkl", "deathstalker v2 pro tenkeyless"], "razer-deathstalker-v2-pro-tkl"),
+    kb("Logitech G PRO X TKL RAPID", &[LOGITECH], &["pro x tkl rapid", "pro x tenkeyless rapid"], "logitech-g-pro-x-tkl-rapid"),
+    kb("SteelSeries Apex Pro TKL Wireless 2023", &[STEELSERIES], &["apex pro tkl wireless"], "steelseries-apex-pro-tkl-wireless-2023"),
+    kb("SteelSeries Apex Pro Gen 3", &[STEELSERIES], &["apex pro gen 3"], "steelseries-apex-pro-gen-3"),
+    kb("ASUS ROG Falchion Ace 75 HE", &[ASUS], &["falchion ace 75 he"], "asus-rog-falchion-ace-75-he"),
+    kb("ASUS ROG Strix Scope II 96 Wireless", &[ASUS], &["strix scope ii 96"], "asus-rog-strix-scope-ii-96-wireless"),
+    kb("Ducky One 2 Mini", ANY, &["ducky one 2 mini", "ducky one2 mini"], "ducky-one-2-mini"),
+    kb("Ducky One 2 SF", ANY, &["ducky one 2 sf", "ducky one2 sf"], "ducky-one-2-sf"),
+    kb("Ducky One 3 Mini", ANY, &["ducky one 3 mini", "ducky one3 mini"], "ducky-one-3-mini"),
+    kb("Ducky One 3 TKL", ANY, &["ducky one 3 tkl", "ducky one3 tkl"], "ducky-one-3-tkl"),
+    kb("Razer Huntsman V3 Pro", &[RAZER], &["huntsman v3 pro"], "razer-huntsman-v3-pro"),
+    kb("Razer Huntsman Tournament Edition", &[RAZER], &["huntsman tournament edition", "huntsman te"], "razer-huntsman-tournament-edition"),
+    kb("Razer Huntsman V2 TKL", &[RAZER], &["huntsman v2 tkl", "huntsman v2 tenkeyless"], "razer-huntsman-v2-tkl"),
+    kb("Razer BlackWidow V4 Pro", &[RAZER], &["blackwidow v4 pro"], "razer-blackwidow-v4-pro"),
+    kb("Razer BlackWidow V4 75%", &[RAZER], &["blackwidow v4 75"], "razer-blackwidow-v4-75"),
+    kb("Razer BlackWidow V3 TKL", &[RAZER], &["blackwidow v3 tkl", "blackwidow v3 tenkeyless"], "razer-blackwidow-v3-tkl"),
+    kb("Razer BlackWidow V3 Mini HyperSpeed", &[RAZER], &["blackwidow v3 mini"], "razer-blackwidow-v3-mini-hyperspeed"),
+    kb("Razer DeathStalker V2 Pro", &[RAZER], &["deathstalker v2 pro"], "razer-deathstalker-v2-pro"),
+    kb("Logitech G PRO X TKL", &[LOGITECH], &["pro x tkl", "pro x tenkeyless"], "logitech-g-pro-x-tkl"),
+    kb("Logitech G PRO X2 RAPID", &[LOGITECH], &["pro x2 rapid"], "logitech-g-pro-x2-rapid"),
+    kb("Logitech G PRO X 60", &[LOGITECH], &["pro x 60"], "logitech-g-pro-x-60"),
+    kb("Logitech G915 X LIGHTSPEED TKL", &[LOGITECH], &["g915 x tkl", "g915 x tenkeyless"], "logitech-g915-x-lightspeed-tkl"),
+    kb("Logitech G413 TKL SE", &[LOGITECH], &["g413 tkl se", "g413 tenkeyless se"], "logitech-g413-tkl-se"),
+    kb("SteelSeries Apex Pro TKL", &[STEELSERIES], &["apex pro tkl", "apex pro tenkeyless"], "steelseries-apex-pro-tkl"),
+    kb("SteelSeries Apex Pro Mini", &[STEELSERIES], &["apex pro mini"], "steelseries-apex-pro-mini"),
+    kb("SteelSeries Apex 7 TKL", &[STEELSERIES], &["apex 7 tkl", "apex 7 tenkeyless"], "steelseries-apex-7-tkl"),
+    kb("SteelSeries Apex 9 Mini", &[STEELSERIES], &["apex 9 mini"], "steelseries-apex-9-mini"),
+    kb("SteelSeries Apex 9 TKL", &[STEELSERIES], &["apex 9 tkl", "apex 9 tenkeyless"], "steelseries-apex-9-tkl"),
+    kb("HyperX Alloy Origins Core", ANY, &["alloy origins core"], "hyperx-alloy-origins-core"),
+    kb("HyperX Alloy Origins 60", ANY, &["alloy origins 60"], "hyperx-alloy-origins-60"),
+    kb("HyperX Alloy Origins 65", ANY, &["alloy origins 65"], "hyperx-alloy-origins-65"),
+    kb("HyperX Alloy FPS Pro", ANY, &["alloy fps pro"], "hyperx-alloy-fps-pro"),
+    kb("HyperX Alloy Rise 75", ANY, &["alloy rise 75"], "hyperx-alloy-rise-75"),
+    kb("Corsair K65 PRO MINI", &[CORSAIR], &["k65 pro mini"], "corsair-k65-pro-mini"),
+    kb("Corsair K70 PRO TKL", &[CORSAIR], &["k70 pro tkl", "k70 pro tenkeyless"], "corsair-k70-pro-tkl"),
+    kb("ASUS ROG Falchion Ace HFX", &[ASUS], &["falchion ace hfx"], "asus-rog-falchion-ace-hfx"),
+    kb("ASUS ROG Strix Scope II", &[ASUS], &["strix scope ii"], "asus-rog-strix-scope-ii"),
+    kb("ASUS ROG Strix Scope RX", &[ASUS], &["strix scope rx"], "asus-rog-strix-scope-rx"),
+    kb("Ducky One 3", ANY, &["ducky one 3", "ducky one3"], "ducky-one-3"),
+    kb("Pulsar PCMK 2 HE TKL", ANY, &["pcmk 2 he", "pcmk2 he"], "pulsar-pcmk-2-he-tkl"),
+    kb("Logitech MX Mechanical Mini", &[LOGITECH], &["mx mechanical mini"], "logitech-mx-mechanical-mini"),
+    kb("Logitech MX Keys Mini", &[LOGITECH], &["mx keys mini"], "logitech-mx-keys-mini"),
+    kb("Wooting Two Lekker Edition", &[WOOTING], &["two lekker"], "wooting-two-lekker"),
+    kb("Wooting Two HE", &[WOOTING], &["two he"], "wooting-two-he"),
+    kb("Wooting 60HE+", &[WOOTING], &["60he plus"], "wooting-60he-plus"),
+    kb("Wooting 60HE v2", &[WOOTING], &["60he v2"], "wooting-60he-v2"),
+    kb("Wooting 80HE+", &[WOOTING], &["80he plus"], "wooting-80he-plus"),
+    kb("Wooting 80HE TenZ Takeover", &[WOOTING], &["80he tenz"], "wooting-80he-tenz-takeover"),
+    kb("Razer Huntsman Mini", &[RAZER], &["huntsman mini"], "razer-huntsman-mini"),
+    kb("Razer Huntsman V2", &[RAZER], &["huntsman v2"], "razer-huntsman-v2"),
+    kb("Logitech G PRO", &[LOGITECH], &["pro keyboard"], "logitech-g-pro"),
+    kb("Logitech G PRO X", &[LOGITECH], &["pro x"], "logitech-g-pro-x"),
+    kb("Logitech G915 TKL", &[LOGITECH], &["g915 tkl", "g913 tkl"], "logitech-g915-tkl"),
+    kb("Logitech G915 X LIGHTSPEED", &[LOGITECH], &["g915 x"], "logitech-g915-x-lightspeed"),
+    kb("SteelSeries Apex Pro", &[STEELSERIES], &["apex pro"], "steelseries-apex-pro"),
+    kb("HyperX Alloy Origins", ANY, &["alloy origins"], "hyperx-alloy-origins"),
+    kb("HyperX Alloy Rise", ANY, &["alloy rise"], "hyperx-alloy-rise"),
+    kb("Corsair K65 RGB MINI", &[CORSAIR], &["k65 mini"], "corsair-k65-rgb-mini"),
+    kb("Corsair K65 PLUS WIRELESS", &[CORSAIR], &["k65 plus"], "corsair-k65-plus-wireless"),
+    kb("Corsair K70 RGB PRO", &[CORSAIR], &["k70 pro"], "corsair-k70-rgb-pro"),
+    kb("Corsair K70 RGB TKL", &[CORSAIR], &["k70 tkl", "k70 tenkeyless"], "corsair-k70-rgb-tkl"),
+    kb("Corsair K70 CORE", &[CORSAIR], &["k70 core"], "corsair-k70-core"),
+    kb("Corsair K70 MAX", &[CORSAIR], &["k70 max"], "corsair-k70-max"),
+    kb("ASUS ROG Falchion Ace", &[ASUS], &["falchion ace"], "asus-rog-falchion-ace"),
+    kb("ASUS ROG Falchion RX Low Profile", &[ASUS], &["falchion rx"], "asus-rog-falchion-rx-low-profile"),
+    kb("ASUS ROG Azoth Extreme", &[ASUS], &["azoth extreme"], "asus-rog-azoth-extreme"),
+    kb("Keychron Q1 HE", &[KEYCHRON], &["q1 he"], "keychron-q1-he"),
+    kb("Keychron Q1 Max", &[KEYCHRON], &["q1 max"], "keychron-q1-max"),
+    kb("Keychron Q2 Max", &[KEYCHRON], &["q2 max"], "keychron-q2-max"),
+    kb("Keychron Q3 Max", &[KEYCHRON], &["q3 max"], "keychron-q3-max"),
+    kb("Keychron Q5 Max", &[KEYCHRON], &["q5 max"], "keychron-q5-max"),
+    kb("Keychron Q6 Max", &[KEYCHRON], &["q6 max"], "keychron-q6-max"),
+    kb("Keychron K2 HE", &[KEYCHRON], &["k2 he"], "keychron-k2-he"),
+    kb("Keychron K2 Pro", &[KEYCHRON], &["k2 pro"], "keychron-k2-pro"),
+    kb("Keychron K8 Pro", &[KEYCHRON], &["k8 pro"], "keychron-k8-pro"),
+    kb("Keychron V1 Max", &[KEYCHRON], &["v1 max"], "keychron-v1-max"),
+    kb("DrunkDeer A75", ANY, &["drunkdeer a75"], "drunkdeer-a75"),
+    kb("DrunkDeer G65", ANY, &["drunkdeer g65"], "drunkdeer-g65"),
+    kb("NuPhy Air75 V2", ANY, &["air75 v2"], "nuphy-air75-v2"),
+    kb("NuPhy Air60 V2", ANY, &["air60 v2"], "nuphy-air60-v2"),
+    kb("AULA F75", ANY, &["aula f75"], "aula-f75"),
+    kb("WOBKEY Rainy75", ANY, &["rainy75", "rainy 75"], "wobkey-rainy75"),
+    kb("Glorious GMMK PRO", ANY, &["gmmk pro"], "glorious-gmmk-pro"),
+    kb("Logitech MX Mechanical", &[LOGITECH], &["mx mechanical"], "logitech-mx-mechanical"),
+    kb("Logitech MX Keys", &[LOGITECH], &["mx keys"], "logitech-mx-keys"),
+    kb("Razer BlackWidow V4", &[RAZER], &["blackwidow v4"], "razer-blackwidow-v4"),
+    kb("Razer BlackWidow V3", &[RAZER], &["blackwidow v3"], "razer-blackwidow-v3"),
+    kb("Razer Ornata V3", &[RAZER], &["ornata v3"], "razer-ornata-v3"),
+    kb("SteelSeries Apex 7", &[STEELSERIES], &["apex 7"], "steelseries-apex-7"),
+    kb("SteelSeries Apex 3", &[STEELSERIES], &["apex 3"], "steelseries-apex-3"),
+    kb("Razer DeathStalker V2", &[RAZER], &["deathstalker v2"], "razer-deathstalker-v2"),
+    kb("Wooting One", &[WOOTING], &["one"], "wooting-one"),
+    kb("Wooting Two", &[WOOTING], &["two"], "wooting-two"),
+    kb("Wooting 60HE", &[WOOTING], &["60he"], "wooting-60he"),
+    kb("Wooting 80HE", &[WOOTING], &["80he"], "wooting-80he"),
+    kb("Wooting UwU", &[WOOTING], &["uwu"], "wooting-uwu"),
+    kb("Logitech G915 LIGHTSPEED", &[LOGITECH], &["g915", "g913"], "logitech-g915-lightspeed"),
+    kb("Logitech G815", &[LOGITECH], &["g815", "g813"], "logitech-g815"),
+    kb("Logitech G715", &[LOGITECH], &["g715"], "logitech-g715"),
+    kb("Corsair K100 RGB", &[CORSAIR], &["k100"], "corsair-k100-rgb"),
+    kb("ASUS ROG Azoth", &[ASUS], &["azoth"], "asus-rog-azoth"),
+    kb("Keychron K6", &[KEYCHRON], &["k6"], "keychron-k6"),
+    kb("Endgame Gear KB65HE", ANY, &["kb65he"], "endgame-gear-kb65he"),
+    kb("MelGeek MADE68", ANY, &["made68"], "melgeek-made68"),
+    kb("MonsGeek M1W", ANY, &["m1w"], "monsgeek-m1w"),
+    kb("Akko 5075B Plus", ANY, &["5075b"], "akko-5075b-plus"),
+    kb("Logitech G713", &[LOGITECH], &["g713"], "logitech-g713"),
+    kb("Logitech G515", &[LOGITECH], &["g515"], "logitech-g515"),
+    kb("Logitech G513", &[LOGITECH], &["g513", "g512"], "logitech-g513"),
+    kb("Logitech G413", &[LOGITECH], &["g413"], "logitech-g413"),
+    kb("Logitech G213", &[LOGITECH], &["g213"], "logitech-g213"),
+    kb("Razer Huntsman", &[RAZER], &["huntsman"], "razer-huntsman"),
+    kb("Razer BlackWidow", &[RAZER], &["blackwidow"], "razer-blackwidow"),
+    kb("Razer Ornata", &[RAZER], &["ornata"], "razer-ornata"),
+    kb("Razer Cynosa", &[RAZER], &["cynosa"], "razer-cynosa"),
+    kb("Corsair K55", &[CORSAIR], &["k55"], "corsair-k55"),
+    kb("Keychron Q1", &[KEYCHRON], &["q1"], "keychron-q1"),
+    kb("Keychron K2", &[KEYCHRON], &["k2"], "keychron-k2"),
+    kb("Corsair K65", &[CORSAIR], &["k65"], "corsair-k65"),
+    kb("Corsair K70", &[CORSAIR], &["k70"], "corsair-k70"),
+];
+
+/// A name as words: lower case, with "+" spelt out so a 60HE+ isn't taken for a 60HE.
+fn words(name: &str) -> Vec<String> {
+    normalise(&name.replace('+', " plus ")).split_whitespace().map(str::to_string).collect()
+}
+
+/// The model of a keyboard, from its maker, product ID and the name it gives itself.
+pub fn find(vendor: u16, pid: u16, name: &str) -> Option<&'static Model> {
+    let of_vendor = || MODELS.iter().filter(move |m| m.vendors.is_empty() || m.vendors.contains(&vendor));
+    if let Some(m) = of_vendor().find(|m| m.pids.contains(&pid)) {
+        return Some(m);
+    }
+    let have = words(name);
+    of_vendor().find(|m| m.names.iter().any(|n| n.split(' ').all(|w| have.iter().any(|h| h == w))))
+}
+
+// ---- What is connected ----
+
+struct Found {
+    /// The device path it was found on.
+    key: String,
+    name: String,
+    model: Option<&'static Model>,
+}
+
+static FOUND: Mutex<Vec<Found>> = Mutex::new(Vec::new());
+/// Maker and product ID (as one number) of the keyboard a key was last pressed on.
+static LAST_USED: AtomicU32 = AtomicU32::new(0);
+static LOOK: AtomicU8 = AtomicU8::new(2);
+
+fn found() -> std::sync::MutexGuard<'static, Vec<Found>> {
+    FOUND.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Tells this module about a keyboard found some other way (a Logitech one behind a receiver,
+/// which only gives its name over the receiver's own channel).
+pub fn offer(key: &str, vendor: u16, name: &str) {
+    let mut f = found();
+    f.retain(|x| x.key != key);
+    f.push(Found { key: key.to_string(), name: name.to_string(), model: find(vendor, 0, name) });
+}
+
+/// Forgets what was found on a device path that has gone.
+pub fn forget(key: &str) {
+    found().retain(|f| f.key != key);
+}
+
+/// How keyboards are shown (the setting on the Keyboard & mouse page).
+pub fn look() -> KeyboardLook {
+    match LOOK.load(Ordering::Relaxed) {
+        0 => KeyboardLook::Standard,
+        1 => KeyboardLook::Basic,
+        _ => KeyboardLook::Realistic,
+    }
+}
+
+pub fn set_look(look: KeyboardLook) {
+    LOOK.store(look as u8, Ordering::Relaxed);
+}
+
+/// Dev aid: PADLOOM_SNAPSHOT_KEYBOARD=<name> acts as if that keyboard is plugged in.
+fn forced() -> Option<&'static Model> {
+    static FORCED: OnceLock<Option<&'static Model>> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let name = std::env::var("PADLOOM_SNAPSHOT_KEYBOARD").ok()?;
+        MODELS.iter().find(|m| normalise(m.name).contains(&normalise(&name)))
+    })
+}
+
+/// The found keyboard typed on last, when more than one is connected; else the last known one.
+fn pick(f: &[Found]) -> Option<&Found> {
+    let last = LAST_USED.load(Ordering::Relaxed);
+    let used = |x: &&Found| last != 0 && ids(&x.key).is_some_and(|(v, p)| (v as u32) << 16 | p as u32 == last);
+    f.iter().find(|x| x.model.is_some() && used(x)).or_else(|| f.iter().rev().find(|x| x.model.is_some())).or_else(|| f.iter().find(used))
+}
+
+/// The connected keyboard's model, when it is a known one.
+pub fn current() -> Option<&'static Model> {
+    forced().or_else(|| pick(&found()).and_then(|x| x.model))
+}
+
+/// The connected keyboard's name, whether it is a known model, and whether its pictures are in.
+pub fn detected() -> Option<(String, bool, bool)> {
+    if let Some(m) = forced() {
+        return Some((m.name.to_string(), true, pic(m.pic).is_some()));
+    }
+    let f = found();
+    let x = pick(&f)?;
+    Some((x.model.map_or(x.name.clone(), |m| m.name.to_string()), x.model.is_some(), x.model.is_some_and(|m| pic(m.pic).is_some())))
+}
+
+/// The keyboard picked by hand on the Keyboard & mouse page; empty leaves it to what is connected.
+static CHOICE: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_choice(slug: &str) {
+    let mut c = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
+    if *c != slug {
+        *c = slug.to_string();
+    }
+}
+
+/// The picture in use: the one picked by hand, else the connected keyboard's.
+pub fn shown() -> Option<&'static Pic> {
+    let chosen = pic(&CHOICE.lock().unwrap_or_else(|e| e.into_inner()));
+    chosen.or_else(|| current().and_then(|m| pic_for(m.pic, uk_layout())))
+}
+
+/// Dev aid: PADLOOM_KEYBOARD_PIC=<folder>\<slug> shows the pictures `<slug>.png`,
+/// `<slug>.basic.png` and `<slug>.keys.json` from that folder, whatever is plugged in. This is
+/// how new pictures are tried before they are built in.
+fn dev_art() -> Option<Arc<Art>> {
+    static DEV: OnceLock<Option<Arc<Art>>> = OnceLock::new();
+    DEV.get_or_init(|| {
+        let stem = std::env::var("PADLOOM_KEYBOARD_PIC").ok()?;
+        let read = |ext: &str| std::fs::read(format!("{stem}{ext}")).map_err(|e| format!("{stem}{ext}: {e}"));
+        let art = (|| Art::decode(stem.rsplit(['\\', '/']).next().unwrap_or("dev"), &read(".png")?, &read(".basic.png")?, &String::from_utf8_lossy(&read(".keys.json")?)))();
+        match art {
+            Ok(a) => Some(Arc::new(a)),
+            Err(e) => {
+                eprintln!("PADLOOM_KEYBOARD_PIC: {e}");
+                None
+            }
+        }
+    })
+    .clone()
+}
+
+fn art_of(pic: &'static Pic) -> Option<Arc<Art>> {
+    static CACHE: Mutex<Vec<(&'static str, Option<Arc<Art>>)>> = Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, art)) = cache.iter().find(|(slug, _)| *slug == pic.slug) {
+        return art.clone();
+    }
+    let art = Art::decode(pic.slug, pic.real, pic.basic, pic.keys).ok().map(Arc::new);
+    // Only a few are ever looked at; the rest stay as they are in the app.
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((pic.slug, art.clone()));
+    art
+}
+
+/// The pictures of the keyboard in use, when there are any.
+pub fn art() -> Option<Arc<Art>> {
+    dev_art().or_else(|| shown().and_then(art_of))
+}
+
+/// How Padloom should draw keycaps right now: like the connected keyboard's, in the chosen look.
+pub fn cap_style() -> CapStyle {
+    let look = look();
+    if look == KeyboardLook::Standard {
+        return CapStyle::PLAIN;
+    }
+    art().map_or(CapStyle::PLAIN, |a| a.caps(look))
+}
+
+/// Starts looking for keyboards in the background. Safe to call every frame.
+pub fn start() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        let _ = std::thread::Builder::new().name("padloom-keyboards".into()).spawn(scan);
+        let _ = std::thread::Builder::new().name("padloom-keyboard-used".into()).spawn(watch_use);
+    });
+}
+
+fn scan() {
+    let mut known: HashSet<String> = HashSet::new();
+    loop {
+        let paths = hid_paths();
+        known.retain(|k| paths.contains(k));
+        // Keyboards offered from elsewhere are dropped by whoever offered them.
+        found().retain(|f| paths.contains(&f.key));
+        for path in &paths {
+            if known.contains(path) {
+                continue;
+            }
+            let (Some((vid, pid)), Some(info)) = (ids(path), probe(path)) else { continue };
+            known.insert(path.clone());
+            // The keyboard collection itself (usage page 1, usage 6). A receiver calls itself
+            // "USB Receiver"; what is paired with it is offered by the mouse module.
+            // Many mice say they are keyboards too, for their extra buttons.
+            if info.usage_page == 1 && info.usage == 6 && !info.product.is_empty() && crate::mice::find(vid, pid, &info.product).is_none() {
+                let model = find(vid, pid, &info.product);
+                let mut f = found();
+                if !f.iter().any(|x| x.key == *path) {
+                    f.push(Found { key: path.clone(), name: info.product, model });
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// Windows says which keyboard each key press came from; that is how two connected keyboards
+/// (or a keyboard and a mouse that also calls itself one) are told apart.
+fn watch_use() {
+    use windows_sys::Win32::Foundation::*;
+    use windows_sys::Win32::UI::Input::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if msg == WM_INPUT {
+            let mut header: RAWINPUTHEADER = unsafe { std::mem::zeroed() };
+            let mut size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+            let got = unsafe { GetRawInputData(l as _, RID_HEADER, &mut header as *mut _ as _, &mut size, size) };
+            // Keys Padloom sends itself come from no device at all.
+            if got == size && !header.hDevice.is_null() {
+                // Looking a keyboard up by name is slow; each one is only looked up once.
+                thread_local!(static SEEN: std::cell::RefCell<Vec<(isize, u32)>> = const { std::cell::RefCell::new(Vec::new()) });
+                let device = header.hDevice as isize;
+                let id = SEEN.with(|seen| {
+                    let mut seen = seen.borrow_mut();
+                    if let Some((_, id)) = seen.iter().find(|(d, _)| *d == device) {
+                        return *id;
+                    }
+                    let mut name = [0u16; 512];
+                    let mut len = name.len() as u32;
+                    let n = unsafe { GetRawInputDeviceInfoW(header.hDevice, RIDI_DEVICENAME, name.as_mut_ptr() as _, &mut len) };
+                    let path = if n > 0 && (n as usize) <= name.len() { String::from_utf16_lossy(&name[..n as usize]) } else { String::new() };
+                    let id = ids(&path).map_or(0, |(v, p)| (v as u32) << 16 | p as u32);
+                    if seen.len() > 64 {
+                        seen.clear();
+                    }
+                    seen.push((device, id));
+                    id
+                });
+                if id != 0 {
+                    LAST_USED.store(id, Ordering::Relaxed);
+                }
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+    unsafe {
+        // A hidden message-only window of a ready-made class, with our own message handler.
+        let class = crate::platform::wide("STATIC");
+        let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        if hwnd.is_null() {
+            return;
+        }
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as *const () as usize as isize);
+        // Keyboards (usage page 1, usage 6), also while another window is in front.
+        let want = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
+        if RegisterRawInputDevices(&want, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboards_are_known_by_name() {
+        let name = |v, n: &str| find(v, 0, n).map(|m| m.name);
+        assert_eq!(name(LOGITECH, "G915 TKL LIGHTSPEED Wireless RGB Mechanical Gaming Keyboard"), Some("Logitech G915 TKL"));
+        assert_eq!(name(LOGITECH, "G915 WIRELESS RGB MECHANICAL GAMING KEYBOARD"), Some("Logitech G915 LIGHTSPEED"));
+        assert_eq!(name(LOGITECH, "G915 X LIGHTSPEED TKL"), Some("Logitech G915 X LIGHTSPEED TKL"));
+        assert_eq!(name(LOGITECH, "PRO X TKL"), Some("Logitech G PRO X TKL"));
+        assert_eq!(name(LOGITECH, "PRO X TKL Gaming Keyboard"), Some("Logitech G PRO X TKL"));
+        assert_eq!(name(RAZER, "Razer Huntsman V3 Pro Tenkeyless"), Some("Razer Huntsman V3 Pro TKL"));
+        assert_eq!(name(RAZER, "Razer Huntsman V3 Pro"), Some("Razer Huntsman V3 Pro"));
+        assert_eq!(name(RAZER, "Razer BlackWidow V4 75%"), Some("Razer BlackWidow V4 75%"));
+        // A plus is part of the name, and so is what comes in brackets after it.
+        assert_eq!(name(WOOTING, "Wooting 60HE+"), Some("Wooting 60HE+"));
+        assert_eq!(name(WOOTING, "Wooting 60HE (ARM)"), Some("Wooting 60HE"));
+        assert_eq!(name(WOOTING, "Wooting 60HE v2"), Some("Wooting 60HE v2"));
+        assert_eq!(name(WOOTING, "Wooting Two HE"), Some("Wooting Two HE"));
+        // Makers Padloom has no ID for are known by name alone.
+        assert_eq!(name(0x1234, "HyperX Alloy Origins Core"), Some("HyperX Alloy Origins Core"));
+        // Another maker's keyboard with a familiar name, a mouse, and nothing at all.
+        assert_eq!(name(CORSAIR, "G915"), None);
+        assert_eq!(name(LOGITECH, "G502 X"), None);
+        assert_eq!(name(LOGITECH, "PRO X SUPERLIGHT 2"), Some("Logitech G PRO X"), "told apart from mice where keyboards are looked for");
+        assert_eq!(name(RAZER, ""), None);
+        // Every model is found by each of its own names, not hidden behind an earlier one, and
+        // has a picture.
+        for m in MODELS {
+            for n in m.names {
+                assert_eq!(find(m.vendors.first().copied().unwrap_or(0), 0, n).map(|f| f.name), Some(m.name), "{n}");
+            }
+            assert!(pic(m.pic).is_some(), "{} has no picture", m.name);
+        }
+    }
+
+    #[test]
+    fn a_uk_keyboard_gets_its_uk_picture() {
+        assert_eq!(pic_for("wooting-60he", true).map(|p| p.slug), Some("wooting-60he-uk"));
+        assert_eq!(pic_for("wooting-60he", false).map(|p| p.slug), Some("wooting-60he"));
+        // No UK version drawn: the ordinary one.
+        assert_eq!(pic_for("razer-huntsman-mini", true).map(|p| p.slug), Some("razer-huntsman-mini"));
+        assert!(pic_for("no-such-keyboard", true).is_none());
+    }
+
+    fn sample_plan() -> &'static str {
+        r#"{"keys":[
+            {"vk":65,"x":0.10,"y":0.20,"w":0.20,"h":0.50},
+            {"vk":83,"x":0.40,"y":0.20,"w":0.20,"h":0.50},
+            {"vk":0,"x":0.70,"y":0.20,"w":0.20,"h":0.50},
+            {"vk":68,"x":0.90,"y":0.20,"w":0.20,"h":0.50}],
+          "caps_basic":{"body":[10,20,30],"round":9.0}}"#
+    }
+
+    #[test]
+    fn a_plan_places_keys_and_drops_bad_ones() {
+        let plan = Plan::parse(sample_plan()).unwrap();
+        // The key with no code and the one hanging off the picture are gone.
+        assert_eq!(plan.keys.iter().map(|k| k.vk).collect::<Vec<_>>(), [65, 83]);
+        // A style may give only what differs; nonsense is brought back into range.
+        let caps = plan.caps_basic.unwrap();
+        assert_eq!((caps.body, caps.label, caps.round), ([10, 20, 30], CapStyle::PLAIN.label, 0.5));
+        assert!(plan.caps.is_none());
+        assert!(Plan::parse(r#"{"keys":[]}"#).is_err() && Plan::parse("not json").is_err());
+    }
+
+    fn png(img: &image::RgbaImage) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// A 200 x 100 board with the two keys of `sample_plan`, each with a small legend.
+    fn board(cap: [u8; 3], legend: [u8; 3]) -> image::RgbaImage {
+        let mut img = image::RgbaImage::from_pixel(200, 100, image::Rgba([12, 12, 14, 255]));
+        for x0 in [20u32, 80] {
+            for y in 20..70 {
+                for x in x0..x0 + 40 {
+                    let print = (40..50).contains(&y) && (x0 + 14..x0 + 26).contains(&x);
+                    let c = if print { legend } else { cap };
+                    img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn keycap_style_is_read_off_the_picture() {
+        let plan = Plan::parse(sample_plan()).unwrap();
+        // Dark caps with light print, and the other way round.
+        let dark = CapStyle::sample(&board([40, 42, 48], [240, 240, 240]), &plan.keys);
+        assert_eq!((dark.body, dark.label), ([40, 42, 48], [240, 240, 240]));
+        let light = CapStyle::sample(&board([230, 230, 226], [30, 60, 200]), &plan.keys);
+        assert_eq!((light.body, light.label), ([230, 230, 226], [30, 60, 200]));
+        // Blank caps still get a legend that reads.
+        let blank = CapStyle::sample(&board([240, 240, 240], [240, 240, 240]), &plan.keys);
+        assert_eq!((blank.body, blank.label), ([240, 240, 240], [30, 30, 34]));
+        assert_eq!(CapStyle::sample(&image::RgbaImage::new(4, 4), &plan.keys), CapStyle::PLAIN);
+    }
+
+    #[test]
+    fn pictures_decode_into_both_looks() {
+        let (real, basic) = (board([200, 40, 40], [255, 255, 255]), board([60, 60, 66], [200, 200, 200]));
+        let art = Art::decode("test", &png(&real), &png(&basic), sample_plan()).unwrap();
+        assert!(art.image(KeyboardLook::Standard).is_none() && art.image(KeyboardLook::Basic).is_some());
+        // The realistic style is read off its picture; the basic one was given in the plan.
+        assert_eq!(art.caps(KeyboardLook::Realistic).body, [200, 40, 40]);
+        assert_eq!(art.caps(KeyboardLook::Basic).body, [10, 20, 30]);
+        assert_eq!(art.caps(KeyboardLook::Standard), CapStyle::PLAIN);
+        // Two pictures of different shapes can't share one plan.
+        let tall = image::RgbaImage::from_pixel(100, 100, image::Rgba([0, 0, 0, 255]));
+        assert!(Art::decode("test", &png(&real), &png(&tall), sample_plan()).is_err());
+        assert!(Art::decode("test", b"nope", &png(&basic), sample_plan()).is_err());
+    }
+
+    #[test]
+    fn every_built_in_keyboard_picture_is_sound() {
+        let size = |png: &[u8]| image::ImageReader::new(std::io::Cursor::new(png)).with_guessed_format().unwrap().into_dimensions().unwrap();
+        let mut slugs = HashSet::new();
+        for (i, pic) in PICS.iter().enumerate() {
+            assert!(slugs.insert(pic.slug), "{} twice", pic.slug);
+            // One plan places the keys in both pictures.
+            assert_eq!(size(pic.real), size(pic.basic), "{}", pic.slug);
+            let plan = Plan::parse(pic.keys).unwrap_or_else(|e| panic!("{}: {e}", pic.slug));
+            let raw: serde_json::Value = serde_json::from_str(pic.keys).unwrap();
+            assert_eq!(plan.keys.len(), raw["keys"].as_array().unwrap().len(), "{}: a key was dropped", pic.slug);
+            assert!(plan.caps.is_some() && plan.caps_basic.is_some(), "{}", pic.slug);
+            // A keypad has a handful of keys; anything else has the keys every game uses.
+            if plan.keys.len() > 20 {
+                for vk in [0x1B, 0x0D, 0x20, 0x41, 0x57, 0x53, 0x44] {
+                    assert!(plan.keys.iter().any(|k| k.vk == vk), "{}: no key {vk:#x}", pic.slug);
+                }
+            }
+            // Only Enter comes in two pieces (a UK Enter) or twice (the number pad's).
+            let mut seen = HashSet::new();
+            for k in &plan.keys {
+                assert!(seen.insert(k.vk) || k.vk == 0x0D, "{}: key {:#x} twice", pic.slug, k.vk);
+            }
+            // Decoding every picture takes a while; a spread of them is enough here.
+            if i % 16 == 0 {
+                Art::decode(pic.slug, pic.real, pic.basic, pic.keys).unwrap_or_else(|e| panic!("{}: {e}", pic.slug));
+            }
+        }
+    }
+}

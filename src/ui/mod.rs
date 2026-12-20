@@ -1543,6 +1543,8 @@ impl eframe::App for App {
         crate::design::set_active(cfg.design_on.then_some(&cfg.design));
         cfg.learn_games(&status.games);
         crate::mice::set_design(cfg.mouse_design);
+        crate::keyboards::set_look(cfg.keyboard_look);
+        crate::keyboards::set_choice(&cfg.keyboard_pic);
         self.title_bar(ctx);
         self.sidebar(ctx, &mut cfg, &status);
         self.page_fade(ctx);

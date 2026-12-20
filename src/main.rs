@@ -12,6 +12,7 @@ mod hidhide;
 mod hidpad;
 mod icon;
 mod kbm;
+mod keyboards;
 mod scripts;
 mod keys;
 mod lighting;
