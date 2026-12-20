@@ -245,13 +245,7 @@ impl App {
                 let log = scripts::log(&list[sel].name);
                 if !log.is_empty() {
                     ui.add_space(6.0);
-                    section_title(ui, "Output");
-                    egui::ScrollArea::vertical().id_salt("script-log").max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
-                        for l in &log {
-                            let col = if l.starts_with("Error") { Color32::from_rgb(240, 110, 110) } else { pal().muted };
-                            ui.label(RichText::new(l).monospace().size(12.0).color(col));
-                        }
-                    });
+                    console(ui, &log);
                 }
                 if running {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -280,4 +274,47 @@ impl App {
 /// Text on the clipboard.
 fn arboard_text() -> Result<String, ()> {
     crate::platform::clipboard_text().ok_or(())
+}
+
+/// A script's output: the full width of the card, with text that can be selected by dragging
+/// (the list follows the pointer past its top or bottom edge) and copied.
+fn console(ui: &mut egui::Ui, log: &[String]) {
+    let text = log.join("\n");
+    ui.horizontal(|ui| {
+        section_title(ui, "Output");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(ghost_button("Copy all")).on_hover_text("Copies every line. To copy part of it, drag over the lines and press Ctrl+C.").clicked() {
+                ui.ctx().copy_text(text.clone());
+            }
+            ui.label(RichText::new(format!("{} lines", log.len())).size(12.0).color(pal().faint));
+        });
+    });
+    let (plain, error) = (pal().muted, Color32::from_rgb(240, 110, 110));
+    let mut layouter = move |ui: &egui::Ui, text: &str, wrap: f32| {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = wrap;
+        let font = egui::FontId::monospace(12.0);
+        for line in text.split_inclusive('\n') {
+            let colour = if line.starts_with("Error") { error } else { plain };
+            job.append(line, 0.0, egui::TextFormat::simple(font.clone(), colour));
+        }
+        ui.fonts(|f| f.layout_job(job))
+    };
+    egui::Frame::none().fill(pal().inset).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical().id_salt("script-log").max_height(220.0).auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| {
+            let view = ui.clip_rect();
+            // Read-only: it can be selected and copied, not typed in.
+            let mut shown: &str = &text;
+            let out = egui::TextEdit::multiline(&mut shown).id_salt("script-log-text").frame(false).desired_width(f32::INFINITY).desired_rows(1).layouter(&mut layouter).show(ui);
+            // Dragging a selection past the top or bottom edge scrolls on, faster the further out.
+            if let Some(at) = out.response.interact_pointer_pos().filter(|_| out.response.dragged()) {
+                let past = if at.y < view.top() { view.top() - at.y } else if at.y > view.bottom() { view.bottom() - at.y } else { 0.0 };
+                if past != 0.0 {
+                    ui.scroll_with_delta(vec2(0.0, past.clamp(-60.0, 60.0) * 0.5));
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    });
 }

@@ -363,6 +363,11 @@ pub fn is_running(name: &str) -> bool {
 }
 
 pub fn log(name: &str) -> Vec<String> {
+    // Dev aid: PADLOOM_SNAPSHOT_LOG=<lines> shows that many lines of made-up output.
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("PADLOOM_SNAPSHOT_LOG").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return (1..=n).map(|i| if i % 7 == 0 { format!("Error: line {i}: something went wrong") } else { format!("dokkaebi | Primary | key:capslock | line {i} of made-up output that is long enough to show the width") }).collect();
+    }
     LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(name).cloned()).unwrap_or_default()
 }
 
@@ -370,11 +375,14 @@ pub(crate) fn pad_snapshot() -> Option<PadSnapshot> {
     *PAD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How much of a script's output is kept: the newest lines.
+const LOG_LINES: usize = 1000;
+
 fn push_log(name: &str, line: String) {
     let mut g = LOGS.lock().unwrap_or_else(|e| e.into_inner());
     let v = g.get_or_insert_with(HashMap::new).entry(name.to_string()).or_default();
     v.push(line);
-    if v.len() > 200 {
+    if v.len() > LOG_LINES {
         v.drain(..v.len() - 200);
     }
 }
