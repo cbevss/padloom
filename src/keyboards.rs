@@ -574,8 +574,6 @@ pub struct Model {
     /// Ways the keyboard's own name gives it away: each is a few lower-case words, and a name
     /// with all of them, in any order, is this keyboard.
     names: &'static [&'static str],
-    /// USB product IDs, where the name alone isn't enough.
-    pids: &'static [u16],
     /// The slug of its picture.
     pub pic: &'static str,
 }
@@ -583,7 +581,7 @@ pub struct Model {
 const ANY: &[u16] = &[];
 
 const fn kb(name: &'static str, vendors: &'static [u16], names: &'static [&'static str], pic: &'static str) -> Model {
-    Model { name, vendors, names, pids: &[], pic }
+    Model { name, vendors, names, pic }
 }
 
 /// Names with the most words first, so a TKL or Mini is never taken for the full-size keyboard of
@@ -902,6 +900,13 @@ pub static MODELS: &[Model] = &[
     kb("Redragon K771", ANY, &["k771"], "redragon-k771"),
 ];
 
+/// Keyboards whose own name says nothing, by maker and product ID, each learnt from a report
+/// sent from Padloom: the IDs and the picture's slug.
+static BY_ID: &[(u16, u16, &str)] = &[
+    // Redragon Draconic Pro K530 ("Gaming KB").
+    (0x258A, 0x0049, "redragon-k530"),
+];
+
 /// A name as words: lower case, with "+" spelt out so a 60HE+ isn't taken for a 60HE.
 fn words(name: &str) -> Vec<String> {
     normalise(&name.replace('+', " plus ")).split_whitespace().map(str::to_string).collect()
@@ -910,8 +915,9 @@ fn words(name: &str) -> Vec<String> {
 /// The model of a keyboard, from its maker, product ID and the name it gives itself.
 pub fn find(vendor: u16, pid: u16, name: &str) -> Option<&'static Model> {
     let of_vendor = || MODELS.iter().filter(move |m| m.vendors.is_empty() || m.vendors.contains(&vendor));
-    if let Some(m) = of_vendor().find(|m| m.pids.contains(&pid)) {
-        return Some(m);
+    // A keyboard that only calls itself something like "Gaming KB" is known by its IDs.
+    if let Some((_, _, slug)) = BY_ID.iter().find(|(v, p, _)| (*v, *p) == (vendor, pid)) {
+        return MODELS.iter().find(|m| m.pic == *slug);
     }
     let have = words(name);
     of_vendor().find(|m| m.names.iter().any(|n| n.split(' ').all(|w| have.iter().any(|h| h == w))))
@@ -974,7 +980,8 @@ fn forced() -> Option<&'static Model> {
 fn pick(f: &[Found]) -> Option<&Found> {
     let last = LAST_USED.load(Ordering::Relaxed);
     let used = |x: &&Found| last != 0 && ids(&x.key).is_some_and(|(v, p)| (v as u32) << 16 | p as u32 == last);
-    f.iter().find(|x| x.model.is_some() && used(x)).or_else(|| f.iter().rev().find(|x| x.model.is_some())).or_else(|| f.iter().find(used))
+    // A keyboard Padloom doesn't know is still named, so it can be picked by hand or reported.
+    f.iter().find(|x| x.model.is_some() && used(x)).or_else(|| f.iter().rev().find(|x| x.model.is_some())).or_else(|| f.iter().find(used)).or(f.last())
 }
 
 /// The connected keyboard's model, when it is a known one.
@@ -1186,6 +1193,13 @@ mod tests {
         assert_eq!(name(0x258A, "Redragon Horus"), None);
         assert_eq!(name(0x258A, "Redragon Horus K621"), Some("Redragon Horus K621"));
         assert_eq!(name(0x258A, "USB Gaming Keyboard"), None);
+        // One that only says "Gaming KB" is known by its IDs, and only by both of them.
+        assert_eq!(find(0x258A, 0x0049, "Gaming KB").map(|m| m.name), Some("Redragon Draconic K530"));
+        assert_eq!(find(0x258A, 0x0050, "Gaming KB").map(|m| m.name), None);
+        assert_eq!(find(0x046D, 0x0049, "Gaming KB").map(|m| m.name), None);
+        for (_, _, slug) in BY_ID {
+            assert!(MODELS.iter().any(|m| m.pic == *slug), "{slug}");
+        }
         assert_eq!(name(STEELSERIES, "SteelSeries Apex Pro"), Some("SteelSeries Apex Pro"));
         // Another maker's keyboard with a familiar name, a mouse, and nothing at all.
         assert_eq!(name(CORSAIR, "G915"), None);
