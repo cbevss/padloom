@@ -163,6 +163,44 @@ pub fn aspect_page(size: KbmSize) -> f32 {
     (w + mouse_units(h)) / h
 }
 
+/// Keys a picture's plan gives as two boxes, one on top of the other, for one keycap (a UK Enter
+/// is an upside-down L): the upper and lower box of each. A number pad's Enter is the same key to
+/// Windows but sits apart, so it stays a key of its own.
+fn joined(keys: &[crate::keyboards::KeyRect]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, a) in keys.iter().enumerate() {
+        for (j, b) in keys.iter().enumerate().skip(i + 1) {
+            let taken = out.iter().any(|(t, l)| [*t, *l].contains(&i) || [*t, *l].contains(&j));
+            // Stacked: one ends where the other starts, and they share some width.
+            let (top, low, ti, li) = if a.y <= b.y { (a, b, i, j) } else { (b, a, j, i) };
+            let stacked = (top.y + top.h - low.y).abs() < 0.02 && top.x < low.x + low.w && low.x < top.x + top.w;
+            if a.vk == b.vk && !taken && stacked {
+                out.push((ti, li));
+            }
+        }
+    }
+    out
+}
+
+/// Two stacked boxes as one shape: the boxes meeting exactly, and the outline around both.
+fn join(top: Rect, low: Rect) -> (Rect, Rect, Vec<egui::Pos2>) {
+    let mid = (top.bottom() + low.top()) / 2.0;
+    // Edges that are meant to line up do, so the outline has no tiny steps.
+    let snap = |a: f32, b: f32| if (a - b).abs() < 1.5 { a } else { b };
+    let low = Rect::from_min_max(pos2(snap(top.left(), low.left()), mid), pos2(snap(top.right(), low.right()), low.bottom()));
+    let top = Rect::from_min_max(top.min, pos2(top.right(), mid));
+    let mut outline = vec![top.left_top(), top.right_top(), top.right_bottom(), low.right_top(), low.right_bottom(), low.left_bottom(), low.left_top(), top.left_bottom()];
+    outline.dedup_by(|a, b| a.distance(*b) < 0.5);
+    // A point halfway down a straight side is no corner.
+    for i in (0..outline.len()).rev() {
+        let (before, after) = (outline[(i + outline.len() - 1) % outline.len()], outline[(i + 1) % outline.len()]);
+        if (before.x == outline[i].x && after.x == outline[i].x) || (before.y == outline[i].y && after.y == outline[i].y) {
+            outline.remove(i);
+        }
+    }
+    (top, low, outline)
+}
+
 /// A keyboard picture as a texture, made once for each look.
 fn keyboard_tex(ctx: &egui::Context, art: &Art, look: KeyboardLook) -> Option<egui::TextureHandle> {
     type Cache = std::collections::HashMap<(String, u8), egui::TextureHandle>;
@@ -462,9 +500,13 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
     let p = ui.painter_at(rect);
     let mut clicked = None;
     // Marks a pickable spot: hover, bound and selected outlines, and the click itself.
-    let mut spot = |r: Rect, vk: u16, salt: usize, round: f32, shape: Option<Vec<egui::Pos2>>| {
+    // `more` is the other piece of a key that comes in two boxes (a UK Enter).
+    let mut spot = |r: Rect, more: Option<Rect>, vk: u16, salt: usize, round: f32, shape: Option<Vec<egui::Pos2>>| {
         let Some(pick) = pick else { return };
-        let resp = ui.interact(r, ui.id().with(("kbm-key", salt)), egui::Sense::click());
+        let mut resp = ui.interact(r, ui.id().with(("kbm-key", salt)), egui::Sense::click());
+        if let Some(more) = more {
+            resp = resp.union(ui.interact(more, ui.id().with(("kbm-key-more", salt)), egui::Sense::click()));
+        }
         if resp.clicked() {
             clicked = Some(vk);
         }
@@ -496,22 +538,43 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
             if let Some(tex) = keyboard_tex(ui.ctx(), art, *look) {
                 p.image(tex.id(), board, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
+            let place = |k: &crate::keyboards::KeyRect| Rect::from_min_size(pos2(board.left() + k.x * board.width(), board.top() + k.y * board.height()), vec2(k.w * board.width(), k.h * board.height()));
+            let pairs = joined(&art.plan.keys);
             for (i, k) in art.plan.keys.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(board.left() + k.x * board.width(), board.top() + k.y * board.height()), vec2(k.w * board.width(), k.h * board.height()));
-                let round = r.width().min(r.height()) * 0.16;
-                if down(k.vk) {
-                    // See-through, so what is printed on the key still shows.
-                    p.rect_filled(r.expand(round * 0.4), Rounding::same(round * 1.3), glow.gamma_multiply(0.22));
-                    p.rect(r, Rounding::same(round), glow.gamma_multiply(0.6), Stroke::new(1.5_f32, glow));
+                // The lower piece of a two-box key is drawn with its upper piece.
+                if pairs.iter().any(|(_, low)| *low == i) {
+                    continue;
                 }
-                spot(r, k.vk, i, round, None);
+                let r = place(k);
+                let round = r.width().min(r.height()) * 0.16;
+                let lower = pairs.iter().find(|(top, _)| *top == i).map(|(_, low)| place(&art.plan.keys[*low]));
+                match lower {
+                    Some(low) => {
+                        // One key in two boxes: lit, outlined and clicked as the one shape it is.
+                        let (top, low, outline) = join(r, low);
+                        if down(k.vk) {
+                            p.rect_filled(top, Rounding::ZERO, glow.gamma_multiply(0.6));
+                            p.rect_filled(low, Rounding::ZERO, glow.gamma_multiply(0.6));
+                            p.add(egui::Shape::closed_line(outline.clone(), Stroke::new(1.5_f32, glow)));
+                        }
+                        spot(top, Some(low), k.vk, i, round, Some(outline));
+                    }
+                    None => {
+                        if down(k.vk) {
+                            // See-through, so what is printed on the key still shows.
+                            p.rect_filled(r.expand(round * 0.4), Rounding::same(round * 1.3), glow.gamma_multiply(0.22));
+                            p.rect(r, Rounding::same(round), glow.gamma_multiply(0.6), Stroke::new(1.5_f32, glow));
+                        }
+                        spot(r, None, k.vk, i, round, None);
+                    }
+                }
             }
         }
         None => {
             for (i, k) in keys.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(origin.x + k.x * unit, origin.y + k.y * unit), vec2(unit * k.w, unit * k.h));
                 cap(&p, r, k.label, down(k.vk), glow, unit, &style);
-                spot(r.shrink(unit * style.gap), k.vk, i, unit * style.round, None);
+                spot(r.shrink(unit * style.gap), None, k.vk, i, unit * style.round, None);
             }
         }
     }
@@ -639,5 +702,27 @@ mod tests {
                 assert!(codes.contains(&k.vk), "{} is missing from the full-size layout", k.label);
             }
         }
+    }
+
+    #[test]
+    fn a_two_box_enter_is_one_key_on_every_keyboard() {
+        use crate::keyboards::{Plan, PICS};
+        let mut uk = 0;
+        for pic in PICS {
+            let plan = Plan::parse(pic.keys).unwrap();
+            let pairs = joined(&plan.keys);
+            // Only ever Enter, and at most one such key on a keyboard.
+            assert!(pairs.len() <= 1 && pairs.iter().all(|(t, l)| plan.keys[*t].vk == 0x0D && plan.keys[*l].vk == 0x0D), "{}", pic.slug);
+            assert_eq!(pairs.len() == 1, pic.slug.ends_with("-uk"), "{}", pic.slug);
+            // Once joined, no two spots for the same key touch each other.
+            let left: Vec<_> = plan.keys.iter().enumerate().filter(|(i, k)| k.vk == 0x0D && !pairs.iter().any(|(_, l)| l == i)).collect();
+            assert!(left.len() <= 2, "{}: Enter and a number pad's Enter at most", pic.slug);
+            uk += pairs.len();
+        }
+        assert_eq!(uk, 22);
+        // The outline of an L: six corners, going round both boxes.
+        let (top, low, outline) = join(Rect::from_min_max(pos2(10.0, 0.0), pos2(40.0, 20.0)), Rect::from_min_max(pos2(20.0, 20.4), pos2(40.5, 40.0)));
+        assert_eq!((top.bottom(), low.top(), low.right()), (20.2, 20.2, 40.0));
+        assert_eq!(outline.len(), 6);
     }
 }

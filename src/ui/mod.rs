@@ -1373,6 +1373,20 @@ impl App {
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    section_title(ui, "Hardware that isn't recognised");
+                    ui.label(RichText::new("If Padloom doesn't know your keyboard, mouse or controller, send a report. It opens on Padloom's GitHub page in your browser, already filled in with what your devices say they are (maker and model numbers, never serial numbers). You only type what the device is and press Submit. You need a GitHub account.").size(12.0).color(pal().muted));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        for (label, kind) in [("Report a keyboard", crate::report::Kind::Keyboard), ("Report a mouse", crate::report::Kind::Mouse), ("Report a controller", crate::report::Kind::Controller)] {
+                            if ui.add(ghost_button(label)).clicked() {
+                                crate::report::open(kind);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     section_title(ui, "Updates");
                     let was = cfg.check_updates;
                     toggle_row(ui, "Check for updates automatically", "Looks for a new release on GitHub at start and every 15 minutes", &mut cfg.check_updates);

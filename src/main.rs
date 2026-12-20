@@ -24,6 +24,7 @@ mod pictures;
 mod platform;
 mod presets;
 mod recorder;
+mod report;
 mod storage;
 mod tray;
 mod ui;
@@ -165,6 +166,16 @@ fn main() -> eframe::Result<()> {
         let options = eframe::NativeOptions { viewport, ..Default::default() };
         let job = ui::SnapshotJob::new(path.into(), &view);
         return eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::App::new_snapshot(cc, shared, job)))));
+    }
+
+    // What the "not recognised" report would say, without opening the browser.
+    if args.iter().any(|a| a == "--hardware-report") {
+        let kind = if args.iter().any(|a| a == "mouse") { report::Kind::Mouse } else if args.iter().any(|a| a == "controller") { report::Kind::Controller } else { report::Kind::Keyboard };
+        keyboards::start();
+        mice::start();
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        println!("{}", report::preview(kind));
+        return Ok(());
     }
 
     if args.iter().any(|a| a == "--check-update") {

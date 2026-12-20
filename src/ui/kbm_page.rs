@@ -315,6 +315,10 @@ impl App {
                                     }
                                 }
                             });
+                            // Only worth offering when Padloom didn't work the keyboard out itself.
+                            if chosen.is_some() || !matches!(crate::keyboards::detected(), Some((_, _, true))) {
+                                report_link(ui, crate::report::Kind::Keyboard);
+                            }
                             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().muted)).truncate());
                         });
                         crate::keyboards::set_look(cfg.keyboard_look);
@@ -344,6 +348,9 @@ impl App {
                             None => "No Logitech or Razer mouse found, so the standard mouse is shown.".to_string(),
                         };
                         ui.add(egui::Label::new(RichText::new(mouse).size(12.0).color(pal().muted)).wrap());
+                        if !matches!(crate::mice::detected(), Some((_, true))) {
+                            report_link(ui, crate::report::Kind::Mouse);
+                        }
                         ui.add_space(6.0);
                         toggle_row(ui, "Mouse design", "Its own colours and markings. Off is plain grey. The overlay follows.", &mut cfg.mouse_design);
                         crate::mice::set_design(cfg.mouse_design);
@@ -463,5 +470,14 @@ mod tests {
         assert_eq!(summary(&set, 0x42, ControllerKind::PlayStation).as_deref(), Some("Controller: R2"));
         set.keys.insert(0x43, Binding { turbo: true, ..Binding::default() });
         assert_eq!(summary(&set, 0x43, ControllerKind::Xbox).as_deref(), Some("Turbo"));
+    }
+}
+
+/// "Not recognised? Report it": opens a filled-in report on Padloom's GitHub page.
+pub fn report_link(ui: &mut egui::Ui, kind: crate::report::Kind) {
+    let text = RichText::new("Not recognised? Report it").size(12.0).color(pal().accent);
+    let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what your devices say they are. You only type what the device is, then press Submit. You need a GitHub account.";
+    if ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+        crate::report::open(kind);
     }
 }
