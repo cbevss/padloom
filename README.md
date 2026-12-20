@@ -28,6 +28,7 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 |---|---|
 | Controller view | Draws the controller you plugged in: Xbox, DualSense (PS5), DualSense Edge, DualShock 4 (PS4) or Switch Pro, with matching button names. Pressed buttons flash inside their own outline |
 | Controller pictures | Use your own picture for any model, from a file or a link, with optional background removal. Mark the buttons once and presses light up on it, in the Controller tab and the overlay |
+| Battery | Shows the battery of wireless mice, keyboards, headsets and controllers, found by themselves: Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, PlayStation, Xbox, Switch Pro, Bluetooth devices and more. A device is only asked for its level after you allow its brand. An optional dock of battery rings sits at the side of the screen and hides for full-screen apps. A device that isn't read has a link that opens a filled-in report |
 | Binding | Click a key field, then press any key or mouse button |
 | Button setup | Press each button once so every one registers, including the PS button, touchpad and mute |
 | Overlay | A floating, transparent, always-on-top controller overlay for streaming, with no taskbar button of its own. Drag to move, drag edges to resize, and lock it to make it click-through. Pick the model, background (transparent, dark, green, magenta), press colour and opacity |
@@ -83,12 +84,16 @@ The script bumps the version, commits, tags and pushes. GitHub Actions then runs
 | `--import <file>` | Import a `.padloom` or `.amgp` file, handing it to the running copy if there is one |
 | `--uninstall [--quiet]` | Remove an installed copy (what Apps & Features runs) |
 | `--check-update` | Print whether a newer release exists |
+| `--battery [listen]` | Print one battery reading; `listen` asks no device anything |
+| `--hardware-report [keyboard\|mouse\|controller]` | Print what a "not recognised" report would say, without opening the browser |
 | `--update-now [--no-relaunch]` | Download, verify and install the latest release without opening the window |
 | `--export-icon <file.png>` | Write the 512 px icon |
-| `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `kbm`, `profiles`, `macros`, `scripts`, `execution`, `games`, `overlay`, `auto`, `settings`; add `-ps`, `-ps4` or `-nin` for other controllers |
+| `--snapshot <file.png> <view>` | Render a page off screen with input off, then exit. Views: `controller`, `stick`, `trigger`, `kbm`, `battery`, `profiles`, `macros`, `scripts`, `execution`, `games`, `overlay`, `auto`, `settings`; add `-ps`, `-ps4` or `-nin` for other controllers |
 
 Setup supports `PadloomSetup.exe /S` (silent install; add `--launch` to start Padloom afterwards) and `--scan` (list what it would replace).
 
 ## License
 
-MIT
+Padloom is free software under the GNU Affero General Public License, version 3 or later (see `LICENSE`). Versions up to 1.35.0 were released under the MIT licence.
+
+The battery feature is a Rust port of [Joule](https://github.com/DillanCidral/Joule) by Dillan Cidral (AGPL-3.0). `NOTICE.md` lists it and the projects whose protocol notes it builds on.

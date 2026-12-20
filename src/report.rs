@@ -154,6 +154,69 @@ pub fn open(kind: Kind) {
     });
 }
 
+/// A device whose battery Padloom can't read: what a report says about it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NoBattery {
+    pub name: String,
+    /// "046D:C547".
+    pub hardware_id: String,
+    /// "mouse", "headset"... or "device".
+    pub kind: String,
+    /// Each connection the device has: usage page, usage, and the sizes of what it sends,
+    /// takes and keeps. This is what tells how a battery could be read.
+    pub parts: Vec<(u16, u16, usize, usize, usize)>,
+}
+
+fn battery_body(d: &NoBattery, rows: usize) -> String {
+    let clean: String = d.name.chars().filter(|c| !c.is_control()).take(60).collect();
+    let mut s = format!(
+        "**What is the {}?** Brand and model, as on the box, and how it connects (dongle, Bluetooth, cable):\n\n\n\n---\nFilled in by Padloom {}. Please leave the rest as it is.\n\nPadloom can't read the battery of {} \"{}\"\n\nConnections (usage page:usage in/out/feature):\n",
+        d.kind,
+        crate::updater::current_version(),
+        d.hardware_id,
+        clean.trim()
+    );
+    for (page, usage, input, output, feature) in d.parts.iter().take(rows) {
+        s += &format!("- {page:04X}:{usage:04X} {input}/{output}/{feature}\n");
+    }
+    if d.parts.len() > rows {
+        s += &format!("- and {} more\n", d.parts.len() - rows);
+    }
+    s
+}
+
+/// The link that opens a filled-in "battery not shown" report.
+pub fn battery_url(d: &NoBattery) -> String {
+    let title = encode("Battery not shown: ");
+    let make = |rows: usize| format!("{ISSUES}?title={title}&body={}", encode(&battery_body(d, rows)));
+    let mut rows = d.parts.len();
+    let mut link = make(rows);
+    while link.len() > MAX_URL && rows > 0 {
+        rows -= 1;
+        link = make(rows);
+    }
+    link
+}
+
+/// What a battery report for this device would hold. `hardware_id` may list several IDs.
+pub fn no_battery(name: &str, hardware_id: &str, kind: &str) -> NoBattery {
+    let mut parts: Vec<(u16, u16, usize, usize, usize)> = crate::battery::hid::scan().iter().filter(|c| hardware_id.split(", ").any(|id| id.eq_ignore_ascii_case(&c.hardware_id()))).map(|c| (c.usage_page, c.usage, c.input_len, c.output_len, c.feature_len)).collect();
+    parts.sort_unstable();
+    parts.dedup();
+    NoBattery { name: name.to_string(), hardware_id: hardware_id.to_string(), kind: if kind.is_empty() { "device".to_string() } else { kind.to_lowercase() }, parts }
+}
+
+/// Opens the battery report for one device in the browser.
+pub fn open_battery(name: String, hardware_id: String, kind: String) {
+    let _ = std::thread::Builder::new().name("padloom-report".into()).spawn(move || {
+        let link = battery_url(&no_battery(&name, &hardware_id, &kind));
+        let (verb, link) = (crate::platform::wide("open"), crate::platform::wide(&link));
+        unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), link.as_ptr(), std::ptr::null(), std::ptr::null(), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+        }
+    });
+}
+
 /// For `--hardware-report`: the report as text, without opening anything.
 pub fn preview(kind: Kind) -> String {
     let (devices, seen) = (devices(), recognised());
@@ -185,6 +248,21 @@ mod tests {
         assert_eq!(d[2].names, ["Wooting 60HE+"]);
         // Stray control characters in a name can't upset the report.
         assert_eq!(d[1].names, ["DualSense Wireless Controller"]);
+    }
+
+    #[test]
+    fn a_battery_report_says_how_the_device_connects() {
+        let d = NoBattery { name: "Gaming Headset\u{7}".into(), hardware_id: "1234:0001".into(), kind: "headset".into(), parts: vec![(0x000C, 1, 5, 0, 0), (0xFF00, 1, 64, 64, 0)] };
+        let text = battery_body(&d, 10);
+        assert!(text.starts_with("**What is the headset?**"));
+        assert!(text.contains("can't read the battery of 1234:0001 \"Gaming Headset\""));
+        assert!(text.contains("- 000C:0001 5/0/0\n- FF00:0001 64/64/0\n"));
+        assert!(battery_body(&d, 1).contains("- and 1 more"));
+        // The link is safe to open and stays short however many connections there are.
+        let many = NoBattery { parts: (0..400).map(|i| (0xFF00, i, 64, 64, 64)).collect(), ..d.clone() };
+        let link = battery_url(&many);
+        assert!(link.starts_with("https://github.com/cbevss/padloom/issues/new?title=Battery%20not%20shown") && link.len() <= MAX_URL);
+        assert!(!link.contains(' ') && !link.contains('"') && !link.contains('\n'));
     }
 
     #[test]

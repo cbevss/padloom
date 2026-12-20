@@ -7,6 +7,8 @@ mod scripts_page;
 mod execution_page;
 mod script_library;
 mod kbm_page;
+mod battery_page;
+mod battery_dock;
 mod kbm_overlay;
 mod game_macros;
 mod macros;
@@ -18,6 +20,7 @@ mod theme;
 mod transfer;
 
 pub use overlay::run_overlay;
+pub use battery_dock::run as run_battery_dock;
 
 use crate::engine::{Shared, Status};
 use crate::model::*;
@@ -35,6 +38,7 @@ use theme::*;
 enum Page {
     Controller,
     Kbm,
+    Battery,
     Designer,
     Profiles,
     Macros,
@@ -95,6 +99,9 @@ pub struct App {
     setup: Option<setup::SetupWizard>,
     game_sel: usize,
     overlay_proc: overlay::OverlayProc,
+    battery_dock: battery_dock::DockProc,
+    /// Devices already warned about for a low battery, until they are charged again.
+    battery_warned: Vec<String>,
     export_dlg: Option<transfer::ExportDialog>,
     edge: bool,
     mark: Option<picture::MarkWizard>,
@@ -128,6 +135,7 @@ impl SnapshotJob {
             "designer" => (Page::Designer, Element::Button(Btn::A)),
             "execution" | "emulation" => (Page::Execution, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
+            "battery" => (Page::Battery, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
@@ -226,6 +234,8 @@ impl App {
             setup: None,
             game_sel: 0,
             overlay_proc: overlay::OverlayProc::default(),
+            battery_dock: battery_dock::DockProc::default(),
+            battery_warned: Vec::new(),
             export_dlg: None,
             edge: false,
             mark: None,
@@ -384,7 +394,7 @@ impl App {
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
             let mut target = None;
-            let pages = [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")];
+            let pages = [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")];
             // Rows close up when the window is short, so every page stays in reach.
             let row_h = ((ui.available_height() + ui.spacing().item_spacing.y) / pages.len() as f32 - ui.spacing().item_spacing.y).floor().clamp(22.0, 36.0);
             for (page, label) in pages {
@@ -1565,6 +1575,7 @@ impl eframe::App for App {
         match self.page {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Kbm => self.kbm_page(ctx, &mut cfg),
+            Page::Battery => self.battery_page(ctx, &mut cfg),
             Page::Designer => self.designer_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
@@ -1587,6 +1598,7 @@ impl eframe::App for App {
         if !self.overlay_proc.supervise(cfg.overlay.enabled && self.snapshot.is_none()) {
             cfg.overlay.enabled = false;
         }
+        self.battery_tick(&mut cfg);
         if cfg != before {
             if let Err(e) = storage::save_config(&cfg) {
                 self.notify(format!("Could not save settings: {e}"), true);
@@ -1664,6 +1676,11 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.line_segment([c + vec2(3.0, -6.0), c + vec2(6.5, -3.0)], st);
             p.line_segment([c + vec2(7.0, 3.0), c + vec2(-6.0, 3.0)], st);
             p.line_segment([c + vec2(-3.0, 6.0), c + vec2(-6.5, 3.0)], st);
+        }
+        Page::Battery => {
+            p.rect_stroke(r(-1.0, 0.0, 15.0, 9.0), Rounding::same(2.5), st);
+            p.rect_filled(r(8.0, 0.0, 2.0, 4.0), Rounding::same(1.0), col);
+            p.rect_filled(r(-3.0, 0.0, 7.0, 5.0), Rounding::same(1.0), col);
         }
         Page::Settings => {
             p.circle_stroke(c, 4.6, st);

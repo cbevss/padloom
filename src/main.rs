@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod amgp;
+mod battery;
 mod bundle;
 mod design;
 mod drivers;
@@ -178,6 +179,15 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // One battery reading, printed: what the Battery page would show. Asks only the brands
+    // already allowed in Settings; add "listen" to ask nothing at all.
+    if args.iter().any(|a| a == "--battery") {
+        let cfg = storage::load_config().battery;
+        let listen = cfg.listen_only || args.iter().any(|a| a == "listen");
+        println!("{}", battery::report(listen, &cfg.allowed, cfg.low_at));
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--check-update") {
         match updater::check() {
             Ok(Some(i)) => println!("update available: {} (current {})", i.version, updater::current_version()),
@@ -215,6 +225,11 @@ fn main() -> eframe::Result<()> {
             }
         };
         std::process::exit(code);
+    }
+
+    if let Some(i) = args.iter().position(|a| a == "--battery-dock") {
+        let parent = args.get(i + 1).and_then(|p| p.parse::<u32>().ok());
+        return ui::run_battery_dock(parent);
     }
 
     if let Some(i) = args.iter().position(|a| a == "--overlay") {

@@ -978,6 +978,7 @@ pub struct Config {
     pub keyboard_look: crate::keyboards::KeyboardLook,
     /// The keyboard picture picked by hand (its slug); empty shows the connected keyboard's.
     pub keyboard_pic: String,
+    pub battery: BatteryCfg,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
     /// The Christmas theme has been put on once already, so the theme is the user's choice again.
@@ -1203,6 +1204,28 @@ impl OverlayModel {
     }
 }
 
+/// Battery levels of wireless devices, and the dock that shows them at the screen edge.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct BatteryCfg {
+    pub enabled: bool,
+    /// Never ask a device anything: only show what devices and Windows report by themselves.
+    pub listen_only: bool,
+    /// Brands (USB vendor IDs) that may be asked for their battery level.
+    pub allowed: Vec<u16>,
+    /// The small dock at the side of the screen.
+    pub dock: bool,
+    /// At or under this percentage a battery counts as low.
+    pub low_at: u8,
+    pub low_alert: bool,
+}
+
+impl Default for BatteryCfg {
+    fn default() -> Self {
+        Self { enabled: true, listen_only: false, allowed: Vec::new(), dock: false, low_at: 20, low_alert: true }
+    }
+}
+
 /// How much keyboard the keyboard & mouse overlay shows.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum KbmSize {
@@ -1361,6 +1384,7 @@ impl Default for Config {
             mouse_design: true,
             keyboard_look: Default::default(),
             keyboard_pic: String::new(),
+            battery: BatteryCfg::default(),
             theme: ThemeMode::Default,
             christmas_given: false,
             known_games: Vec::new(),
