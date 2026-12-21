@@ -554,6 +554,94 @@ pub fn button_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32, wide: bool)
     Some((x0, y0, bw, bh, alpha))
 }
 
+/// Alpha mask of a symbol printed on a button, such as the logo on the home button: every part of
+/// it, whatever its shades, and nothing of the button under it. Finds the plain colour the symbol
+/// sits on, then takes what stands out from it and is joined to the middle of the mark. None when
+/// there is no clear symbol there.
+pub fn logo_mask(img: &image::RgbaImage, cx: f32, cy: f32, r: f32) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+    let (w, h) = img.dimensions();
+    let r = r.max(2.0);
+    let lim = r * 1.25;
+    let x0 = ((cx - lim).floor().max(0.0)) as u32;
+    let y0 = ((cy - lim).floor().max(0.0)) as u32;
+    let x1 = ((cx + lim).ceil() as u32).min(w.saturating_sub(1));
+    let y1 = ((cy + lim).ceil() as u32).min(h.saturating_sub(1));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let idx = |x: u32, y: u32| ((y - y0) * bw + (x - x0)) as usize;
+    let d2 = |x: u32, y: u32| (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+
+    // The colour under the symbol: the most common one inside the mark.
+    let mut buckets: std::collections::HashMap<[u8; 3], (u32, [u32; 3])> = std::collections::HashMap::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let p = img.get_pixel(x, y);
+            if p[3] > 200 && d2(x, y) <= r * r {
+                let e = buckets.entry([p[0] >> 3, p[1] >> 3, p[2] >> 3]).or_default();
+                e.0 += 1;
+                for c in 0..3 {
+                    e.1[c] += p[c] as u32;
+                }
+            }
+        }
+    }
+    let (n, sum) = buckets.values().max_by_key(|v| v.0).copied()?;
+    let under = [(sum[0] / n) as i32, (sum[1] / n) as i32, (sum[2] / n) as i32];
+    let diff = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y);
+        if p[3] <= 120 || d2(x, y) > lim * lim {
+            return 0;
+        }
+        (0..3).map(|c| (p[c] as i32 - under[c]).abs()).max().unwrap_or(0)
+    };
+    const CLEAR: i32 = 14;
+
+    let mut region = vec![false; (bw * bh) as usize];
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if d2(x, y) <= (r * 0.6).powi(2) && diff(x, y) >= CLEAR {
+                stack.push((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = stack.pop() {
+        let i = idx(x, y);
+        if region[i] || diff(x, y) < CLEAR {
+            continue;
+        }
+        region[i] = true;
+        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            if nx >= x0 && nx <= x1 && ny >= y0 && ny <= y1 {
+                stack.push((nx, ny));
+            }
+        }
+    }
+    let count = region.iter().filter(|v| **v).count() as f32;
+    let disc = std::f32::consts::PI * r * r;
+    if count < disc * 0.05 || count > disc * 0.8 {
+        return None;
+    }
+    // Soft edge: the fainter pixels right next to the symbol light up in proportion.
+    let mut alpha = vec![0u8; region.len()];
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let i = idx(x, y);
+            if region[i] {
+                alpha[i] = 255;
+                continue;
+            }
+            let near = (x > x0 && region[idx(x - 1, y)]) || (x < x1 && region[idx(x + 1, y)]) || (y > y0 && region[idx(x, y - 1)]) || (y < y1 && region[idx(x, y + 1)]);
+            if near {
+                alpha[i] = (diff(x, y) * 255 / CLEAR).clamp(0, 255) as u8;
+            }
+        }
+    }
+    Some((x0, y0, bw, bh, alpha))
+}
+
 /// Alpha mask of a polygon given in pixel coordinates: (x, y, width, height, alpha per pixel),
 /// with 4x4 supersampling for smooth edges.
 pub fn polygon_mask(pts: &[[f32; 2]], w: u32, h: u32) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
@@ -723,6 +811,47 @@ mod tests {
         }
         let out = process(&png(&img)).unwrap();
         assert!(out.cutout.is_none(), "no plain background, no cutout");
+    }
+
+    #[test]
+    fn the_whole_home_button_logo_lights_up() {
+        // Two linked rings in different greys on a dark body, like the built-in home buttons.
+        let mut img = image::RgbaImage::from_pixel(80, 60, image::Rgba([20, 21, 24, 255]));
+        for y in 0..60u32 {
+            for x in 0..80u32 {
+                for (cx, grey) in [(32.0f32, 130u8), (48.0, 90)] {
+                    let d = ((x as f32 - cx).powi(2) + (y as f32 - 30.0).powi(2)).sqrt();
+                    if (7.0..=11.0).contains(&d) {
+                        img.put_pixel(x, y, image::Rgba([grey, grey, grey, 255]));
+                    }
+                }
+            }
+        }
+        let (x0, y0, bw, _bh, a) = logo_mask(&img, 40.0, 30.0, 20.0).unwrap();
+        let at = |x: u32, y: u32| a[((y - y0) * bw + (x - x0)) as usize];
+        assert_eq!(at(23, 30), 255, "left ring");
+        assert_eq!(at(57, 30), 255, "right ring");
+        assert_eq!(at(32, 30), 0, "the middle of a ring stays dark");
+        assert_eq!(at(40, 12), 0, "the body stays dark");
+
+        // The built-in pictures: both halves of the logo, and not the button around it.
+        for model in PictureModel::ALL {
+            let pic = bundled(model);
+            let img = load_rgba(&pic, model, false).unwrap();
+            let (w, h) = img.dimensions();
+            let m = &pic.marks[&element_key(Element::Button(crate::model::Btn::Guide))];
+            let (cx, r) = (m.x * w as f32, m.r * w as f32);
+            let (x0, _y0, bw, _bh, a) = logo_mask(&img, cx, m.y * h as f32, r).unwrap_or_else(|| panic!("{model:?} has no logo"));
+            let (mut left, mut right) = (0, 0);
+            for (i, v) in a.iter().enumerate() {
+                if *v == 255 {
+                    if ((x0 + i as u32 % bw) as f32) < cx { left += 1 } else { right += 1 }
+                }
+            }
+            let (lo, hi) = (left.min(right) as f32, left.max(right) as f32);
+            assert!(lo > hi * 0.6, "{model:?}: both rings light, {left} and {right}");
+            assert!(hi * 2.0 < std::f32::consts::PI * r * r * 0.8, "{model:?}: only the logo lights");
+        }
     }
 
     #[test]

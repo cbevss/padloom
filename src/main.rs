@@ -152,6 +152,12 @@ fn main() -> eframe::Result<()> {
                 snap.triggers = [1.0, 1.0];
                 snap.sticks[0] = [0.0, 0.0];
             }
+            if args.iter().any(|a| a == "--press-home") {
+                snap.buttons = Default::default();
+                snap.buttons[model::Btn::Guide.index()] = true;
+                snap.triggers = [0.0, 0.0];
+                snap.sticks[0] = [0.0, 0.0];
+            }
             if args.iter().any(|a| a == "--press-touchpad") {
                 snap.buttons[model::Btn::Touchpad.index()] = true;
             }

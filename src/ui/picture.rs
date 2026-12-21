@@ -193,7 +193,15 @@ fn mask(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &
                 let pts: Vec<[f32; 2]> = poly.iter().map(|p| [p[0] * w as f32, p[1] * h as f32]).collect();
                 pictures::polygon_mask(&pts, w, h)?
             }
-            None => pictures::button_mask(&img, m.x * w as f32, m.y * h as f32, m.r * w as f32, wide)?,
+            None => {
+                let (cx, cy, r) = (m.x * w as f32, m.y * h as f32, m.r * w as f32);
+                // The built-in home buttons carry the Padloom logo: all of it lights up.
+                let logo = if key == pictures::element_key(Element::Button(Btn::Guide)) && pictures::is_bundled(pic) { pictures::logo_mask(&img, cx, cy, r) } else { None };
+                match logo {
+                    Some(v) => v,
+                    None => pictures::button_mask(&img, cx, cy, r, wide)?,
+                }
+            }
         };
         let (x0, y0, mw, mh, a) = alpha;
         let rgba: Vec<u8> = a.iter().flat_map(|v| [255, 255, 255, *v]).collect();
