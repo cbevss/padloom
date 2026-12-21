@@ -106,8 +106,6 @@ pub struct App {
     battery_warned: Vec<String>,
     export_dlg: Option<transfer::ExportDialog>,
     edge: bool,
-    mark: Option<picture::MarkWizard>,
-    pic_ui: picture::PicUi,
     import_checked: Option<Instant>,
 }
 
@@ -241,8 +239,6 @@ impl App {
             battery_warned: Vec::new(),
             export_dlg: None,
             edge: false,
-            mark: None,
-            pic_ui: picture::PicUi::default(),
             import_checked: None,
             shared,
             hwnd,
@@ -371,7 +367,6 @@ impl App {
                     });
                     ui.add_space(2.0);
                     let (dot, text) = match status.pads.first() {
-                        // Same names as Settings > Controller pictures.
                         Some(p) if status.pads.len() > 1 => (pal().teal, format!("{} (+{})", crate::pictures::PictureModel::from_kind(p.kind, p.edge).label(), status.pads.len() - 1)),
                         Some(p) => (pal().teal, crate::pictures::PictureModel::from_kind(p.kind, p.edge).label().to_string()),
                         None => (pal().faint, "No controller".to_string()),
@@ -1382,8 +1377,6 @@ impl App {
                     }
                 });
                 ui.add_space(12.0);
-                self.pictures_card(ui);
-                ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Hardware that isn't recognised");
@@ -1605,7 +1598,6 @@ impl eframe::App for App {
             Page::Settings => self.settings_page(ctx, &mut cfg),
         }
         self.export_dialog_ui(ctx, &cfg, &status);
-        self.mark_wizard_ui(ctx);
         self.intro_ui(ctx);
         self.update_popup(ctx);
         self.edge_resize(ctx);

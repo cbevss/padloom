@@ -1,67 +1,18 @@
-//! Drawing user pictures (with press glow at the marked spots), the "Controller pictures" settings
-//! card, and the Mark buttons walkthrough.
+//! Drawing the controller pictures, with the press glow at each button's marked spot. Only
+//! Padloom's own pictures are drawn; a look of one's own comes from the Designer tab.
 
-use super::App;
 use super::controller::{PaintOpts, element_active};
 use super::theme::*;
 use crate::mapping::PadSnapshot;
 use crate::model::*;
-use crate::pictures::{self, Mark, Picture, PictureModel, Pictures};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2, vec2};
+use crate::pictures::{self, Mark, Picture, PictureModel};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
-struct Cache {
-    pics: Arc<Pictures>,
-    stamp: Option<std::time::SystemTime>,
-    checked: Instant,
-    /// Why the index couldn't be read, if it couldn't. Failed reads are retried, never kept.
-    error: Option<String>,
-}
-
-/// The picture index, re-read when the file changes (checked at most once a second). A read that
-/// fails is retried on the next check instead of being remembered.
-pub fn cached(ctx: &egui::Context) -> Arc<Pictures> {
-    let id = egui::Id::new("pictures_cache");
-    let now = Instant::now();
-    let cur: Option<Cache> = ctx.data(|d| d.get_temp(id));
-    if let Some(c) = &cur {
-        if now.duration_since(c.checked) < Duration::from_secs(1) {
-            return c.pics.clone();
-        }
-    }
-    let stamp = pictures::stamp();
-    let (pics, stamp, error) = match &cur {
-        Some(c) if c.error.is_none() && c.stamp == stamp => (c.pics.clone(), stamp, None),
-        _ => match pictures::try_load() {
-            Ok(p) => (Arc::new(p), stamp, None),
-            Err(e) => {
-                if cur.as_ref().and_then(|c| c.error.as_ref()) != Some(&e) {
-                    pictures::log(&e);
-                }
-                (cur.as_ref().map(|c| c.pics.clone()).unwrap_or_default(), None, Some(e))
-            }
-        },
-    };
-    ctx.data_mut(|d| d.insert_temp(id, Cache { pics: pics.clone(), stamp, checked: now, error }));
-    pics
-}
-
-/// Why the picture index couldn't be read, if it couldn't.
-pub fn index_error(ctx: &egui::Context) -> Option<String> {
-    ctx.data(|d| d.get_temp::<Cache>(egui::Id::new("pictures_cache"))).and_then(|c| c.error)
-}
-
-/// Forces the next [`cached`] call to re-read the index (after this process changed it).
-pub fn invalidate(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<Cache>(egui::Id::new("pictures_cache")));
-}
-
-#[derive(Clone)]
 struct TexSlot {
     tex: Option<egui::TextureHandle>,
-    error: Option<String>,
     tried: Instant,
 }
 
@@ -74,27 +25,21 @@ fn texture(ctx: &egui::Context, model: PictureModel, pic: &Picture, cutout: bool
             return slot.tex;
         }
     }
-    let (tex, error) = match pictures::load_rgba(pic, model, cutout) {
+    let tex = match pictures::load_rgba(pic, model, cutout) {
         Ok(img) => {
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-            (Some(ctx.load_texture(format!("picture-{}-{}-{cutout}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR)), None)
+            Some(ctx.load_texture(format!("picture-{}-{}-{cutout}", model.slug(), pic.version), ci, egui::TextureOptions::LINEAR))
         }
         Err(msg) => {
             pictures::log(&msg);
-            (None, Some(msg))
+            None
         }
     };
-    ctx.data_mut(|d| d.insert_temp(id, TexSlot { tex: tex.clone(), error, tried: Instant::now() }));
+    ctx.data_mut(|d| d.insert_temp(id, TexSlot { tex: tex.clone(), tried: Instant::now() }));
     tex
 }
 
 /// Why this model's picture couldn't be loaded, if it couldn't.
-fn texture_error(ctx: &egui::Context, model: PictureModel, pic: &Picture) -> Option<String> {
-    let id = egui::Id::new(("picture_tex", model, pic.version, pic.file.clone(), false));
-    ctx.data(|d| d.get_temp::<TexSlot>(id)).and_then(|s| s.error)
-}
-
-/// Rect the picture occupies when fitted (aspect kept) into `rect`.
 fn fit(rect: Rect, size: Vec2) -> Rect {
     let s = (rect.width() / size.x).min(rect.height() / size.y);
     Rect::from_center_size(rect.center(), size * s)
@@ -214,36 +159,22 @@ fn mask(ctx: &egui::Context, model: PictureModel, pic: &Picture, key: &str, m: &
     made
 }
 
-/// Draws the controller: the user's own picture for this model if they set one (and it loads),
-/// otherwise the built-in picture.
-/// The controller's own picture, for showing small.
+/// The controller's picture, for showing small.
 pub fn base_texture(ctx: &egui::Context, kind: crate::model::ControllerKind, edge: bool, cutout: bool) -> Option<egui::TextureHandle> {
     let model = PictureModel::from_kind(kind, edge);
-    let pics = cached(ctx);
-    pics.models.get(&model).and_then(|p| texture(ctx, model, p, cutout)).or_else(|| texture(ctx, model, &pictures::bundled(model), cutout))
+    texture(ctx, model, &pictures::bundled(model), cutout)
 }
 
 /// Where the controller picture sits when drawn into `rect`, for placing things on it.
 pub fn image_rect(ctx: &egui::Context, rect: Rect, kind: crate::model::ControllerKind, edge: bool, cutout: bool) -> Option<Rect> {
     let model = PictureModel::from_kind(kind, edge);
-    let pics = cached(ctx);
-    let tex = pics.models.get(&model).and_then(|p| texture(ctx, model, p, cutout)).or_else(|| texture(ctx, model, &pictures::bundled(model), cutout))?;
+    let tex = texture(ctx, model, &pictures::bundled(model), cutout)?;
     Some(fit(rect, tex.size_vec2()))
 }
 
 pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, model: PictureModel, opts: &PaintOpts) {
-    let pics = cached(ui.ctx());
-    let own = pics.models.get(&model).and_then(|p| texture(ui.ctx(), model, p, opts.cutout).map(|t| (p.clone(), t)));
-    let (pic, tex) = match own {
-        Some(v) => v,
-        None => {
-            let p = pictures::bundled(model);
-            match texture(ui.ctx(), model, &p, opts.cutout) {
-                Some(t) => (p, t),
-                None => return,
-            }
-        }
-    };
+    let pic = pictures::bundled(model);
+    let Some(tex) = texture(ui.ctx(), model, &pic, opts.cutout) else { return };
     let pic = &pic;
     let img = fit(rect, tex.size_vec2());
     let p = ui.painter_at(rect.expand(24.0));
@@ -344,309 +275,5 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
             p.circle_stroke(c, r + 3.0 + pulse * 3.0, Stroke::new(2.0_f32, pal().teal));
             ui.ctx().request_repaint();
         }
-    }
-}
-
-/// Mark buttons walkthrough state.
-pub struct MarkWizard {
-    pub model: PictureModel,
-    pub steps: Vec<Element>,
-    pub step: usize,
-    pub marks: std::collections::BTreeMap<String, Mark>,
-    pub size: f32,
-    /// Corners clicked so far for an outlined part (the touchpad).
-    pub corners: Vec<[f32; 2]>,
-}
-
-impl MarkWizard {
-    pub fn new(model: PictureModel, existing: &Picture) -> Self {
-        let size = existing.marks.values().next().map(|m| m.r).unwrap_or(0.035);
-        Self { model, steps: pictures::markable(model), step: 0, marks: existing.marks.clone(), size, corners: Vec::new() }
-    }
-}
-
-impl App {
-    pub(super) fn pictures_card(&mut self, ui: &mut egui::Ui) {
-        let pics = cached(ui.ctx());
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            section_title(ui, "Controller pictures");
-            ui.label(RichText::new("Use your own picture for any controller, in the Controller tab and the overlay. Import a PNG, JPEG or WebP from a file or a link, then mark the buttons so presses light up. Your picture is kept exactly as it is; if it has a plain backdrop, the overlay can show it without one (Overlay tab).").size(12.0).color(pal().muted));
-            ui.add_space(6.0);
-            if let Some(e) = index_error(ui.ctx()) {
-                ui.add(egui::Label::new(RichText::new(format!("Pictures couldn't be read: {e}")).size(12.0).color(pal().danger)).wrap());
-            }
-            for model in PictureModel::ALL {
-                let pic = pics.models.get(&model);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    // Thumbnail
-                    let (r, _) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::hover());
-                    ui.painter().rect_filled(r, Rounding::same(6.0), pal().card_hi);
-                    let default_pic = pictures::bundled(model);
-                    if let Some(tex) = texture(ui.ctx(), model, pic.unwrap_or(&default_pic), false) {
-                        ui.painter().image(tex.id(), fit(r.shrink(3.0), tex.size_vec2()), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new(model.label()).family(semibold()));
-                        let status = match pic {
-                            None => "Default picture".to_string(),
-                            Some(p) => {
-                                let total = pictures::markable(model).len();
-                                let done = pictures::markable(model).iter().filter(|e| p.marks.contains_key(&pictures::element_key(**e))).count();
-                                if done == 0 { "Your picture · buttons not marked yet".to_string() } else { format!("Your picture · {done} of {total} buttons marked") }
-                            }
-                        };
-                        ui.label(RichText::new(status).size(12.0).color(if pic.is_some() { pal().teal } else { pal().faint }));
-                        if let Some(e) = pic.and_then(|p| texture_error(ui.ctx(), model, p)) {
-                            ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if pic.is_some() {
-                            if ui.add(egui::Button::new(RichText::new("Use default").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
-                                let mut all = (*pics).clone();
-                                match pictures::remove(&mut all, model) {
-                                    Ok(()) => self.notify(format!("{} uses the default picture again", model.label()), false),
-                                    Err(e) => self.notify(e, true),
-                                }
-                                invalidate(ui.ctx());
-                            }
-                            if ui.add(primary_button("Mark buttons")).clicked() {
-                                self.mark = Some(MarkWizard::new(model, pic.unwrap()));
-                            }
-                        }
-                        if ui.add(ghost_button("From link")).clicked() {
-                            self.pic_ui.link_for = if self.pic_ui.link_for == Some(model) { None } else { Some(model) };
-                        }
-                        if ui.add(ghost_button("From file")).clicked() {
-                            if let Some(path) = crate::platform::open_image_dialog(self.hwnd.load(std::sync::atomic::Ordering::Relaxed)) {
-                                match std::fs::read(&path) {
-                                    Ok(bytes) => self.import_picture(ui.ctx(), model, &bytes),
-                                    Err(e) => self.notify(format!("Can't read {}: {e}", path.display()), true),
-                                }
-                            }
-                        }
-                    });
-                });
-                if self.pic_ui.link_for == Some(model) {
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width() - 90.0;
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.pic_ui.link).hint_text("https://… link to a PNG, JPEG or WebP").desired_width(w));
-                        let go = ui.add_enabled(!self.pic_ui.busy, primary_button("Import")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                        if go && !self.pic_ui.link.trim().is_empty() {
-                            self.start_link_import(ui.ctx(), model);
-                        }
-                    });
-                    if self.pic_ui.busy {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(RichText::new("Downloading…").size(12.0).color(pal().muted));
-                        });
-                    }
-                }
-            }
-        });
-        self.poll_link_import(ui.ctx());
-    }
-
-    fn import_picture(&mut self, ctx: &egui::Context, model: PictureModel, bytes: &[u8]) {
-        let result = pictures::process(bytes).and_then(|im| {
-            let mut all = pictures::load();
-            pictures::store(&mut all, model, &im, false)
-        });
-        invalidate(ctx);
-        match result {
-            Ok(()) => {
-                self.pic_ui.link_for = None;
-                self.pic_ui.link.clear();
-                self.notify(format!("Picture set for {}. Mark its buttons so presses light up.", model.label()), false);
-                let pics = cached(ctx);
-                if let Some(p) = pics.models.get(&model) {
-                    self.mark = Some(MarkWizard::new(model, p));
-                }
-            }
-            Err(e) => self.notify(e, true),
-        }
-    }
-
-    fn start_link_import(&mut self, ctx: &egui::Context, model: PictureModel) {
-        let url = self.pic_ui.link.trim().to_string();
-        let slot = self.pic_ui.download.clone();
-        self.pic_ui.busy = true;
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let r = pictures::download(&url);
-            if let Ok(mut s) = slot.lock() {
-                *s = Some((model, r));
-            }
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_link_import(&mut self, ctx: &egui::Context) {
-        let done = self.pic_ui.download.lock().ok().and_then(|mut s| s.take());
-        if let Some((model, r)) = done {
-            self.pic_ui.busy = false;
-            match r {
-                Ok(bytes) => self.import_picture(ctx, model, &bytes),
-                Err(e) => self.notify(e, true),
-            }
-        }
-    }
-
-    /// Full-window walkthrough: click each button on the picture.
-    pub(super) fn mark_wizard_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut w) = self.mark.take() else { return };
-        let pics = cached(ctx);
-        let Some(pic) = pics.models.get(&w.model).cloned() else { return };
-        let Some(tex) = texture(ctx, w.model, &pic, false) else { return };
-        let kind = w.model.kind();
-        let mut close = false;
-        let mut save = false;
-
-        let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("mark_scrim")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
-            ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
-        });
-        egui::Area::new(egui::Id::new("mark_dialog")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-            egui::Frame::none().fill(pal().card).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(20.0)).show(ui, |ui| {
-                let max = (screen.size() - vec2(120.0, 150.0)).max(vec2(320.0, 240.0));
-                let width = max.x.min(900.0);
-                ui.set_width(width);
-                let done_all = w.step >= w.steps.len();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Mark buttons · {}", w.model.label())).size(17.0).family(semibold()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} / {}", (w.step + 1).min(w.steps.len()), w.steps.len())).color(pal().muted));
-                    });
-                });
-                let current = w.steps.get(w.step).copied();
-                let outlined = current == Some(Element::Button(Btn::Touchpad));
-                ui.label(match current {
-                    Some(e) if outlined => RichText::new(format!("Click the 4 corners of the {} ({} of 4)", e.label(kind), w.corners.len() + 1)).color(pal().accent).family(semibold()),
-                    Some(e) => RichText::new(format!("Click the middle of {} on the picture", e.label(kind))).color(pal().accent).family(semibold()),
-                    None => RichText::new("All done. Save to use these spots.").color(pal().teal).family(semibold()),
-                });
-
-                let area_h = (max.y - 140.0).min(width * tex.size_vec2().y / tex.size_vec2().x).max(200.0);
-                let (area, resp) = ui.allocate_exact_size(vec2(width, area_h), Sense::click());
-                let p = ui.painter_at(area);
-                p.rect_filled(area, Rounding::same(10.0), pal().extreme);
-                let img = fit(area.shrink(10.0), tex.size_vec2());
-                p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                let to_screen = |q: [f32; 2]| img.min + vec2(q[0] * img.width(), q[1] * img.height());
-                for (i, e) in w.steps.iter().enumerate() {
-                    if let Some(m) = w.marks.get(&pictures::element_key(*e)) {
-                        let is_cur = i == w.step;
-                        let stroke = Stroke::new(if is_cur { 2.5_f32 } else { 1.5_f32 }, if is_cur { pal().accent } else { pal().teal.gamma_multiply(0.7) });
-                        match &m.poly {
-                            Some(poly) => {
-                                p.add(egui::Shape::closed_line(poly.iter().map(|q| to_screen(*q)).collect(), stroke));
-                            }
-                            None => {
-                                let (c, r) = spot(img, m);
-                                p.circle_stroke(c, r, stroke);
-                            }
-                        }
-                    }
-                }
-                for q in &w.corners {
-                    p.circle_filled(to_screen(*q), 4.0, pal().accent);
-                }
-                if w.corners.len() > 1 {
-                    p.add(egui::Shape::line(w.corners.iter().map(|q| to_screen(*q)).collect(), Stroke::new(1.5_f32, pal().accent)));
-                }
-                if let (Some(e), Some(hover)) = (current, resp.hover_pos()) {
-                    if img.contains(hover) {
-                        if !outlined {
-                            p.circle_stroke(hover, (w.size * img.width()).max(3.0), Stroke::new(1.5_f32, pal().accent.gamma_multiply(0.8)));
-                        }
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                        if resp.clicked() {
-                            let q = [(hover.x - img.left()) / img.width(), (hover.y - img.top()) / img.height()];
-                            if outlined {
-                                w.corners.push(q);
-                                if w.corners.len() == 4 {
-                                    let poly = std::mem::take(&mut w.corners);
-                                    let cx = poly.iter().map(|p| p[0]).sum::<f32>() / 4.0;
-                                    let cy = poly.iter().map(|p| p[1]).sum::<f32>() / 4.0;
-                                    w.marks.insert(pictures::element_key(e), Mark { x: cx, y: cy, r: w.size, poly: Some(poly) });
-                                    w.step += 1;
-                                }
-                            } else {
-                                w.marks.insert(pictures::element_key(e), Mark { x: q[0], y: q[1], r: w.size, poly: None });
-                                w.step += 1;
-                            }
-                        }
-                    }
-                }
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Glow size").color(pal().muted));
-                    let r = ui.add(egui::Slider::new(&mut w.size, 0.01..=0.12).show_value(false));
-                    if r.changed() {
-                        if let Some(e) = w.steps.get(w.step.min(w.steps.len().saturating_sub(1))) {
-                            if let Some(m) = w.marks.get_mut(&pictures::element_key(*e)) {
-                                m.r = w.size;
-                            }
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(primary_button(if done_all { "Save" } else { "Save now" })).clicked() {
-                            save = true;
-                        }
-                        if !done_all && ui.add(ghost_button("Skip")).on_hover_text("This picture doesn't show it").clicked() {
-                            if let Some(e) = current {
-                                w.marks.remove(&pictures::element_key(e));
-                            }
-                            w.corners.clear();
-                            w.step += 1;
-                        }
-                        if w.step > 0 && ui.add(ghost_button("Back")).clicked() {
-                            w.step -= 1;
-                            w.corners.clear();
-                        }
-                        if ui.add(ghost_button("Cancel")).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            });
-        });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if save {
-            let mut all = pictures::load();
-            if let Some(p) = all.models.get_mut(&w.model) {
-                p.marks = w.marks.clone();
-                p.version += 1;
-            }
-            match pictures::save(&all) {
-                Ok(()) => self.notify(format!("Saved button spots for {}", w.model.label()), false),
-                Err(e) => self.notify(format!("Could not save: {e}"), true),
-            }
-            invalidate(ctx);
-        } else if !close {
-            self.mark = Some(w);
-        }
-    }
-}
-
-/// Settings-card state.
-pub struct PicUi {
-    pub link_for: Option<PictureModel>,
-    pub link: String,
-    pub busy: bool,
-    pub download: Arc<std::sync::Mutex<Option<(PictureModel, Result<Vec<u8>, String>)>>>,
-}
-
-impl Default for PicUi {
-    fn default() -> Self {
-        Self { link_for: None, link: String::new(), busy: false, download: Arc::default() }
     }
 }

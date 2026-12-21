@@ -113,10 +113,14 @@ const GAME_DIRS: &[&str] = &[
 /// Launchers and helpers that live in game folders but aren't games.
 const NOT_GAMES: &[&str] = &["epicgameslauncher", "epicwebhelper", "unrealcefsubprocess", "crashreportclient", "riotclientservices", "riotclientux", "battle.net", "agent", "eadesktop", "eabackgroundservice"];
 
+/// Programs Steam installs beside games that aren't games: Wallpaper Engine (wallpaper32,
+/// wallpaper64 and its helpers), SteamVR and Steam's own shared files.
+const NOT_GAME_DIRS: &[&str] = &["\\steamapps\\common\\wallpaper_engine\\", "\\steamapps\\common\\steamvr\\", "\\steamapps\\common\\steamworks shared\\", "\\steamapps\\common\\steam controller configs\\"];
+
 /// Game name from an executable path, if it's inside a game library folder.
 fn game_from_path(path: &str) -> Option<String> {
     let p = path.to_lowercase().replace('/', "\\");
-    if !GAME_DIRS.iter().any(|d| p.contains(d)) {
+    if !GAME_DIRS.iter().any(|d| p.contains(d)) || NOT_GAME_DIRS.iter().any(|d| p.contains(d)) {
         return None;
     }
     let file = path.rsplit(['\\', '/']).next()?;
@@ -212,6 +216,9 @@ mod game_tests {
         assert_eq!(game_from_path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades\x64\Hades.exe").as_deref(), Some("Hades"));
         assert_eq!(game_from_path(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"), None);
         assert_eq!(game_from_path(r"C:\Windows\explorer.exe"), None);
+        // Wallpaper Engine comes from Steam but is no game.
+        assert_eq!(game_from_path(r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"), None);
+        assert_eq!(game_from_path(r"D:\SteamLibrary\steamapps\common\wallpaper_engine\bin\webwallpaper32.exe"), None);
     }
 }
 

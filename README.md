@@ -27,7 +27,6 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 | Area | What it does |
 |---|---|
 | Controller view | Draws the controller you plugged in: Xbox, DualSense (PS5), DualSense Edge, DualShock 4 (PS4), Switch Pro, 8BitDo Ultimate 2C or GameSir Cyclone 2, with matching button names. Pressed buttons flash inside their own outline |
-| Controller pictures | Use your own picture for any model, from a file or a link, with optional background removal. Mark the buttons once and presses light up on it, in the Controller tab and the overlay |
 | Battery | Shows the battery of wireless mice, keyboards, headsets and controllers, found by themselves: Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, PlayStation, Xbox, Switch Pro, Bluetooth devices and more. A device is only asked for its level after you allow its brand. An optional dock of battery rings sits at the side of the screen and hides for full-screen apps. A device that isn't read has a link that opens a filled-in report |
 | Binding | Click a key field, then press any key or mouse button. A rebind can have a switch key that turns it on and off, and a key that turns its turbo on and off |
 | Discord | Shows on your Discord profile that you are playing a game with Padloom, with a score you keep by hotkey, or a status of your own with your pictures, lines and up to two link buttons. Mutes and deafens Discord from a controller button, through keybinds you record in Discord |
@@ -66,22 +65,11 @@ cargo test
 
 You need Rust stable with the MSVC toolchain, plus the Visual Studio Build Tools and the Windows SDK. The SDK's `rc.exe` embeds the icon.
 
-## Releasing
-
-```powershell
-.\release.ps1 -Version 1.2.0 -Notes "What changed"
-```
-
-The script bumps the version, commits, tags and pushes. GitHub Actions then runs the tests, builds the app and `PadloomSetup.exe` (which embeds that exact app build), and creates the GitHub release with two files: the installer and `Padloom.exe`. Each step shows live on the repository's Actions tab, under the Release workflow ([.github/workflows/release.yml](.github/workflows/release.yml)). Running copies update from `Padloom.exe` and verify it against the SHA-256 GitHub publishes for it.
-
-"Run workflow" on the Actions tab does a trial run: it tests and builds without publishing, and attaches the built files to the run. `.\release.ps1 -Version 1.2.0 -Local` builds and publishes from this PC instead.
-
 ## Command line
 
 | Flag | Effect |
 |---|---|
 | `--minimized` | Start in the tray (this launch only) |
-| `--import-picture <model> <image> [marks.json]` | Set a controller picture from the command line (models: dualsense, dualsense-edge, dualshock4, xbox, switch-pro) |
 | `--import <file>` | Import a `.padloom` or `.amgp` file, handing it to the running copy if there is one |
 | `--uninstall [--quiet]` | Remove an installed copy (what Apps & Features runs) |
 | `--check-update` | Print whether a newer release exists |

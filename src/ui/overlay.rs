@@ -551,7 +551,7 @@ impl App {
                     });
                     if !o.kbm {
                         toggle_row(ui, "Move sticks", "Thumbstick caps follow your sticks", &mut o.move_sticks);
-                        toggle_row(ui, "Remove picture background", "With your own controller picture, show only the controller, not the backdrop it came on", &mut o.remove_picture_bg);
+                        toggle_row(ui, "Remove picture background", "Show only the controller, not the dark backdrop of its picture", &mut o.remove_picture_bg);
                     }
                 });
                 ui.add_space(12.0);

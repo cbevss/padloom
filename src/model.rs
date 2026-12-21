@@ -1434,7 +1434,7 @@ pub struct OverlayCfg {
     pub always_on_top: bool,
     pub move_sticks: bool,
     pub glow: GlowColour,
-    /// Show your own controller picture without its plain backdrop.
+    /// Show the controller picture without its plain backdrop.
     pub remove_picture_bg: bool,
     /// Bumped by "Reset position" in the app; the overlay recentres when it changes.
     pub reset_token: u32,

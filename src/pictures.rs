@@ -1,14 +1,9 @@
-//! User-supplied controller pictures. Each model (DualSense, Edge, DS4, Xbox, Switch) can use the
-//! built-in drawing or a picture the user imports from a file or a link. Pressed buttons light up
-//! where the user marked them on the picture. Stored in %APPDATA%\Padloom\pictures.
+//! The controller pictures: one built in for each model (DualSense, Edge, DS4, Xbox and so on),
+//! with the spot of every button on it, so pressed buttons light up in the right place.
 
 use crate::model::{ControllerKind, Element};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-const MAX_BYTES: u64 = 25 * 1024 * 1024;
-const MAX_SIDE: u32 = 2400;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum PictureModel {
@@ -26,6 +21,7 @@ pub enum PictureModel {
 static NAMED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 impl PictureModel {
+    #[cfg(test)]
     pub const ALL: [PictureModel; 7] = [PictureModel::DualSense, PictureModel::DualSenseEdge, PictureModel::DualShock4, PictureModel::Xbox, PictureModel::SwitchPro, PictureModel::EightBitDo2C, PictureModel::GameSirCyclone2];
 
     /// A controller Windows lists as an Xbox one, known by the name it or the battery reading gives.
@@ -126,35 +122,8 @@ pub struct Picture {
     pub cutout_file: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
-#[serde(default)]
-pub struct Pictures {
-    pub models: BTreeMap<PictureModel, Picture>,
-}
-
 pub fn element_key(e: Element) -> String {
     format!("{e:?}")
-}
-
-pub fn dir() -> PathBuf {
-    crate::storage::root().join("pictures")
-}
-
-fn index_path() -> PathBuf {
-    dir().join("pictures.json")
-}
-
-pub fn load() -> Pictures {
-    try_load().unwrap_or_default()
-}
-
-/// Reads the index. No index yet is not an error (no pictures set); anything else is.
-pub fn try_load() -> Result<Pictures, String> {
-    match std::fs::read_to_string(index_path()) {
-        Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| format!("{} is unreadable: {e}", index_path().display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Pictures::default()),
-        Err(e) => Err(format!("Can't read {}: {e}", index_path().display())),
-    }
 }
 
 /// Appends a line to %APPDATA%\Padloom\padloom.log (kept small).
@@ -168,139 +137,6 @@ pub fn log(msg: &str) {
         use std::io::Write;
         let _ = writeln!(f, "[{stamp}] {msg}");
     }
-}
-
-pub fn save(p: &Pictures) -> Result<(), String> {
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
-    let tmp = index_path().with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, index_path()).map_err(|e| e.to_string())
-}
-
-/// Modification stamp of the index, so other processes (the overlay) notice changes.
-pub fn stamp() -> Option<std::time::SystemTime> {
-    std::fs::metadata(index_path()).and_then(|m| m.modified()).ok()
-}
-
-pub fn path_of(p: &Picture) -> PathBuf {
-    dir().join(&p.file)
-}
-
-/// The file to show: the background-removed copy when asked for and available, else the original.
-pub fn display_path(p: &Picture, cutout: bool) -> PathBuf {
-    match (&p.cutout_file, cutout) {
-        (Some(f), true) => dir().join(f),
-        _ => path_of(p),
-    }
-}
-
-/// Downloads an image from a link (http or https), refusing anything over 25 MB.
-pub fn download(url: &str) -> Result<Vec<u8>, String> {
-    let url = url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Links must start with https:// or http://".into());
-    }
-    let resp = crate::updater::agent()?.get(url).call().map_err(|e| format!("Download failed: {e}"))?;
-    if let Some(len) = resp.header("Content-Length").and_then(|l| l.parse::<u64>().ok()) {
-        if len > MAX_BYTES {
-            return Err("That image is over 25 MB".into());
-        }
-    }
-    let mut bytes = Vec::new();
-    use std::io::Read;
-    resp.into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("Download failed: {e}"))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("That image is over 25 MB".into());
-    }
-    Ok(bytes)
-}
-
-pub struct Imported {
-    /// The picture as imported (only resized if it was over 2400 px).
-    pub original: image::RgbaImage,
-    /// The original file's bytes and extension, kept untouched when no resize was needed.
-    pub raw: Option<(Vec<u8>, &'static str)>,
-    /// A same-size copy with the plain background made transparent, when it has one.
-    pub cutout: Option<image::RgbaImage>,
-}
-
-/// Decodes PNG/JPEG/WebP bytes. The picture itself is never altered; when it sits on a plain
-/// backdrop, a separate same-size copy with that backdrop removed is made for the overlay.
-pub fn process(bytes: &[u8]) -> Result<Imported, String> {
-    let format = image::guess_format(bytes).ok();
-    let img = image::load_from_memory(bytes).map_err(|_| "That isn't a PNG, JPEG or WebP image".to_string())?;
-    let mut img = img.to_rgba8();
-    let mut resized = false;
-    if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
-        let s = MAX_SIDE as f32 / img.width().max(img.height()) as f32;
-        img = image::imageops::resize(&img, (img.width() as f32 * s) as u32, (img.height() as f32 * s) as u32, image::imageops::FilterType::Lanczos3);
-        resized = true;
-    }
-    if img.width() < 16 || img.height() < 16 {
-        return Err("That image is too small".into());
-    }
-    let ext = match format {
-        Some(image::ImageFormat::Png) => Some("png"),
-        Some(image::ImageFormat::Jpeg) => Some("jpg"),
-        Some(image::ImageFormat::WebP) => Some("webp"),
-        _ => None,
-    };
-    let raw = if resized { None } else { ext.map(|e| (bytes.to_vec(), e)) };
-    let mut cut = img.clone();
-    let cutout = remove_solid_background(&mut cut).then_some(cut);
-    Ok(Imported { original: img, raw, cutout })
-}
-
-/// Saves a picture for `model`, replacing any earlier one. Marks are cleared unless kept.
-pub fn store(pics: &mut Pictures, model: PictureModel, im: &Imported, keep_marks: bool) -> Result<(), String> {
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let old = pics.models.get(&model).cloned();
-    let file = match &im.raw {
-        Some((bytes, ext)) => {
-            let f = format!("{}.{ext}", model.slug());
-            std::fs::write(dir().join(&f), bytes).map_err(|e| format!("Could not save the picture: {e}"))?;
-            f
-        }
-        None => {
-            let f = format!("{}.png", model.slug());
-            im.original.save(dir().join(&f)).map_err(|e| format!("Could not save the picture: {e}"))?;
-            f
-        }
-    };
-    let cutout_file = match &im.cutout {
-        Some(c) => {
-            let f = format!("{}-cutout.png", model.slug());
-            c.save(dir().join(&f)).map_err(|e| format!("Could not save the picture: {e}"))?;
-            Some(f)
-        }
-        None => None,
-    };
-    if let Some(o) = &old {
-        for f in std::iter::once(&o.file).chain(o.cutout_file.iter()) {
-            if *f != file && Some(f) != cutout_file.as_ref() {
-                let _ = std::fs::remove_file(dir().join(f));
-            }
-        }
-    }
-    let entry = pics.models.entry(model).or_default();
-    entry.file = file;
-    entry.cutout_file = cutout_file;
-    entry.version += 1;
-    if !keep_marks {
-        entry.marks.clear();
-    }
-    save(pics)
-}
-
-pub fn remove(pics: &mut Pictures, model: PictureModel) -> Result<(), String> {
-    if let Some(p) = pics.models.remove(&model) {
-        let _ = std::fs::remove_file(path_of(&p));
-        if let Some(c) = &p.cutout_file {
-            let _ = std::fs::remove_file(dir().join(c));
-        }
-    }
-    save(pics)
 }
 
 fn close(a: &image::Rgba<u8>, b: [u8; 3], tol: i32) -> bool {
@@ -725,15 +561,12 @@ pub fn is_bundled(p: &Picture) -> bool {
 
 /// Decodes a picture (bundled or the user's), optionally the background-removed copy.
 pub fn load_rgba(p: &Picture, model: PictureModel, cutout: bool) -> Result<image::RgbaImage, String> {
-    if is_bundled(p) {
-        let mut img = image::load_from_memory(bundled_bytes(model)).map_err(|e| format!("Built-in picture is damaged: {e}"))?.to_rgba8();
-        if cutout {
-            remove_solid_background(&mut img);
-        }
-        return Ok(img);
+    let _ = p;
+    let mut img = image::load_from_memory(bundled_bytes(model)).map_err(|e| format!("Built-in picture is damaged: {e}"))?.to_rgba8();
+    if cutout {
+        remove_solid_background(&mut img);
     }
-    let path = display_path(p, cutout);
-    image::open(&path).map(|i| i.to_rgba8()).map_err(|e| format!("Can't load {}: {e}", path.display()))
+    Ok(img)
 }
 
 /// The elements worth marking on a picture of this model, in walkthrough order.
@@ -772,14 +605,8 @@ pub fn markable(model: PictureModel) -> Vec<Element> {
 mod tests {
     use super::*;
 
-    fn png(img: &image::RgbaImage) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    }
-
     #[test]
-    fn keeps_the_original_and_makes_a_same_size_cutout() {
+    fn a_plain_backdrop_is_cut_out_at_the_same_size() {
         // Dark background with a grey "controller" block and a darker panel inside it touching nothing.
         let mut img = image::RgbaImage::from_pixel(100, 60, image::Rgba([17, 17, 20, 255]));
         for y in 10..50 {
@@ -792,11 +619,8 @@ mod tests {
                 img.put_pixel(x, y, image::Rgba([20, 21, 24, 255])); // close to the background, but enclosed
             }
         }
-        let bytes = png(&img);
-        let out = process(&bytes).unwrap();
-        assert_eq!(out.raw.as_ref().map(|r| r.0.as_slice()), Some(bytes.as_slice()), "original bytes kept untouched");
-        assert_eq!(out.original, img);
-        let cut = out.cutout.expect("plain background gives a cutout");
+        let mut cut = img.clone();
+        assert!(remove_solid_background(&mut cut), "plain background gives a cutout");
         assert_eq!(cut.dimensions(), (100, 60), "same size, so button spots fit both");
         assert_eq!(cut.get_pixel(0, 0)[3], 0, "background is transparent");
         assert_eq!(cut.get_pixel(50, 30)[3], 255, "enclosed dark panel is kept");
@@ -809,8 +633,7 @@ mod tests {
         for (x, y, p) in img.enumerate_pixels_mut() {
             *p = image::Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255]);
         }
-        let out = process(&png(&img)).unwrap();
-        assert!(out.cutout.is_none(), "no plain background, no cutout");
+        assert!(!remove_solid_background(&mut img), "no plain background, no cutout");
     }
 
     #[test]
@@ -916,11 +739,6 @@ mod tests {
             assert_eq!(cut.dimensions(), img.dimensions());
             assert_eq!(cut.get_pixel(0, 0)[3], 0, "overlay copy has no backdrop");
         }
-    }
-
-    #[test]
-    fn rejects_non_images() {
-        assert!(process(b"not an image").is_err());
     }
 
     #[test]
