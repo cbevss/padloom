@@ -1,4 +1,5 @@
-//! The Discord page: what shows under your name on Discord, and a picture of how it will look.
+//! The Discord page: what shows under your name on Discord, a picture of how it will look, and
+//! the keys that mute and deafen Discord from a controller button.
 
 use super::theme::*;
 use super::App;
@@ -21,6 +22,21 @@ fn field(ui: &mut egui::Ui, name: &str, about: &str, text: &mut String, hint: &s
         ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
     });
     ui.add_space(4.0);
+}
+
+/// The keys Padloom presses for Discord's own keybinds: F13 and F14, which no keyboard has, so
+/// nothing else reacts to them.
+pub const MUTE_KEY: u16 = 0x7C;
+pub const DEAFEN_KEY: u16 = 0x7D;
+/// Time to get to Discord and click "Record Keybind" before the key is pressed.
+const SEND_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Presses and lets go of one key after `SEND_AFTER`, off the UI thread.
+fn send_soon(vk: u16) {
+    let _ = std::thread::Builder::new().name("padloom-discord-key".into()).spawn(move || {
+        std::thread::sleep(SEND_AFTER);
+        crate::output::play_def(&crate::model::MacroDef { name: String::new(), steps: vec![crate::model::MacroStep::Tap { vk }], repeat: 1, hotkey: None });
+    });
 }
 
 /// A key to press, with its name.
@@ -84,6 +100,67 @@ fn preview(ui: &mut egui::Ui, title: &str, act: Option<&Activity>, why_not: &str
 }
 
 impl App {
+    /// Muting and deafening Discord from a controller button. Discord takes no orders from other
+    /// programs for this, but it listens for keys of the user's choosing: Padloom presses one.
+    fn discord_keys_card(&mut self, ui: &mut egui::Ui) {
+        use crate::model::{Action, Binding, Btn};
+        let button = self.kind.label(Btn::Misc1);
+        let set = self.edit_set;
+        let on_button = |edit: &crate::model::Profile, vk: u16| edit.sets[set].buttons.iter().find(|(_, b)| b.actions == [Action::Key { vk }]).map(|(b, _)| *b);
+        let mut bind_mute = false;
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, "Mute and deafen from your controller");
+            ui.add(egui::Label::new(RichText::new("Discord listens for keys you choose in its own settings. Padloom presses F13 for mute and F14 for deafen: keys no keyboard has, so nothing else reacts. Teach Discord each key once: click Send in 3 seconds here, then in Discord open Settings → Keybinds → Add a Keybind, choose Toggle Mute (or Toggle Deafen), click Record Keybind and wait for the key to arrive.").size(12.0).color(pal().muted)).wrap());
+            ui.add_space(8.0);
+            for (name, key, vk) in [("Toggle mute", "F13", MUTE_KEY), ("Toggle deafen", "F14", DEAFEN_KEY)] {
+                let id = egui::Id::new(("discord-send", vk));
+                let sent: Option<std::time::Instant> = ui.data(|d| d.get_temp(id));
+                let left = sent.map(|t| SEND_AFTER.saturating_sub(t.elapsed())).filter(|l| !l.is_zero());
+                let bound = on_button(&self.edit, vk);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(format!("{name} · {key}")).color(pal().text));
+                        let about = match bound {
+                            Some(b) => format!("On {} in set {} of {}", self.kind.label(b), set + 1, self.edit.name),
+                            None if vk == MUTE_KEY => "Not on a button yet".to_string(),
+                            None => format!("Bind {key} to any button in the Controller tab"),
+                        };
+                        ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        match left {
+                            Some(l) => {
+                                ui.label(RichText::new(format!("Pressing {key} in {}…", l.as_secs() + 1)).color(pal().teal));
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                            }
+                            None => {
+                                if ui.add(ghost_button("Send in 3 seconds")).on_hover_text(format!("Presses {key} once, three seconds from now")).clicked() {
+                                    send_soon(vk);
+                                    ui.data_mut(|d| d.insert_temp(id, std::time::Instant::now()));
+                                }
+                            }
+                        }
+                        if vk == MUTE_KEY && bound != Some(Btn::Misc1) {
+                            let taken = self.edit.sets[set].buttons.get(&Btn::Misc1).is_some_and(|b| !b.is_empty());
+                            let text = if taken { format!("Replace what the {button} button does") } else { format!("Put it on the {button} button") };
+                            if ui.add(primary_button(&text)).on_hover_text(format!("In set {} of {}", set + 1, self.edit.name)).clicked() {
+                                bind_mute = true;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        });
+        if bind_mute && self.snapshot.is_none() {
+            self.edit.sets[set].buttons.insert(Btn::Misc1, Binding { actions: vec![Action::Key { vk: MUTE_KEY }], ..Default::default() });
+            self.commit_profile();
+            self.notify(format!("The {button} button now presses F13"), false);
+        }
+    }
+
     /// Keeps Discord told of what to show. Runs every frame; the connection does the waiting.
     pub(super) fn discord_tick(&mut self, cfg: &Config, status: &Status) {
         if self.snapshot.is_some() {
@@ -122,6 +199,8 @@ impl App {
                         ui.label(RichText::new(text).size(12.0).color(col));
                     }
                 });
+                ui.add_space(12.0);
+                self.discord_keys_card(ui);
                 if !d.enabled {
                     return;
                 }

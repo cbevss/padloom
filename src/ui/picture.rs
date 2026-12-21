@@ -316,16 +316,25 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
         if matches!(e, Element::Button(Btn::LStick) | Element::Button(Btn::RStick)) {
             continue;
         }
-        let level = super::controller::flash(ui.ctx(), opts.slot, e, a);
+        let mut level = super::controller::flash(ui.ctx(), opts.slot, e, a);
+        let mut glow = opts.glow;
+        // The DualSense's mute button has an orange light of its own: it shows orange when
+        // pressed, and stays lit for as long as the controller's light is on.
+        if e == Element::Button(Btn::Misc1) && matches!(model, PictureModel::DualSense | PictureModel::DualSenseEdge) {
+            glow = Color32::from_rgb(255, 146, 30);
+            if crate::mutelight::on() {
+                level = 1.0;
+            }
+        }
         if level > 0.0 {
             let key = pictures::element_key(e);
             match mask(ui.ctx(), model, pic, &key, m) {
                 Some((area, tex)) => {
                     let dst = Rect::from_min_size(img.min + vec2(area.min.x * img.width(), area.min.y * img.height()), vec2(area.width() * img.width(), area.height() * img.height()));
-                    p.image(tex.id(), dst, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), opts.glow.gamma_multiply(0.85 * level));
+                    p.image(tex.id(), dst, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), glow.gamma_multiply(0.85 * level));
                 }
                 None => {
-                    p.circle_filled(c, r, opts.glow.gamma_multiply(0.85 * level));
+                    p.circle_filled(c, r, glow.gamma_multiply(0.85 * level));
                 }
             }
         }

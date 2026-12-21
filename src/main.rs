@@ -21,6 +21,7 @@ mod lighting;
 mod mice;
 mod mapping;
 mod model;
+mod mutelight;
 mod output;
 mod pictures;
 mod platform;
@@ -68,6 +69,13 @@ fn main() -> eframe::Result<()> {
         let img = ico::IconImage::from_rgba_data(size, size, icon::render(size));
         let f = std::fs::File::create(&path).expect("create png");
         img.write_png(f).expect("write png");
+        return Ok(());
+    }
+
+    if let Some(i) = args.iter().position(|a| a == "--mute-light") {
+        // Dev aid: --mute-light on|off sets the mute light of a DualSense on a cable.
+        let on = args.get(i + 1).is_some_and(|a| a == "on");
+        println!("mute light {}: {} controller(s) took it", if on { "on" } else { "off" }, mutelight::test_write(on));
         return Ok(());
     }
 

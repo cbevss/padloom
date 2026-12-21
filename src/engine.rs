@@ -610,6 +610,7 @@ fn run(shared: Arc<Shared>) {
     let mut mux = Mux::new(WinSink { macros: shared.macros.clone() });
     let mut pads: HashMap<PadId, PadRuntime> = HashMap::new();
     let direct = DirectPads::start();
+    crate::mutelight::start();
     let mut haptic_out = haptics::Writer::start();
     let mut test_until: Option<Instant> = None;
     // Stick buzzes in progress on PlayStation controllers.
@@ -831,6 +832,8 @@ fn run(shared: Arc<Shared>) {
                 raw_pressed: p.input.pressed,
             });
         }
+        // The DualSense's mute button switches its orange light on and off, as it does on a PS5.
+        crate::mutelight::pressed(inputs.iter().any(|p| p.vendor == Some(SONY) && p.product.is_some_and(|id| [0x0CE6, 0x0DF2].contains(&id)) && p.snap.buttons[Btn::Misc1.index()]));
         // Directly read controllers have no disconnect event, so let go of any that have gone.
         let switch_kbm = shared.switch_kbm_set.swap(u8::MAX, Ordering::AcqRel);
         if switch_kbm != u8::MAX {
