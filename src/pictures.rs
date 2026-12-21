@@ -17,17 +17,52 @@ pub enum PictureModel {
     DualShock4,
     Xbox,
     SwitchPro,
+    EightBitDo2C,
+    GameSirCyclone2,
 }
 
+/// The connected controller's name, when it is one of the Xbox-style controllers with a picture
+/// of its own: 0 for none of them.
+static NAMED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 impl PictureModel {
-    pub const ALL: [PictureModel; 5] = [PictureModel::DualSense, PictureModel::DualSenseEdge, PictureModel::DualShock4, PictureModel::Xbox, PictureModel::SwitchPro];
+    pub const ALL: [PictureModel; 7] = [PictureModel::DualSense, PictureModel::DualSenseEdge, PictureModel::DualShock4, PictureModel::Xbox, PictureModel::SwitchPro, PictureModel::EightBitDo2C, PictureModel::GameSirCyclone2];
+
+    /// A controller Windows lists as an Xbox one, known by the name it or the battery reading gives.
+    pub fn named(name: &str) -> Option<Self> {
+        let name = name.to_lowercase();
+        if name.contains("8bitdo") && name.contains("ultimate 2c") && !name.contains("idle") {
+            Some(PictureModel::EightBitDo2C)
+        } else if name.contains("cyclone 2") {
+            Some(PictureModel::GameSirCyclone2)
+        } else {
+            None
+        }
+    }
+
+    /// Says which controller is connected, so `from_kind` can draw it rather than a plain Xbox one.
+    /// Dev aid: PADLOOM_SNAPSHOT_PAD=<name> draws that controller whatever is connected.
+    pub fn set_pad_name(name: &str) {
+        static FORCED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let name = FORCED.get_or_init(|| std::env::var("PADLOOM_SNAPSHOT_PAD").ok()).as_deref().unwrap_or(name);
+        let n = match Self::named(name) {
+            Some(PictureModel::EightBitDo2C) => 1,
+            Some(PictureModel::GameSirCyclone2) => 2,
+            _ => 0,
+        };
+        NAMED.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
 
     pub fn from_kind(kind: ControllerKind, edge: bool) -> Self {
         match kind {
             ControllerKind::PlayStation if edge => PictureModel::DualSenseEdge,
             ControllerKind::PlayStation => PictureModel::DualSense,
             ControllerKind::PlayStation4 => PictureModel::DualShock4,
-            ControllerKind::Xbox => PictureModel::Xbox,
+            ControllerKind::Xbox => match NAMED.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => PictureModel::EightBitDo2C,
+                2 => PictureModel::GameSirCyclone2,
+                _ => PictureModel::Xbox,
+            },
             ControllerKind::Nintendo => PictureModel::SwitchPro,
         }
     }
@@ -37,7 +72,7 @@ impl PictureModel {
         match self {
             PictureModel::DualSense | PictureModel::DualSenseEdge => ControllerKind::PlayStation,
             PictureModel::DualShock4 => ControllerKind::PlayStation4,
-            PictureModel::Xbox => ControllerKind::Xbox,
+            PictureModel::Xbox | PictureModel::EightBitDo2C | PictureModel::GameSirCyclone2 => ControllerKind::Xbox,
             PictureModel::SwitchPro => ControllerKind::Nintendo,
         }
     }
@@ -49,6 +84,8 @@ impl PictureModel {
             PictureModel::DualShock4 => "dualshock4",
             PictureModel::Xbox => "xbox",
             PictureModel::SwitchPro => "switch-pro",
+            PictureModel::EightBitDo2C => "8bitdo-ultimate-2c",
+            PictureModel::GameSirCyclone2 => "gamesir-cyclone-2",
         }
     }
 
@@ -59,6 +96,8 @@ impl PictureModel {
             PictureModel::DualShock4 => "DualShock 4 (PS4)",
             PictureModel::Xbox => "Xbox",
             PictureModel::SwitchPro => "Switch Pro",
+            PictureModel::EightBitDo2C => "8BitDo Ultimate 2C",
+            PictureModel::GameSirCyclone2 => "GameSir Cyclone 2",
         }
     }
 }
@@ -567,6 +606,8 @@ pub fn bundled_bytes(model: PictureModel) -> &'static [u8] {
         PictureModel::DualSenseEdge => include_bytes!("../assets/controllers/dualsense-edge.png"),
         PictureModel::DualShock4 => include_bytes!("../assets/controllers/dualshock4.png"),
         PictureModel::Xbox | PictureModel::SwitchPro => include_bytes!("../assets/controllers/xbox.png"),
+        PictureModel::EightBitDo2C => include_bytes!("../assets/controllers/8bitdo-ultimate-2c.png"),
+        PictureModel::GameSirCyclone2 => include_bytes!("../assets/controllers/gamesir-cyclone-2.png"),
     }
 }
 
@@ -758,5 +799,11 @@ mod tests {
         assert!(markable(PictureModel::DualSense).contains(&Element::Button(crate::model::Btn::Touchpad)));
         assert!(!markable(PictureModel::Xbox).contains(&Element::Button(crate::model::Btn::Touchpad)));
         assert_eq!(PictureModel::from_kind(ControllerKind::PlayStation, true), PictureModel::DualSenseEdge);
+        // Controllers Windows lists as Xbox ones are told apart by name.
+        assert_eq!(PictureModel::named("8BitDo Ultimate 2C Wireless Controller"), Some(PictureModel::EightBitDo2C));
+        assert_eq!(PictureModel::named("8BitDo Ultimate 2C (idle dongle)"), None);
+        assert_eq!(PictureModel::named("GameSir Cyclone 2"), Some(PictureModel::GameSirCyclone2));
+        assert_eq!(PictureModel::named("Xbox Wireless Controller"), None);
+        assert_eq!(PictureModel::GameSirCyclone2.kind(), ControllerKind::Xbox);
     }
 }

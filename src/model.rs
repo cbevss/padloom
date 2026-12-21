@@ -971,6 +971,9 @@ pub struct Config {
     pub last_kind: ControllerKind,
     /// Last controller was a DualSense Edge.
     pub last_edge: bool,
+    /// The name of the controller last connected, when it is one with a picture of its own.
+    #[serde(default)]
+    pub last_pad_name: String,
     /// Most passes a repeated macro section makes; 0 = no limit.
     pub macro_max_passes: u32,
     /// Longest a macro run lasts, in seconds; 0 = no limit.
@@ -988,6 +991,7 @@ pub struct Config {
     /// The keyboard picture picked by hand (its slug); empty shows the connected keyboard's.
     pub keyboard_pic: String,
     pub battery: BatteryCfg,
+    pub discord: DiscordCfg,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
     /// The Christmas theme has been put on once already, so the theme is the user's choice again.
@@ -1231,6 +1235,102 @@ pub struct BatteryCfg {
     pub low_alert: bool,
 }
 
+/// What a Discord status is about.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PresenceMode {
+    /// The game being played, with a score kept by hand.
+    #[default]
+    Game,
+    /// A status made up by the user.
+    Custom,
+}
+
+/// The word Discord puts before the title.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ActivityKind {
+    #[default]
+    Playing,
+    Listening,
+    Watching,
+    Competing,
+}
+
+impl ActivityKind {
+    /// Discord's number for it.
+    pub fn code(self) -> u8 {
+        match self {
+            ActivityKind::Playing => 0,
+            ActivityKind::Listening => 2,
+            ActivityKind::Watching => 3,
+            ActivityKind::Competing => 5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ActivityKind::Playing => "Playing",
+            ActivityKind::Listening => "Listening to",
+            ActivityKind::Watching => "Watching",
+            ActivityKind::Competing => "Competing in",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct PresenceButton {
+    pub label: String,
+    pub url: String,
+}
+
+/// A Discord status of the user's own making.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct CustomPresence {
+    pub kind: ActivityKind,
+    pub details: String,
+    pub state: String,
+    /// A link to a picture, or the name of one uploaded to the Discord application.
+    pub large_image: String,
+    pub large_text: String,
+    pub small_image: String,
+    pub small_text: String,
+    pub show_time: bool,
+    pub buttons: [PresenceButton; 2],
+}
+
+impl Default for CustomPresence {
+    fn default() -> Self {
+        Self { kind: ActivityKind::Playing, details: String::new(), state: String::new(), large_image: String::new(), large_text: String::new(), small_image: String::new(), small_text: String::new(), show_time: true, buttons: Default::default() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct DiscordCfg {
+    pub enabled: bool,
+    pub mode: PresenceMode,
+    /// The Discord application whose name shows as the title.
+    pub app_id: String,
+    pub show_score: bool,
+    /// Show nothing unless a game is running.
+    pub only_in_game: bool,
+    pub show_time: bool,
+    /// A "Download Padloom" button under the game, to the latest release.
+    pub link_button: bool,
+    /// Keys that add one to your score, to theirs, and that set both back to nothing.
+    pub mine_key: Option<crate::scripts::Hotkey>,
+    pub theirs_key: Option<crate::scripts::Hotkey>,
+    pub reset_key: Option<crate::scripts::Hotkey>,
+    pub custom: CustomPresence,
+}
+
+impl Default for DiscordCfg {
+    fn default() -> Self {
+        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, only_in_game: true, show_time: true, link_button: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
+    }
+}
+
 impl Default for BatteryCfg {
     fn default() -> Self {
         Self { enabled: true, listen_only: false, allowed: Vec::new(), dock: false, dock_autohide: true, low_at: 20, low_alert: true }
@@ -1381,6 +1481,7 @@ impl Default for Config {
             poll_hz: 250,
             last_kind: ControllerKind::Xbox,
             last_edge: false,
+            last_pad_name: String::new(),
             macro_max_passes: 10_000,
             macro_max_secs: 600,
             raw_sticks: false,
@@ -1396,6 +1497,7 @@ impl Default for Config {
             keyboard_look: Default::default(),
             keyboard_pic: String::new(),
             battery: BatteryCfg::default(),
+            discord: DiscordCfg::default(),
             theme: ThemeMode::Default,
             christmas_given: false,
             known_games: Vec::new(),

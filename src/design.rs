@@ -175,6 +175,8 @@ pub fn skin_bytes(skin: &str, model: PictureModel) -> Option<&'static [u8]> {
                 PictureModel::DualSenseEdge => include_bytes!(concat!("../assets/skins/", $dir, "/dualsense-edge.png")).as_slice(),
                 PictureModel::DualShock4 => include_bytes!(concat!("../assets/skins/", $dir, "/dualshock4.png")).as_slice(),
                 PictureModel::Xbox | PictureModel::SwitchPro => include_bytes!(concat!("../assets/skins/", $dir, "/xbox.png")).as_slice(),
+                // A skin is drawn to one controller's outline; these two have none yet.
+                PictureModel::EightBitDo2C | PictureModel::GameSirCyclone2 => return None,
             }
         };
     }

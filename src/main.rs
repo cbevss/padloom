@@ -4,6 +4,7 @@ mod amgp;
 mod battery;
 mod bundle;
 mod design;
+mod discord;
 mod drivers;
 mod emulation;
 mod execution;
@@ -189,6 +190,12 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Puts the game status on Discord for a few seconds and prints how Discord answered.
+    if args.iter().any(|a| a == "--discord-test") {
+        println!("{}", discord::test_run(10));
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--check-update") {
         match updater::check() {
             Ok(Some(i)) => println!("update available: {} (current {})", i.version, updater::current_version()),
@@ -326,7 +333,7 @@ fn main() -> eframe::Result<()> {
 fn import_picture_cli(slug: Option<&str>, image: Option<&str>, marks: Option<&str>) -> Result<String, String> {
     use pictures::{Mark, PictureModel};
     let slug = slug.ok_or("usage: --import-picture <model> <image> [marks.json]")?;
-    let model = PictureModel::ALL.into_iter().find(|m| m.slug() == slug).ok_or_else(|| format!("unknown model {slug}; use one of dualsense, dualsense-edge, dualshock4, xbox, switch-pro"))?;
+    let model = PictureModel::ALL.into_iter().find(|m| m.slug() == slug).ok_or_else(|| format!("unknown model {slug}; use one of dualsense, dualsense-edge, dualshock4, xbox, switch-pro, 8bitdo-ultimate-2c, gamesir-cyclone-2"))?;
     let bytes = std::fs::read(image.ok_or("missing image path")?).map_err(|e| e.to_string())?;
     let im = pictures::process(&bytes)?;
     let mut all = pictures::load();

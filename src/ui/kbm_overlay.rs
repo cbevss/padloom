@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn every_mouse_picture_has_its_buttons() {
-        for pic in crate::mice::PICS {
+        for pic in crate::mice::PICS.iter().chain(crate::mice::MORE_PICS) {
             let art = MouseArt::decode(pic).unwrap_or_else(|| panic!("{} does not decode", pic.slug));
             // Its designed version is there, and the same shape as the plain one.
             let skin = art.skin.as_ref().unwrap_or_else(|| panic!("{} has no design", pic.slug));

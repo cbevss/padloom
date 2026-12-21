@@ -26,10 +26,11 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 
 | Area | What it does |
 |---|---|
-| Controller view | Draws the controller you plugged in: Xbox, DualSense (PS5), DualSense Edge, DualShock 4 (PS4) or Switch Pro, with matching button names. Pressed buttons flash inside their own outline |
+| Controller view | Draws the controller you plugged in: Xbox, DualSense (PS5), DualSense Edge, DualShock 4 (PS4), Switch Pro, 8BitDo Ultimate 2C or GameSir Cyclone 2, with matching button names. Pressed buttons flash inside their own outline |
 | Controller pictures | Use your own picture for any model, from a file or a link, with optional background removal. Mark the buttons once and presses light up on it, in the Controller tab and the overlay |
 | Battery | Shows the battery of wireless mice, keyboards, headsets and controllers, found by themselves: Logitech, Razer, SteelSeries, HyperX, Corsair, ASUS, PlayStation, Xbox, Switch Pro, Bluetooth devices and more. A device is only asked for its level after you allow its brand. An optional dock of battery rings sits at the side of the screen and hides for full-screen apps. A device that isn't read has a link that opens a filled-in report |
-| Binding | Click a key field, then press any key or mouse button |
+| Binding | Click a key field, then press any key or mouse button. A rebind can have a switch key that turns it on and off, and a key that turns its turbo on and off |
+| Discord | Shows on your Discord profile that you are playing a game with Padloom, with a score you keep by hotkey, or a status of your own with your pictures, lines and up to two link buttons |
 | Button setup | Press each button once so every one registers, including the PS button, touchpad and mute |
 | Overlay | A floating, transparent, always-on-top controller overlay for streaming, with no taskbar button of its own. Drag to move, drag edges to resize, and lock it to make it click-through. Pick the model, background (transparent, dark, green, magenta), press colour and opacity |
 | Game macros | Ready-made macros: Rocket League quick chat and an offline-practice Horse Dash, GTA V Story Mode cheats, Skyrim and Minecraft commands, Stardew Valley animation cancel, Windows capture shortcuts |

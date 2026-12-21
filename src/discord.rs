@@ -1,0 +1,466 @@
+//! Discord Rich Presence: what shows under your name on Discord while Padloom runs. Either the
+//! game you are playing (with a score you keep), or a status of your own making.
+//!
+//! Padloom talks to the Discord app on this PC over its local pipe, and to nothing else. What
+//! shows as the title ("Playing ...") is the name of the Discord application whose ID is used.
+
+use crate::model::{ActivityKind, DiscordCfg, PresenceMode};
+use crate::scripts::{Hotkey, Inputs};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Padloom's own Discord application, for "playing a game with Padloom": its name is the title
+/// people see. An Application ID is public, not a secret.
+pub const PADLOOM_APP_ID: &str = "1584395015256412223";
+/// Where a Discord application is made.
+pub const PORTAL: &str = "https://discord.com/developers/applications";
+const LOGO: &str = "https://raw.githubusercontent.com/cbevss/padloom/main/assets/padloom-icon.png";
+/// Always the newest release, whichever that is when the button is pressed.
+const DOWNLOAD: &str = "https://github.com/cbevss/padloom/releases/latest";
+
+/// What Discord is asked to show.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Activity {
+    pub kind: ActivityKind,
+    pub details: Option<String>,
+    pub state: Option<String>,
+    pub large_image: Option<String>,
+    pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    /// When it began, in seconds since 1970: Discord counts up from it.
+    pub start: Option<u64>,
+    pub buttons: Vec<(String, String)>,
+}
+
+/// What can be written into a line with braces: {game}, {score}, {mine}, {theirs}, {profile}.
+pub struct Vars<'a> {
+    pub game: Option<&'a str>,
+    pub score: [u32; 2],
+    pub profile: &'a str,
+}
+
+pub fn score_text(score: [u32; 2]) -> String {
+    format!("{} \u{2013} {}", score[0], score[1])
+}
+
+pub fn fill(text: &str, v: &Vars) -> String {
+    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &score_text(v.score)).replace("{mine}", &v.score[0].to_string()).replace("{theirs}", &v.score[1].to_string()).replace("{profile}", v.profile)
+}
+
+/// A line as Discord takes it: trimmed, no longer than `max`, and nothing at all under `min`.
+fn clip(text: &str, min: usize, max: usize) -> Option<String> {
+    let t: String = text.trim().chars().take(max).collect();
+    (t.chars().count() >= min).then_some(t)
+}
+
+/// Whether a button's link is one Discord will take.
+pub fn link_ok(url: &str) -> bool {
+    let u = url.trim();
+    (u.starts_with("https://") || u.starts_with("http://")) && u.len() > 10 && u.len() <= 512 && !u.contains(char::is_whitespace)
+}
+
+/// The application ID in use, and why not if there is none.
+pub fn app_id(cfg: &DiscordCfg) -> Option<String> {
+    let own = cfg.app_id.trim();
+    let id = if cfg.mode == PresenceMode::Game && !PADLOOM_APP_ID.is_empty() { PADLOOM_APP_ID } else { own };
+    (id.len() >= 15 && id.len() <= 22 && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_string())
+}
+
+/// What to show for these settings right now; None shows nothing. `since` is when the game or
+/// status began.
+pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Activity)> {
+    if !cfg.enabled {
+        return None;
+    }
+    let id = app_id(cfg)?;
+    let act = match cfg.mode {
+        PresenceMode::Game => {
+            if v.game.is_none() && cfg.only_in_game {
+                return None;
+            }
+            Activity {
+                kind: ActivityKind::Playing,
+                details: clip(v.game.unwrap_or("Not in a game"), 2, 128),
+                state: if cfg.show_score && v.game.is_some() { Some(format!("Score: {}", score_text(v.score))) } else { None },
+                large_image: Some(LOGO.to_string()),
+                large_text: Some("Padloom".to_string()),
+                start: cfg.show_time.then_some(since),
+                buttons: if cfg.link_button { vec![("Download Padloom".to_string(), DOWNLOAD.to_string())] } else { Vec::new() },
+                ..Default::default()
+            }
+        }
+        PresenceMode::Custom => {
+            let c = &cfg.custom;
+            let large_image = clip(&fill(&c.large_image, v), 1, 300);
+            Activity {
+                kind: c.kind,
+                details: clip(&fill(&c.details, v), 2, 128),
+                state: clip(&fill(&c.state, v), 2, 128),
+                large_text: large_image.as_ref().and_then(|_| clip(&fill(&c.large_text, v), 2, 128)),
+                // Discord shows the small picture on the corner of the large one, never alone.
+                small_image: large_image.as_ref().and_then(|_| clip(&c.small_image, 1, 300)),
+                small_text: large_image.as_ref().and_then(|_| clip(&fill(&c.small_text, v), 2, 128)),
+                large_image,
+                start: c.show_time.then_some(since),
+                buttons: c.buttons.iter().filter(|b| link_ok(&b.url)).filter_map(|b| Some((clip(&fill(&b.label, v), 1, 32)?, b.url.trim().to_string()))).collect(),
+            }
+        }
+    };
+    Some((id, act))
+}
+
+/// The command that sets (or, with None, clears) the activity.
+pub fn payload(a: Option<&Activity>, pid: u32, nonce: u64) -> Value {
+    let activity = a.map(|a| {
+        let mut o = json!({ "type": a.kind.code() });
+        let mut put = |key: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                o[key] = json!(v);
+            }
+        };
+        put("details", &a.details);
+        put("state", &a.state);
+        let mut assets = json!({});
+        for (key, v) in [("large_image", &a.large_image), ("large_text", &a.large_text), ("small_image", &a.small_image), ("small_text", &a.small_text)] {
+            if let Some(v) = v {
+                assets[key] = json!(v);
+            }
+        }
+        if assets.as_object().is_some_and(|m| !m.is_empty()) {
+            o["assets"] = assets;
+        }
+        if let Some(s) = a.start {
+            o["timestamps"] = json!({ "start": s * 1000 });
+        }
+        if !a.buttons.is_empty() {
+            o["buttons"] = a.buttons.iter().take(2).map(|(label, url)| json!({ "label": label, "url": url })).collect();
+        }
+        o
+    });
+    json!({ "cmd": "SET_ACTIVITY", "args": { "pid": pid, "activity": activity }, "nonce": nonce.to_string() })
+}
+
+/// One message on Discord's pipe: what it is, how long, then the JSON.
+fn frame(op: u32, body: &Value) -> Vec<u8> {
+    let text = body.to_string();
+    let mut out = Vec::with_capacity(8 + text.len());
+    out.extend_from_slice(&op.to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+fn read_frame(pipe: &mut std::fs::File) -> std::io::Result<(u32, Value)> {
+    let mut head = [0u8; 8];
+    pipe.read_exact(&mut head)?;
+    let (op, len) = (u32::from_le_bytes([head[0], head[1], head[2], head[3]]), u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize);
+    if len > 1 << 20 {
+        return Err(std::io::Error::other("reply too long"));
+    }
+    let mut body = vec![0u8; len];
+    pipe.read_exact(&mut body)?;
+    Ok((op, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+// ---- The score, kept by hand ----
+
+static SCORE: Mutex<[u32; 2]> = Mutex::new([0, 0]);
+static KEYS_WAS: Mutex<[Option<bool>; 3]> = Mutex::new([None; 3]);
+
+pub fn score() -> [u32; 2] {
+    *SCORE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Adds to (or takes from) your side, 0, or theirs, 1.
+pub fn bump(side: usize, by: i32) {
+    let mut s = SCORE.lock().unwrap_or_else(|e| e.into_inner());
+    s[side] = (s[side] as i64 + by as i64).clamp(0, 9999) as u32;
+}
+
+pub fn reset_score() {
+    *SCORE.lock().unwrap_or_else(|e| e.into_inner()) = [0, 0];
+}
+
+pub fn has_keys(cfg: &DiscordCfg) -> bool {
+    cfg.enabled && (cfg.mine_key.is_some() || cfg.theirs_key.is_some() || cfg.reset_key.is_some())
+}
+
+/// The score keys, looked at by the engine on every pass. `quiet` presses nothing.
+pub fn poll_keys(cfg: &DiscordCfg, inp: &Inputs, quiet: bool) {
+    let mut was = KEYS_WAS.lock().unwrap_or_else(|e| e.into_inner());
+    let keys: [&Option<Hotkey>; 3] = [&cfg.mine_key, &cfg.theirs_key, &cfg.reset_key];
+    for (i, key) in keys.into_iter().enumerate() {
+        match key {
+            Some(k) if crate::scripts::just_pressed(k, inp, quiet, &mut was[i]) => match i {
+                0 | 1 => bump(i, 1),
+                _ => reset_score(),
+            },
+            Some(_) => {}
+            None => was[i] = None,
+        }
+    }
+}
+
+// ---- When the thing shown began ----
+
+static SINCE: Mutex<(String, u64)> = Mutex::new((String::new(), 0));
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// What to show right now. The clock starts again when the game (or the mode) changes.
+pub fn activity(cfg: &DiscordCfg, v: &Vars) -> Option<(String, Activity)> {
+    let key = match cfg.mode {
+        PresenceMode::Game => format!("game:{}", v.game.unwrap_or("")),
+        PresenceMode::Custom => "own".to_string(),
+    };
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if since.0 != key || since.1 == 0 {
+        *since = (key, now_secs());
+    }
+    activity_at(cfg, v, since.1)
+}
+
+// ---- The connection ----
+
+/// How things stand with Discord, for the page to say.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum Link {
+    #[default]
+    Off,
+    /// The Discord app isn't running on this PC (or isn't answering).
+    NoDiscord,
+    /// Connected; the name is the Discord account's.
+    Connected(String),
+    /// Discord said no, in its own words.
+    Refused(String),
+}
+
+static WANT: Mutex<Option<(String, Activity)>> = Mutex::new(None);
+static LINK: Mutex<Link> = Mutex::new(Link::Off);
+static START: std::sync::Once = std::sync::Once::new();
+
+pub fn link() -> Link {
+    LINK.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_link(l: Link) {
+    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = l;
+}
+
+/// Tells the connection what should show from now on. None takes the status down.
+pub fn set(want: Option<(String, Activity)>) {
+    let wanted = want.is_some();
+    *WANT.lock().unwrap_or_else(|e| e.into_inner()) = want;
+    if wanted {
+        START.call_once(|| {
+            std::thread::Builder::new().name("padloom-discord".into()).spawn(run).ok();
+        });
+    }
+}
+
+/// Opens Discord's pipe and says hello. Ok gives the account's name.
+fn connect(id: &str) -> Result<(std::fs::File, String), Link> {
+    for n in 0..10 {
+        let Ok(mut pipe) = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}")) else { continue };
+        if pipe.write_all(&frame(0, &json!({ "v": 1, "client_id": id }))).is_err() {
+            continue;
+        }
+        return match read_frame(&mut pipe) {
+            Ok((1, v)) if v["evt"] == "READY" => {
+                let user = &v["data"]["user"];
+                let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("your account").to_string();
+                Ok((pipe, name))
+            }
+            Ok((_, v)) => Err(Link::Refused(v["message"].as_str().or_else(|| v["data"]["message"].as_str()).unwrap_or("Discord refused the Application ID").to_string())),
+            Err(_) => Err(Link::NoDiscord),
+        };
+    }
+    Err(Link::NoDiscord)
+}
+
+fn run() {
+    let mut pipe: Option<(String, std::fs::File, String)> = None;
+    let mut sent: Option<Activity> = None;
+    let mut last_try: Option<Instant> = None;
+    let mut last_send: Option<Instant> = None;
+    let mut nonce = 0u64;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let want = WANT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some((id, act)) = want else {
+            // Closing the pipe takes the status down.
+            if pipe.take().is_some() || link() != Link::Off {
+                set_link(Link::Off);
+            }
+            sent = None;
+            continue;
+        };
+        if pipe.as_ref().is_some_and(|p| p.0 != id) {
+            pipe = None;
+            sent = None;
+        }
+        if pipe.is_none() {
+            if last_try.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+                continue;
+            }
+            last_try = Some(Instant::now());
+            match connect(&id) {
+                Ok((f, user)) => {
+                    set_link(Link::Connected(user.clone()));
+                    pipe = Some((id.clone(), f, user));
+                }
+                Err(l) => {
+                    set_link(l);
+                    continue;
+                }
+            }
+        }
+        // Discord takes a few changes a minute and no more, so they are spaced out.
+        if sent.as_ref() == Some(&act) || last_send.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+            continue;
+        }
+        let Some((_, f, user)) = pipe.as_mut() else { continue };
+        nonce += 1;
+        last_send = Some(Instant::now());
+        let reply = f.write_all(&frame(1, &payload(Some(&act), std::process::id(), nonce))).and_then(|_| read_frame(f));
+        match reply {
+            Ok((1, v)) if v["evt"] == "ERROR" => {
+                set_link(Link::Refused(v["data"]["message"].as_str().unwrap_or("Discord didn't take the status").to_string()));
+                sent = Some(act);
+            }
+            Ok((1, _)) => {
+                set_link(Link::Connected(user.clone()));
+                sent = Some(act);
+            }
+            _ => {
+                // Discord was closed: wait for it to come back.
+                pipe = None;
+                sent = None;
+                set_link(Link::NoDiscord);
+            }
+        }
+    }
+}
+
+/// For `--discord-test`: puts the game status up for a few seconds and says how Discord took it.
+pub fn test_run(secs: u64) -> String {
+    let cfg = DiscordCfg { enabled: true, ..Default::default() };
+    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: [3, 1], profile: "" }, now_secs()) else { return "nothing to show".into() };
+    set(Some(want));
+    let mut seen = Vec::new();
+    for _ in 0..secs * 2 {
+        std::thread::sleep(Duration::from_millis(500));
+        let l = link();
+        if seen.last() != Some(&l) {
+            seen.push(l);
+        }
+    }
+    set(None);
+    std::thread::sleep(Duration::from_millis(1200));
+    format!("{seen:?}, then {:?}", link())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PresenceButton;
+
+    const ID: &str = "123456789012345678";
+
+    fn vars(game: Option<&'static str>) -> Vars<'static> {
+        Vars { game, score: [3, 1], profile: "Desktop" }
+    }
+
+    fn game_cfg() -> DiscordCfg {
+        DiscordCfg { enabled: true, app_id: ID.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_game_shows_with_its_score() {
+        let (id, a) = activity_at(&game_cfg(), &vars(Some("Rocket League")), 1000).unwrap();
+        assert_eq!(id, PADLOOM_APP_ID);
+        assert_eq!((a.details.as_deref(), a.state.as_deref(), a.start), (Some("Rocket League"), Some("Score: 3 \u{2013} 1"), Some(1000)));
+        assert_eq!(a.kind, ActivityKind::Playing);
+        // The download button is there unless switched off, and goes to the latest release.
+        assert_eq!(a.buttons, vec![("Download Padloom".to_string(), "https://github.com/cbevss/padloom/releases/latest".to_string())]);
+        assert!(activity_at(&DiscordCfg { link_button: false, ..game_cfg() }, &vars(Some("Rocket League")), 0).unwrap().1.buttons.is_empty());
+        // Without the score, and without the clock.
+        let a = activity_at(&DiscordCfg { show_score: false, show_time: false, ..game_cfg() }, &vars(Some("Rocket League")), 1000).unwrap().1;
+        assert_eq!((a.state, a.start), (None, None));
+    }
+
+    #[test]
+    fn nothing_shows_when_it_is_off_has_no_id_or_no_game() {
+        assert!(activity_at(&DiscordCfg { enabled: false, ..game_cfg() }, &vars(Some("X Game")), 0).is_none());
+        // A status of your own needs your own application; the game one has Padloom's.
+        assert!(activity_at(&DiscordCfg { mode: PresenceMode::Custom, app_id: "abc".into(), ..game_cfg() }, &vars(Some("X Game")), 0).is_none());
+        assert!(activity_at(&DiscordCfg { app_id: String::new(), ..game_cfg() }, &vars(Some("X Game")), 0).is_some());
+        assert!(activity_at(&game_cfg(), &vars(None), 0).is_none());
+        // Asked to show outside games too, it says so.
+        let a = activity_at(&DiscordCfg { only_in_game: false, ..game_cfg() }, &vars(None), 0).unwrap().1;
+        assert_eq!((a.details.as_deref(), a.state), (Some("Not in a game"), None));
+    }
+
+    #[test]
+    fn a_status_of_your_own_is_sent_as_written() {
+        let mut cfg = DiscordCfg { mode: PresenceMode::Custom, ..game_cfg() };
+        cfg.custom.kind = ActivityKind::Competing;
+        cfg.custom.details = "Ranked in {game}".into();
+        cfg.custom.state = "{mine} wins, {theirs} losses".into();
+        cfg.custom.large_image = "https://example.com/me.png".into();
+        cfg.custom.large_text = "My picture".into();
+        cfg.custom.buttons = [PresenceButton { label: "My channel".into(), url: "https://example.com/me".into() }, PresenceButton { label: "Broken".into(), url: "example.com".into() }];
+        let a = activity_at(&cfg, &vars(Some("Siege")), 5).unwrap().1;
+        assert_eq!((a.details.as_deref(), a.state.as_deref()), (Some("Ranked in Siege"), Some("3 wins, 1 losses")));
+        // A button without a proper link is left out, never sent broken.
+        assert_eq!(a.buttons, vec![("My channel".to_string(), "https://example.com/me".to_string())]);
+        let p = payload(Some(&a), 42, 7);
+        assert_eq!((p["cmd"].as_str(), p["args"]["pid"].as_u64(), p["nonce"].as_str()), (Some("SET_ACTIVITY"), Some(42), Some("7")));
+        let act = &p["args"]["activity"];
+        assert_eq!((act["type"].as_u64(), act["timestamps"]["start"].as_u64()), (Some(5), Some(5000)));
+        assert_eq!((act["assets"]["large_image"].as_str(), act["assets"]["large_text"].as_str()), (Some("https://example.com/me.png"), Some("My picture")));
+        assert_eq!(act["buttons"][0]["label"], "My channel");
+        assert!(act["assets"].get("small_image").is_none());
+    }
+
+    #[test]
+    fn lines_discord_would_refuse_are_left_out() {
+        let mut cfg = DiscordCfg { mode: PresenceMode::Custom, ..game_cfg() };
+        cfg.custom.details = " x ".into();
+        cfg.custom.state = "y".repeat(300);
+        cfg.custom.small_image = "badge".into();
+        let a = activity_at(&cfg, &vars(None), 0).unwrap().1;
+        // One letter is too short; a long line is cut; a small picture needs a large one.
+        assert_eq!((a.details.clone(), a.state.as_ref().map(|s| s.len()), a.small_image.clone()), (None, Some(128), None));
+        let p = payload(Some(&a), 1, 1);
+        assert!(p["args"]["activity"].get("assets").is_none() && p["args"]["activity"].get("buttons").is_none());
+        // Taking the status down sends no activity at all.
+        assert!(payload(None, 1, 2)["args"]["activity"].is_null());
+        assert!(link_ok("https://twitch.tv/me") && !link_ok("twitch.tv/me") && !link_ok("https://a b.com/x"));
+    }
+
+    #[test]
+    fn a_message_is_its_kind_its_length_and_its_text() {
+        let f = frame(1, &json!({ "a": 1 }));
+        assert_eq!(&f[..8], &[1, 0, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(&f[8..], br#"{"a":1}"#);
+    }
+
+    #[test]
+    fn the_score_is_kept_by_hand() {
+        reset_score();
+        bump(0, 1);
+        bump(0, 1);
+        bump(1, 1);
+        bump(1, -5);
+        assert_eq!(score(), [2, 0]);
+        assert_eq!(score_text(score()), "2 \u{2013} 0");
+        reset_score();
+        assert_eq!(score(), [0, 0]);
+    }
+}

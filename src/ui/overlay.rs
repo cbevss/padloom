@@ -327,6 +327,7 @@ impl eframe::App for OverlayApp {
             .unwrap_or((PadSnapshot::default(), self.config.last_kind, self.config.last_edge));
         let kind = o.model.kind(detected);
         let edge = o.model.edge(detected_edge);
+        crate::pictures::PictureModel::set_pad_name(&self.config.last_pad_name);
         // The overlay runs in its own process, so it works out the app's glow from the saved settings.
         let app_glow = super::theme::Palette::build(self.config.theme, self.config.accent, self.config.input_glow).glow;
         let glow = overlay_glow(o.glow, app_glow);

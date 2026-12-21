@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Padloom: play keyboard-and-mouse games with a controller</title>
+<meta name="description" content="Padloom is a free, open-source Windows app that maps controller buttons, sticks and triggers to keys, mouse, macros and scripts.">
+<meta property="og:title" content="Padloom">
+<meta property="og:description" content="Map your controller to keyboard and mouse on Windows. Free and open source.">
+<meta property="og:image" content="https://padloom.app/img/screenshot.png">
+<meta property="og:url" content="https://padloom.app/">
+<meta name="theme-color" content="#232528">
+<link rel="icon" href="img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --slate: #2d2f32;      /* the top of the icon's tile */
+    --pit: #131417;        /* the bottom of it */
+    --ring: #f3f4f6;       /* the white ring */
+    --violet: #7c6cff;     /* the violet ring */
+    --violet-soft: #a79cff;
+    --mist: #a9adb6;       /* quiet text */
+    --seam: rgba(243, 244, 246, .12);
+    --display: "Unbounded", "Arial Rounded MT Bold", system-ui, sans-serif;
+    --body: "Figtree", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font: 400 1.0625rem/1.6 var(--body);
+    color: var(--ring);
+    background: var(--pit) linear-gradient(var(--slate), var(--pit) 70rem) no-repeat;
+    -webkit-font-smoothing: antialiased;
+  }
+  img { max-width: 100%; height: auto; display: block; }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--violet-soft); outline-offset: 3px; border-radius: 4px; }
+  .wrap { width: min(72rem, 100% - 3rem); margin-inline: auto; }
+
+  /* ---- top ---- */
+  .top { display: flex; align-items: center; justify-content: space-between; padding-block: 1.25rem; }
+  .brand { display: flex; align-items: center; gap: .7rem; text-decoration: none; font: 700 1.05rem var(--display); letter-spacing: -.01em; }
+  .brand img { width: 2.1rem; border-radius: .55rem; }
+  .brand span span { color: var(--violet-soft); }
+  .top nav { display: flex; gap: 1.6rem; font-weight: 500; }
+  .top nav a { text-decoration: none; color: var(--mist); }
+  .top nav a:hover { color: var(--ring); }
+
+  /* ---- hero ---- */
+  .hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 3rem; align-items: center; padding-block: 3.5rem 4.5rem; }
+  h1 { font: 700 clamp(2.1rem, 4.6vw, 3.6rem)/1.08 var(--display); letter-spacing: -.035em; margin: 0 0 1.4rem; text-wrap: balance; }
+  .lede { font-size: 1.2rem; color: var(--mist); max-width: 34rem; margin: 0 0 2rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .9rem; align-items: center; }
+  .button { display: inline-flex; align-items: center; gap: .6rem; padding: .95rem 1.5rem; border-radius: 999px; font: 600 1.05rem var(--body); text-decoration: none; }
+  .button.main { background: var(--violet); color: #fff; box-shadow: 0 .6rem 2rem -0.6rem var(--violet); }
+  .button.main:hover { background: #8b7dff; }
+  .button.plain { border: 1.5px solid var(--seam); }
+  .button.plain:hover { border-color: var(--ring); }
+  .small { font-size: .95rem; color: var(--mist); margin: 1.1rem 0 0; }
+
+  /* ---- the loom: press a button, a thread pulls a key ---- */
+  .loom { margin: 0; }
+  .loom svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .panel { fill: #111114; stroke: var(--seam); }
+  .btn { cursor: pointer; }
+  .btn .face { fill: transparent; stroke: transparent; stroke-width: 2; transition: fill .08s; }
+  .key text { font: 600 13px var(--body); fill: var(--ring); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  .btn:hover .face, .btn:focus-visible .face { stroke: var(--violet-soft); }
+  .btn:focus-visible { outline: none; }
+  .thread { fill: none; stroke: rgba(243, 244, 246, .22); stroke-width: 1.5; stroke-linecap: round; transition: stroke .1s, stroke-width .1s; }
+  .key .cap { fill: #2b2d31; stroke: rgba(243, 244, 246, .28); stroke-width: 1.5; transition: transform .08s, fill .08s; }
+  .key .under { fill: #050506; }
+  .on .face { fill: rgba(124, 108, 255, .9); stroke: var(--violet-soft); }
+  .thread.on { stroke: var(--violet-soft); stroke-width: 2.5; }
+  .key.on .cap { fill: var(--violet); stroke: var(--violet-soft); transform: translateY(3px); }
+  .key.on text { transform: translateY(3px); }
+  .loom figcaption { color: var(--mist); font-size: .95rem; margin-top: .9rem; min-height: 1.6em; }
+  .loom figcaption b { color: var(--ring); font-weight: 600; }
+
+  /* ---- sections ---- */
+  section { padding-block: 4.5rem; }
+  h2 { font: 700 clamp(1.5rem, 2.6vw, 2.1rem)/1.15 var(--display); letter-spacing: -.03em; margin: 0 0 1rem; text-wrap: balance; }
+  .intro { color: var(--mist); max-width: 40rem; margin: 0 0 2.5rem; }
+  .shot { border-radius: .9rem; border: 1px solid var(--seam); box-shadow: 0 2.5rem 5rem -2rem #000; }
+
+  .does { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 3.5rem; margin: 0; }
+  .does div { padding-block: 1.3rem; border-top: 1px solid var(--seam); }
+  .does dt { font-weight: 600; font-size: 1.1rem; margin-bottom: .25rem; }
+  .does dd { margin: 0; color: var(--mist); max-width: 32rem; }
+
+  .pair { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 3rem; align-items: center; }
+  .pair + .pair { margin-top: 5rem; }
+  .pair.flip { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); }
+  .pair.flip > :first-child { order: 2; }
+  .pair p { color: var(--mist); margin: 0; }
+
+  .pads { display: flex; flex-wrap: wrap; gap: .6rem; padding: 0; margin: 0; list-style: none; }
+  .pads li { padding: .5rem 1rem; border: 1.5px solid var(--seam); border-radius: 999px; font-weight: 500; }
+
+  /* ---- download ---- */
+  .get { background: #1a1b1e; border-block: 1px solid var(--seam); }
+  .get .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 3rem; align-items: start; }
+  .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+  .steps li { counter-increment: step; display: grid; grid-template-columns: 2.4rem 1fr; gap: 1rem; padding-block: 1rem; border-top: 1px solid var(--seam); }
+  .steps li::before { content: counter(step); font: 700 1.1rem var(--display); color: var(--violet-soft); }
+  .steps b { display: block; font-weight: 600; }
+  .steps span { color: var(--mist); }
+
+  footer { padding-block: 2.5rem 3.5rem; color: var(--mist); font-size: .95rem; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2.5rem; justify-content: space-between; }
+  footer p { margin: 0; max-width: 38rem; }
+  footer nav { display: flex; gap: 1.5rem; }
+
+  @media (max-width: 54rem) {
+    .hero, .pair, .pair.flip, .get .wrap { grid-template-columns: minmax(0, 1fr); }
+    .hero { padding-block: 2rem 3rem; gap: 2.5rem; }
+    .pair.flip > :first-child { order: 0; }
+    .does { grid-template-columns: minmax(0, 1fr); }
+    section { padding-block: 3.2rem; }
+    .top nav a.hide { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="wrap top">
+  <a class="brand" href="/"><img src="img/icon.png" alt="" width="34" height="34"><span>Pad<span>loom</span></span></a>
+  <nav aria-label="Site">
+    <a class="hide" href="#does">What it does</a>
+    <a class="hide" href="#controllers">Controllers</a>
+    <a href="https://github.com/cbevss/padloom">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <h1>Your controller, playing the keyboard.</h1>
+      <p class="lede">Padloom maps every button, stick and trigger to keys, mouse, macros and scripts, so any Windows game or app works with the controller you already own.</p>
+      <div class="actions">
+        <a class="button main" href="https://github.com/cbevss/padloom/releases/latest/download/PadloomSetup.exe">Download for Windows</a>
+        <a class="button plain" href="https://github.com/cbevss/padloom">View the source</a>
+      </div>
+      <p class="small"><span id="version">Free and open source.</span> Installs for your account, with no admin rights.</p>
+    </div>
+
+    <figure class="loom">
+      <svg id="loom" viewBox="0 0 680 380" role="group" aria-label="A PS5 controller whose buttons are tied to keyboard keys. Press a button to press its key."></svg>
+      <figcaption id="said" aria-live="polite">Press a face button, L1 or R1 here, or plug in a controller and press one.</figcaption>
+    </figure>
+  </div>
+
+  <div class="wrap">
+    <img class="shot" src="img/screenshot.png" alt="Padloom's Controller tab, showing an Xbox controller with each button's binding" width="1280" height="800">
+  </div>
+
+  <section id="does">
+    <div class="wrap">
+      <h2>What it does</h2>
+      <p class="intro">Everything is set by clicking a button on a picture of your controller and pressing the key you want it to be.</p>
+      <dl class="does">
+        <div><dt>Buttons become anything</dt><dd>One button can press several keys, click or move the mouse, scroll, type text, open a program or run a macro.</dd></div>
+        <div><dt>Sticks become the mouse</dt><dd>Aim with a stick using five response curves, or use it as WASD, a scroll wheel or an absolute cursor.</dd></div>
+        <div><dt>Turbo, toggle and long press</dt><dd>Repeat a press up to 30 times a second, hold with one tap, or give a long press its own action. A key can switch any of them on and off mid-game.</dd></div>
+        <div><dt>Eight sets per profile</dt><dd>Hold a button to shift to a second layout, like a function key, or switch sets for driving, menus and on-foot.</dd></div>
+        <div><dt>Profiles that follow the game</dt><dd>Padloom changes profile by itself when a different game comes to the front.</dd></div>
+        <div><dt>Macros you can record</dt><dd>Record keys with their timing, tidy them in a step list, and repeat sections while a button is held.</dd></div>
+        <div><dt>Scripts</dt><dd>Write Luau, Python, JavaScript, PowerShell or Lua, and run it in a sandbox or as a program on your PC.</dd></div>
+        <div><dt>Keyboard and mouse too</dt><dd>Rebind keys and mouse buttons the same way, or have a key press a controller button.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="pair">
+        <div>
+          <h2>An overlay for your stream</h2>
+          <p>A transparent controller floats over the game and lights up as you press. Pick the model, the colours and how see-through it is, then lock it so clicks pass straight through.</p>
+        </div>
+        <img class="shot" src="img/screenshot-overlay.png" alt="The Overlay tab, with a controller overlay preview and its colour settings" width="1280" height="800" loading="lazy">
+      </div>
+      <div class="pair flip">
+        <div>
+          <h2>Battery levels at the edge of the screen</h2>
+          <p>Padloom reads the battery of wireless mice, keyboards, headsets and controllers. A small dock of rings tucks into the side of the screen and slides out when you point at it. A device is only asked for its level after you allow its brand.</p>
+        </div>
+        <img class="shot" src="img/screenshot-battery.png" alt="The Battery tab, listing devices with a ring showing each one's level" width="1280" height="700" loading="lazy">
+      </div>
+    </div>
+  </section>
+
+  <section id="controllers">
+    <div class="wrap">
+      <h2>Draws the controller you plugged in</h2>
+      <p class="intro">Button names and the picture match your controller. PlayStation controllers are read directly, so the touchpad, mute button and battery work as well.</p>
+      <ul class="pads">
+        <li>Xbox</li><li>DualSense (PS5)</li><li>DualSense Edge</li><li>DualShock 4 (PS4)</li><li>Switch Pro</li><li>8BitDo and other XInput pads</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="get" id="download">
+    <div class="wrap">
+      <div>
+        <h2>Get Padloom</h2>
+        <p class="intro">Free, with the source open under the AGPL-3.0 licence. It updates itself when a new version is out.</p>
+        <div class="actions">
+          <a class="button main" href="https://github.com/cbevss/padloom/releases/latest/download/PadloomSetup.exe">Download for Windows</a>
+          <a class="button plain" href="https://github.com/cbevss/padloom/releases/latest">All files and release notes</a>
+        </div>
+      </div>
+      <ol class="steps">
+        <li><div><b>Download PadloomSetup.exe</b><span>Windows may ask whether to keep or run it, because the app is new and unsigned.</span></div></li>
+        <li><div><b>Run it</b><span>It installs for your account only and adds a Start Menu shortcut.</span></div></li>
+        <li><div><b>Plug in your controller</b><span>Padloom draws it. Click a button on the picture and press the key it should be.</span></div></li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Padloom is an independent open-source project. It is not affiliated with Microsoft, Sony, Nintendo or any controller maker.</p>
+    <nav aria-label="Project">
+      <a href="https://github.com/cbevss/padloom">GitHub</a>
+      <a href="https://github.com/cbevss/padloom/issues">Report a problem</a>
+      <a href="https://github.com/cbevss/padloom/blob/main/LICENSE">Licence</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+// The loom: each controller button is tied by a thread to the key it presses.
+(() => {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("loom"), said = document.getElementById("said");
+  const el = (name, attrs, parent = svg) => {
+    const n = document.createElementNS(NS, name);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    parent.appendChild(n);
+    return n;
+  };
+  // Padloom's own picture of a DualSense, and where its buttons are on it (from the app's
+  // marks): name, centre and radius as parts of the picture, the key, the gamepad button number.
+  const PIC = { x: 14, y: 40, w: 430, h: 300 };
+  const binds = [
+    { name: "L1", mx: 0.2264, my: 0.1586, mr: 0.035, key: "Q", pad: 4 },
+    { name: "R1", mx: 0.7453, my: 0.1586, mr: 0.035, key: "E", pad: 5 },
+    { name: "Triangle", mx: 0.748, my: 0.3056, mr: 0.0283, key: "F", pad: 3 },
+    { name: "Circle", mx: 0.8086, my: 0.3965, mr: 0.0283, key: "Ctrl", pad: 1 },
+    { name: "Square", mx: 0.686, my: 0.3965, mr: 0.0283, key: "R", pad: 2 },
+    { name: "Cross", mx: 0.748, my: 0.4855, mr: 0.0283, key: "Space", pad: 0 },
+  ];
+  el("rect", { class: "panel", x: 0.5, y: 0.5, width: 679, height: 379, rx: 16 });
+  el("image", { href: "img/dualsense.png", x: PIC.x, y: PIC.y, width: PIC.w, height: PIC.h, preserveAspectRatio: "xMidYMid meet" });
+  const threads = el("g", {});
+  binds.forEach((b, i) => {
+    const ky = 44 + i * 58, kx = 560;
+    b.x = PIC.x + b.mx * PIC.w; b.y = PIC.y + b.my * PIC.h; b.r = b.mr * PIC.w;
+    const from = [b.x + b.r, b.y];
+    // L1's thread goes over the top of the controller; the rest run straight for their key.
+    const d = i === 0
+      ? `M${b.x} ${b.y - b.r} C 180 4, 440 ${ky}, ${kx} ${ky}`
+      : `M${from[0]} ${from[1]} C ${from[0] + 90} ${from[1]}, ${kx - 110} ${ky}, ${kx} ${ky}`;
+    b.thread = el("path", { class: "thread", d }, threads);
+    b.btn = el("g", { class: "btn", tabindex: 0, role: "button", "aria-label": `${b.name}, tied to ${b.key}` });
+    el("circle", { class: "face", cx: b.x, cy: b.y, r: b.r }, b.btn);
+    b.keyEl = el("g", { class: "key" });
+    el("rect", { class: "under", x: kx, y: ky - 16, width: 96, height: 38, rx: 8 }, b.keyEl);
+    el("rect", { class: "cap", x: kx, y: ky - 19, width: 96, height: 38, rx: 8 }, b.keyEl);
+    el("text", { x: kx + 48, y: ky }, b.keyEl).textContent = b.key;
+    const set = on => press(b, on);
+    b.btn.addEventListener("pointerdown", e => { e.preventDefault(); b.btn.setPointerCapture(e.pointerId); set(true); });
+    b.btn.addEventListener("pointerup", () => set(false));
+    b.btn.addEventListener("pointercancel", () => set(false));
+    b.btn.addEventListener("keydown", e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); set(true); } });
+    b.btn.addEventListener("keyup", () => set(false));
+    b.btn.addEventListener("blur", () => set(false));
+  });
+  function press(b, on) {
+    if (b.on === on) return;
+    b.on = on;
+    for (const n of [b.btn, b.thread, b.keyEl]) n.classList.toggle("on", on);
+    if (on) said.innerHTML = `<b>${b.name}</b> is pressing <b>${b.key}</b>.`;
+  }
+  // A real controller works too.
+  let seen = false;
+  function poll() {
+    for (const gp of navigator.getGamepads ? navigator.getGamepads() : []) {
+      if (!gp || gp.mapping !== "standard") continue;
+      if (!seen) { seen = true; said.textContent = "Controller found. Press a face button, L1 or R1."; }
+      for (const b of binds) press(b, !!gp.buttons[b.pad]?.pressed);
+      break;
+    }
+    requestAnimationFrame(poll);
+  }
+  addEventListener("gamepadconnected", () => requestAnimationFrame(poll), { once: true });
+})();
+
+// The newest version's number, straight from GitHub; the page reads fine without it.
+fetch("https://api.github.com/repos/cbevss/padloom/releases/latest")
+  .then(r => r.ok ? r.json() : null)
+  .then(j => { if (j?.tag_name) document.getElementById("version").textContent = `Version ${j.tag_name.replace(/^v/, "")}, free and open source.`; })
+  .catch(() => {});
+</script>
+</body>
+</html>

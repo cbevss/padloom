@@ -133,6 +133,8 @@ static PRO_CLICK: Pic = pic!("razer-proclick", 0);
 #[cfg(test)]
 pub static PICS: &[&Pic] = &[&PRO_X3, &SUPERSTRIKE, &G305, &DEX, &G502X, &G502, &MX_MASTER, &G403, &G604, &G705, &G903, &G309, &MX_ANYWHERE, &VIPER_V2, &VIPER_V3, &VIPER_MINI, &VIPER_MINI_SE, &DEATHADDER_V2, &DEATHADDER_V2_MINI, &DEATHADDER_V3, &BASILISK, &COBRA, &NAGA, &OROCHI, &PRO_CLICK_MINI, &PRO_CLICK];
 
+include!("mice_more.rs");
+
 use Extra::*;
 use part::*;
 const ONE_DPI: &[(Extra, u8)] = &[(Dpi, TOP_1)];
@@ -216,8 +218,49 @@ pub(crate) fn normalise(name: &str) -> String {
     out
 }
 
-/// The model of a mouse, from its maker, product ID and the name it gives itself.
+/// A name as it is compared: without a "(Wireless)" after it, and with "+" spelt out so an
+/// "Air +" is never taken for the "Air".
+fn key(name: &str) -> String {
+    normalise(&name.split(" (").next().unwrap_or(name).replace('+', " plus "))
+}
+
+/// One of the mice known only by name: the one called exactly this, else (unless `exact`) the
+/// one with the longest name that is all there.
+fn more(name: &str, exact: bool) -> Option<&'static Model> {
+    let have = key(name);
+    if let Some(m) = MORE.iter().find(|m| key(m.name) == have) {
+        return Some(m);
+    }
+    let whole = normalise(&name.replace('+', " plus "));
+    MORE.iter().filter(|m| !exact && whole.contains(&key(m.name))).max_by_key(|m| m.name.len())
+}
+
+/// A mouse with a picture of its own that is also one of the mice whose extra buttons are read:
+/// its own picture, with those buttons.
+fn with_extras(own: &'static Model, family: Option<&'static Model>) -> &'static Model {
+    let Some(family) = family.filter(|f| !f.extras.is_empty()) else { return own };
+    static MADE: Mutex<Vec<&'static Model>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = made.iter().find(|m| m.name == own.name && std::ptr::eq(m.extras, family.extras)) {
+        return m;
+    }
+    let m: &'static Model = Box::leak(Box::new(Model { name: own.name, vendor: family.vendor, names: &[], pids: &[], pic: own.pic, designed: None, extras: family.extras }));
+    made.push(m);
+    m
+}
+
+/// The model of a mouse, from its maker, product ID and the name it gives itself. A mouse with
+/// a picture of its own gets that one rather than a near relative's.
 pub fn find(vendor: u16, pid: u16, name: &str) -> Option<&'static Model> {
+    let family = family(vendor, pid, name);
+    match more(name, true) {
+        Some(own) => Some(with_extras(own, family)),
+        None => family.or_else(|| more(name, false)),
+    }
+}
+
+/// One of the Logitech and Razer mice Padloom knows the buttons of.
+fn family(vendor: u16, pid: u16, name: &str) -> Option<&'static Model> {
     let of_vendor = || MODELS.iter().filter(move |m| m.vendor == vendor);
     if let Some(m) = of_vendor().find(|m| m.pids.contains(&pid)) {
         return Some(m);
@@ -273,8 +316,14 @@ fn forced() -> Option<&'static Model> {
     static FORCED: OnceLock<Option<&'static Model>> = OnceLock::new();
     *FORCED.get_or_init(|| {
         let name = std::env::var("PADLOOM_SNAPSHOT_MOUSE").ok()?;
-        MODELS.iter().find(|m| normalise(m.name).contains(&normalise(&name)))
+        MODELS.iter().chain(MORE).find(|m| normalise(m.name).contains(&normalise(&name)))
     })
+}
+
+/// A mouse of another maker, which only the battery reading can name: the first connected
+/// device it found that is a mouse Padloom has a picture of.
+fn from_battery() -> Option<&'static Model> {
+    crate::battery::connected_names().iter().filter(|(kind, _)| matches!(kind, crate::battery::Kind::Mouse | crate::battery::Kind::Generic)).find_map(|(_, name)| more(name, false))
 }
 
 /// The connected mouse's model, or the plain mouse when it isn't a known one.
@@ -283,7 +332,9 @@ pub fn current() -> &'static Model {
         return m;
     }
     let f = found();
-    in_use(&f).or_else(|| f.iter().rev().find(|x| x.model.is_some())).and_then(|x| x.model).unwrap_or(&GENERIC)
+    let known = in_use(&f).or_else(|| f.iter().rev().find(|x| x.model.is_some())).and_then(|x| x.model);
+    drop(f);
+    known.or_else(from_battery).unwrap_or(&GENERIC)
 }
 
 /// The found mouse that moved or clicked last, when more than one is connected.
@@ -301,8 +352,13 @@ pub fn detected() -> Option<(String, bool)> {
         return Some((m.name.to_string(), true));
     }
     let f = found();
-    let pick = in_use(&f).or_else(|| f.iter().rev().find(|x| x.model.is_some())).or(f.last())?;
-    Some((pick.model.map_or(pick.name.clone(), |m| m.name.to_string()), pick.model.is_some()))
+    let pick = in_use(&f).or_else(|| f.iter().rev().find(|x| x.model.is_some())).or(f.last());
+    if let Some(m) = pick.and_then(|x| x.model) {
+        return Some((m.name.to_string(), true));
+    }
+    let unknown = pick.map(|x| x.name.clone());
+    drop(f);
+    from_battery().map(|m| (m.name.to_string(), true)).or(unknown.map(|n| (n, false)))
 }
 
 /// Is this extra button held (or did it just fire)?
@@ -713,6 +769,32 @@ mod tests {
                 assert_eq!(MODELS.iter().position(|x| x.vendor == m.vendor && x.pids.contains(pid)), Some(i), "product ID {pid:04X} is listed twice");
             }
         }
+    }
+
+    #[test]
+    fn a_mouse_with_its_own_picture_gets_it() {
+        let got = |v, n| find(v, 0, n).map(|m| (m.name, m.pic.slug));
+        // Every one of them is found by the name the battery reading gives it, and by no other's.
+        for m in MORE {
+            assert_eq!(find(0, 0, m.name).map(|x| (x.name, x.pic.slug)), Some((m.name, m.pic.slug)), "{}", m.name);
+        }
+        // A "+" is part of the name, and what follows the name in brackets is not.
+        assert_eq!(got(0, "ATK A9 Air +").map(|x| x.0), Some("ATK A9 Air +"));
+        assert_eq!(got(0, "ATK A9 Air").map(|x| x.0), Some("ATK A9 Air"));
+        assert_eq!(got(RAZER, "Razer Viper V4 Pro (Wireless)").map(|x| x.0), Some("Razer Viper V4 Pro"));
+        assert_eq!(got(0, "Corsair Dark Core RGB Pro Wireless Gaming Mouse").map(|x| x.0), Some("Corsair Dark Core RGB Pro"));
+        // Its own picture rather than a near relative's, with the relative's extra buttons kept.
+        let own = find(RAZER, 0, "Razer Basilisk V3 Pro 35K").unwrap();
+        let relative = find(RAZER, 0, "Razer Basilisk V3 Pro").unwrap();
+        assert_eq!((own.name, relative.name), ("Razer Basilisk V3 Pro 35K", "Razer Basilisk V3 Pro"));
+        assert_ne!(own.pic.slug, relative.pic.slug);
+        assert_eq!(own.extras, relative.extras);
+        assert!(std::ptr::eq(own, find(RAZER, 0, "Razer Basilisk V3 Pro 35K").unwrap()), "made once");
+        // The Viper Mini SE is the Signature Edition, which already had its picture.
+        assert_eq!(got(RAZER, "Razer Viper Mini SE (Wireless)").map(|x| x.1), Some("viper-mini-signature"));
+        // Nothing else is taken for one of them.
+        assert_eq!(got(0, "USB Receiver"), None);
+        assert_eq!(got(0x1234, "Gaming Mouse"), None);
     }
 
     #[test]

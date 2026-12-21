@@ -506,6 +506,15 @@ pub static PICS: &[&Pic] = &[
     &kpic!("redragon-k774", "Redragon Apex-Hive K774"),
     &kpic!("redragon-k776", "Redragon Grind K776"),
     &kpic!("redragon-k784", "Redragon Valo K784"),
+    &kpic!("corsair-k57-rgb-wireless", "Corsair K57 RGB Wireless"),
+    &kpic!("corsair-makr-75", "Corsair Makr 75"),
+    &kpic!("razer-joro", "Razer Joro"),
+    &kpic!("corsair-k100-air-wireless", "Corsair K100 Air Wireless"),
+    &kpic!("corsair-k70-core-tkl-wireless", "Corsair K70 Core TKL Wireless"),
+    &kpic!("corsair-k70-pro-mini-wireless", "Corsair K70 Pro Mini Wireless"),
+    &kpic!("razer-blackwidow-v3-pro", "Razer BlackWidow V3 Pro"),
+    &kpic!("razer-blackwidow-v4-mini-hyperspeed", "Razer BlackWidow V4 Mini HyperSpeed"),
+    &kpic!("razer-blackwidow-v4-tenkeyless-hyperspeed", "Razer BlackWidow V4 Tenkeyless HyperSpeed"),
 ];
 
 /// A built-in picture by its slug.
@@ -587,6 +596,16 @@ const fn kb(name: &'static str, vendors: &'static [u16], names: &'static [&'stat
 /// Names with the most words first, so a TKL or Mini is never taken for the full-size keyboard of
 /// the same family: the first model that matches wins.
 pub static MODELS: &[Model] = &[
+    // Wireless boards the battery reading names, each with a picture of its own.
+    kb("Razer BlackWidow V4 Tenkeyless HyperSpeed", &[RAZER], &["blackwidow v4 tenkeyless", "blackwidow v4 tkl"], "razer-blackwidow-v4-tenkeyless-hyperspeed"),
+    kb("Razer BlackWidow V4 Mini HyperSpeed", &[RAZER], &["blackwidow v4 mini"], "razer-blackwidow-v4-mini-hyperspeed"),
+    kb("Razer BlackWidow V3 Pro", &[RAZER], &["blackwidow v3 pro"], "razer-blackwidow-v3-pro"),
+    kb("Razer Joro", &[RAZER], &["joro"], "razer-joro"),
+    kb("Corsair K70 Core TKL Wireless", &[CORSAIR], &["k70 core tkl", "k70 core tenkeyless"], "corsair-k70-core-tkl-wireless"),
+    kb("Corsair K70 Pro Mini Wireless", &[CORSAIR], &["k70 pro mini"], "corsair-k70-pro-mini-wireless"),
+    kb("Corsair K100 Air Wireless", &[CORSAIR], &["k100 air"], "corsair-k100-air-wireless"),
+    kb("Corsair K57 RGB Wireless", &[CORSAIR], &["k57"], "corsair-k57-rgb-wireless"),
+    kb("Corsair Makr 75", &[CORSAIR], &["makr 75"], "corsair-makr-75"),
     kb("SteelSeries Apex Pro TKL Wireless Gen 3", &[STEELSERIES], &["apex pro tkl wireless gen 3", "apex pro tenkeyless wireless gen 3"], "steelseries-apex-pro-tkl-wireless-gen-3"),
     kb("SteelSeries Apex Pro TKL Gen 3", &[STEELSERIES], &["apex pro tkl gen 3", "apex pro tenkeyless gen 3"], "steelseries-apex-pro-tkl-gen-3"),
     kb("Razer Huntsman V3 Pro TKL", &[RAZER], &["huntsman v3 pro tkl", "huntsman v3 pro tenkeyless"], "razer-huntsman-v3-pro-tkl"),
@@ -984,9 +1003,19 @@ fn pick(f: &[Found]) -> Option<&Found> {
     f.iter().find(|x| x.model.is_some() && used(x)).or_else(|| f.iter().rev().find(|x| x.model.is_some())).or_else(|| f.iter().find(used)).or(f.last())
 }
 
+/// A keyboard on a receiver that doesn't say what is paired with it, which the battery reading
+/// can still name: the first connected device it found that is a known keyboard.
+fn from_battery() -> Option<&'static Model> {
+    crate::battery::connected_names().iter().filter(|(kind, _)| *kind == crate::battery::Kind::Keyboard).find_map(|(_, name)| {
+        let have = words(name);
+        MODELS.iter().find(|m| m.names.iter().any(|n| n.split(' ').all(|w| have.iter().any(|h| h == w))))
+    })
+}
+
 /// The connected keyboard's model, when it is a known one.
 pub fn current() -> Option<&'static Model> {
-    forced().or_else(|| pick(&found()).and_then(|x| x.model))
+    let known = forced().or_else(|| pick(&found()).and_then(|x| x.model));
+    known.or_else(from_battery)
 }
 
 /// The connected keyboard's name, whether it is a known model, and whether its pictures are in.
@@ -995,8 +1024,13 @@ pub fn detected() -> Option<(String, bool, bool)> {
         return Some((m.name.to_string(), true, pic(m.pic).is_some()));
     }
     let f = found();
-    let x = pick(&f)?;
-    Some((x.model.map_or(x.name.clone(), |m| m.name.to_string()), x.model.is_some(), x.model.is_some_and(|m| pic(m.pic).is_some())))
+    let x = pick(&f);
+    if let Some(m) = x.and_then(|x| x.model) {
+        return Some((m.name.to_string(), true, pic(m.pic).is_some()));
+    }
+    let unknown = x.map(|x| x.name.clone());
+    drop(f);
+    from_battery().map(|m| (m.name.to_string(), true, pic(m.pic).is_some())).or(unknown.map(|n| (n, false, false)))
 }
 
 /// The keyboard picked by hand on the Keyboard & mouse page; empty leaves it to what is connected.
@@ -1175,6 +1209,20 @@ mod tests {
         assert_eq!(name(RAZER, "Razer Huntsman V3 Pro Tenkeyless"), Some("Razer Huntsman V3 Pro TKL"));
         assert_eq!(name(RAZER, "Razer Huntsman V3 Pro"), Some("Razer Huntsman V3 Pro"));
         assert_eq!(name(RAZER, "Razer BlackWidow V4 75%"), Some("Razer BlackWidow V4 75%"));
+        // A wireless board with a picture of its own, and the wired relatives it isn't.
+        assert_eq!(name(CORSAIR, "CORSAIR K70 CORE TKL WIRELESS Gaming Keyboard"), Some("Corsair K70 Core TKL Wireless"));
+        assert_eq!(name(CORSAIR, "CORSAIR K70 CORE RGB Gaming Keyboard"), Some("Corsair K70 CORE"));
+        assert_eq!(name(CORSAIR, "CORSAIR K70 PRO MINI WIRELESS"), Some("Corsair K70 Pro Mini Wireless"));
+        assert_eq!(name(CORSAIR, "CORSAIR K100 AIR WIRELESS"), Some("Corsair K100 Air Wireless"));
+        assert_eq!(name(CORSAIR, "CORSAIR K100 RGB Optical-Mechanical Gaming Keyboard"), Some("Corsair K100 RGB"));
+        assert_eq!(name(CORSAIR, "CORSAIR K57 RGB WIRELESS Gaming Keyboard"), Some("Corsair K57 RGB Wireless"));
+        assert_eq!(name(CORSAIR, "CORSAIR MAKR 75"), Some("Corsair Makr 75"));
+        assert_eq!(name(RAZER, "Razer BlackWidow V4 Mini HyperSpeed"), Some("Razer BlackWidow V4 Mini HyperSpeed"));
+        assert_eq!(name(RAZER, "Razer BlackWidow V4 Tenkeyless HyperSpeed"), Some("Razer BlackWidow V4 Tenkeyless HyperSpeed"));
+        assert_eq!(name(RAZER, "Razer BlackWidow V4"), Some("Razer BlackWidow V4"));
+        assert_eq!(name(RAZER, "Razer BlackWidow V3 Pro"), Some("Razer BlackWidow V3 Pro"));
+        assert_eq!(name(RAZER, "Razer BlackWidow V3"), Some("Razer BlackWidow V3"));
+        assert_eq!(name(RAZER, "Razer Joro"), Some("Razer Joro"));
         // A plus is part of the name, and so is what comes in brackets after it.
         assert_eq!(name(WOOTING, "Wooting 60HE+"), Some("Wooting 60HE+"));
         assert_eq!(name(WOOTING, "Wooting 60HE (ARM)"), Some("Wooting 60HE"));

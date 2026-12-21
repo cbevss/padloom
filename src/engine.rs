@@ -762,8 +762,16 @@ fn run(shared: Arc<Shared>) {
             if switches.any() {
                 crate::kbm::observe();
             }
+            let score_keys = crate::discord::has_keys(&config.discord);
+            if score_keys {
+                crate::kbm::observe();
+            }
             let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
-            let (switched, flips) = switches.apply(profile, &crate::scripts::Inputs { key: &key, pad: prev_snap }, fg_padloom || !active);
+            let inp = crate::scripts::Inputs { key: &key, pad: prev_snap };
+            if score_keys {
+                crate::discord::poll_keys(&config.discord, &inp, fg_padloom);
+            }
+            let (switched, flips) = switches.apply(profile, &inp, fg_padloom || !active);
             if !flips.is_empty() {
                 // Nothing a switched rebind was holding stays held.
                 for rt in pads.values_mut() {

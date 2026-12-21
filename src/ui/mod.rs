@@ -9,6 +9,7 @@ mod script_library;
 mod kbm_page;
 mod battery_page;
 mod battery_dock;
+mod discord_page;
 mod kbm_overlay;
 mod game_macros;
 mod macros;
@@ -39,6 +40,7 @@ enum Page {
     Controller,
     Kbm,
     Battery,
+    Discord,
     Designer,
     Profiles,
     Macros,
@@ -136,6 +138,7 @@ impl SnapshotJob {
             "execution" | "emulation" => (Page::Execution, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
             "battery" => (Page::Battery, Element::Button(Btn::A)),
+            "discord" => (Page::Discord, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
             "setup" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
@@ -394,7 +397,7 @@ impl App {
             // The highlight slides to the selected page; it's painted under the items afterwards.
             let highlight = ui.painter().add(egui::Shape::Noop);
             let mut target = None;
-            let pages = [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")];
+            let pages = [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery"), (Page::Discord, "Discord"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")];
             // Rows close up when the window is short, so every page stays in reach.
             let row_h = ((ui.available_height() + ui.spacing().item_spacing.y) / pages.len() as f32 - ui.spacing().item_spacing.y).floor().clamp(22.0, 36.0);
             for (page, label) in pages {
@@ -1546,7 +1549,21 @@ impl eframe::App for App {
             if p.edge != cfg.last_edge {
                 cfg.last_edge = p.edge;
             }
+            // A controller with a picture of its own, by its name or, when it is the only one
+            // connected, by the name the battery reading gives it.
+            let own = |n: &str| crate::pictures::PictureModel::named(n).is_some();
+            let name = if own(&p.name) {
+                p.name.clone()
+            } else if status.pads.len() == 1 {
+                crate::battery::connected_names().iter().find(|(_, n)| own(n)).map(|(_, n)| n.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if name != cfg.last_pad_name {
+                cfg.last_pad_name = name;
+            }
         }
+        crate::pictures::PictureModel::set_pad_name(&cfg.last_pad_name);
         self.kind = cfg.last_kind;
         self.edge = cfg.last_edge && self.kind == ControllerKind::PlayStation;
 
@@ -1576,6 +1593,7 @@ impl eframe::App for App {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Kbm => self.kbm_page(ctx, &mut cfg),
             Page::Battery => self.battery_page(ctx, &mut cfg),
+            Page::Discord => self.discord_page(ctx, &mut cfg, &status),
             Page::Designer => self.designer_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
@@ -1599,6 +1617,7 @@ impl eframe::App for App {
             cfg.overlay.enabled = false;
         }
         self.battery_tick(&mut cfg);
+        self.discord_tick(&cfg, &status);
         let switched: Vec<String> = self.shared.switch_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default();
         if let Some(last) = switched.last() {
             self.notify(last.clone(), false);
@@ -1680,6 +1699,13 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.line_segment([c + vec2(3.0, -6.0), c + vec2(6.5, -3.0)], st);
             p.line_segment([c + vec2(7.0, 3.0), c + vec2(-6.0, 3.0)], st);
             p.line_segment([c + vec2(-3.0, 6.0), c + vec2(-6.5, 3.0)], st);
+        }
+        Page::Discord => {
+            // A speech bubble with two eyes.
+            p.rect_stroke(r(0.0, -1.0, 16.0, 11.0), Rounding::same(4.0), st);
+            p.line_segment([c + vec2(-4.0, 4.5), c + vec2(-6.0, 7.5)], st);
+            p.circle_filled(c + vec2(-3.0, -1.0), 1.3, col);
+            p.circle_filled(c + vec2(3.0, -1.0), 1.3, col);
         }
         Page::Battery => {
             p.rect_stroke(r(-1.0, 0.0, 15.0, 9.0), Rounding::same(2.5), st);

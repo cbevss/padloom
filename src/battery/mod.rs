@@ -17,7 +17,7 @@ use hid::Collection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -312,6 +312,20 @@ static OWN_DS4: AtomicBool = AtomicBool::new(false);
 /// A controller Padloom makes itself: it is no device of yours and has no battery.
 pub fn is_own(vid: u16, pid: u16) -> bool {
     (vid, pid) == (0x1209, 0x504C) || ((vid, pid) == (0x054C, 0x05C4) && OWN_DS4.load(Ordering::Relaxed))
+}
+
+/// What the last reading found connected: each device's kind and name. For the parts of Padloom
+/// that draw the mouse, keyboard or controller in use, which ask every frame, so the list is
+/// made at most once a second.
+pub fn connected_names() -> Arc<Vec<(Kind, String)>> {
+    static KEPT: Mutex<Option<(Instant, Arc<Vec<(Kind, String)>>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, names)) = kept.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(1)) {
+        return names.clone();
+    }
+    let names = Arc::new(snapshot().devices.iter().filter(|e| e.connected).map(|e| (e.kind, e.name.clone())).collect::<Vec<_>>());
+    *kept = Some((Instant::now(), names.clone()));
+    names
 }
 
 pub fn snapshot() -> Snapshot {
