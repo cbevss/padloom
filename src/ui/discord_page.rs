@@ -24,19 +24,26 @@ fn field(ui: &mut egui::Ui, name: &str, about: &str, text: &mut String, hint: &s
     ui.add_space(4.0);
 }
 
-/// The keys Padloom presses for Discord's own keybinds: F13 and F14, which no keyboard has, so
-/// nothing else reacts to them.
-pub const MUTE_KEY: u16 = 0x7C;
-pub const DEAFEN_KEY: u16 = 0x7D;
+/// The keys Padloom presses for Discord: Discord's own shortcuts, Ctrl+Shift+M for mute and
+/// Ctrl+Shift+D for deafen.
+pub const MUTE_KEYS: [u16; 3] = [0x11, 0x10, 0x4D];
+pub const DEAFEN_KEYS: [u16; 3] = [0x11, 0x10, 0x44];
 /// Time to get to Discord and click "Record Keybind" before the key is pressed.
 const SEND_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Presses and lets go of one key after `SEND_AFTER`, off the UI thread.
-fn send_soon(vk: u16) {
+/// Presses the keys together and lets go of them after `SEND_AFTER`, off the UI thread.
+fn send_soon(keys: [u16; 3]) {
     let _ = std::thread::Builder::new().name("padloom-discord-key".into()).spawn(move || {
         std::thread::sleep(SEND_AFTER);
-        crate::output::play_def(&crate::model::MacroDef { name: String::new(), steps: vec![crate::model::MacroStep::Tap { vk }], repeat: 1, hotkey: None });
+        crate::output::play_def(&crate::model::MacroDef { name: String::new(), steps: combo_steps(keys), repeat: 1, hotkey: None });
     });
+}
+
+/// Holds the first keys, taps the last, then lets go in reverse.
+fn combo_steps(keys: [u16; 3]) -> Vec<crate::model::MacroStep> {
+    use crate::model::MacroStep::*;
+    let [a, b, c] = keys;
+    vec![Down { vk: a }, Down { vk: b }, Wait { ms: 30 }, Tap { vk: c }, Wait { ms: 30 }, Up { vk: b }, Up { vk: a }]
 }
 
 /// A key to press, with its name.
@@ -106,14 +113,14 @@ impl App {
         use crate::model::{Action, Binding, Btn};
         let button = self.kind.label(Btn::Misc1);
         let set = self.edit_set;
-        let on_button = |edit: &crate::model::Profile, vk: u16| edit.sets[set].buttons.iter().find(|(_, b)| b.actions == [Action::Key { vk }]).map(|(b, _)| *b);
+        let on_button = |edit: &crate::model::Profile, keys: [u16; 3]| edit.sets[set].buttons.iter().find(|(_, b)| b.actions == keys.map(|vk| Action::Key { vk })).map(|(b, _)| *b);
         let mut bind_mute = false;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, "Mute and deafen from your controller");
-            ui.add(egui::Label::new(RichText::new("Discord listens for keys you choose in its own settings. Padloom presses F13 for mute and F14 for deafen: keys no keyboard has, so nothing else reacts. Teach Discord each key once: click Send in 3 seconds here, then in Discord open Settings → Keybinds → Add a Keybind, choose Toggle Mute (or Toggle Deafen), click Record Keybind and wait for the key to arrive.").size(12.0).color(pal().muted)).wrap());
+            ui.add(egui::Label::new(RichText::new("Padloom presses Discord's own shortcuts: Ctrl+Shift+M for mute and Ctrl+Shift+D for deafen. They work as they are while Discord is the window in front. To use them inside a game, teach Discord each one once: click Send in 3 seconds here, then in Discord open Settings → Keybinds → Add a Keybind, choose Toggle Mute (or Toggle Deafen), click Record Keybind and wait for the keys to arrive.").size(12.0).color(pal().muted)).wrap());
             ui.add_space(8.0);
-            for (name, key, vk) in [("Toggle mute", "F13", MUTE_KEY), ("Toggle deafen", "F14", DEAFEN_KEY)] {
+            for (name, key, vk) in [("Toggle mute", "Ctrl+Shift+M", MUTE_KEYS), ("Toggle deafen", "Ctrl+Shift+D", DEAFEN_KEYS)] {
                 let id = egui::Id::new(("discord-send", vk));
                 let sent: Option<std::time::Instant> = ui.data(|d| d.get_temp(id));
                 let left = sent.map(|t| SEND_AFTER.saturating_sub(t.elapsed())).filter(|l| !l.is_zero());
@@ -124,7 +131,7 @@ impl App {
                         ui.label(RichText::new(format!("{name} · {key}")).color(pal().text));
                         let about = match bound {
                             Some(b) => format!("On {} in set {} of {}", self.kind.label(b), set + 1, self.edit.name),
-                            None if vk == MUTE_KEY => "Not on a button yet".to_string(),
+                            None if vk == MUTE_KEYS => "Not on a button yet".to_string(),
                             None => format!("Bind {key} to any button in the Controller tab"),
                         };
                         ui.label(RichText::new(about).size(11.5).color(pal().faint));
@@ -142,7 +149,7 @@ impl App {
                                 }
                             }
                         }
-                        if vk == MUTE_KEY && bound != Some(Btn::Misc1) {
+                        if vk == MUTE_KEYS && bound != Some(Btn::Misc1) {
                             let taken = self.edit.sets[set].buttons.get(&Btn::Misc1).is_some_and(|b| !b.is_empty());
                             let text = if taken { format!("Replace what the {button} button does") } else { format!("Put it on the {button} button") };
                             if ui.add(primary_button(&text)).on_hover_text(format!("In set {} of {}", set + 1, self.edit.name)).clicked() {
@@ -155,9 +162,9 @@ impl App {
             }
         });
         if bind_mute && self.snapshot.is_none() {
-            self.edit.sets[set].buttons.insert(Btn::Misc1, Binding { actions: vec![Action::Key { vk: MUTE_KEY }], ..Default::default() });
+            self.edit.sets[set].buttons.insert(Btn::Misc1, Binding { actions: MUTE_KEYS.map(|vk| Action::Key { vk }).to_vec(), ..Default::default() });
             self.commit_profile();
-            self.notify(format!("The {button} button now presses F13"), false);
+            self.notify(format!("The {button} button now presses Ctrl+Shift+M"), false);
         }
     }
 
