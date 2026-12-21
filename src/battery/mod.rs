@@ -414,8 +414,51 @@ pub fn dock_path() -> std::path::PathBuf {
     crate::storage::root().join("battery-now.json")
 }
 
-fn write_dock(devices: &[Entry], low_at: u8) {
-    if let Ok(json) = serde_json::to_string(&shown(devices, low_at)) {
+/// A connected device with no battery to show, as the dock's panel lists it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Other {
+    pub name: String,
+    pub hardware_id: String,
+    pub kind: String,
+    pub why: String,
+    /// Padloom has no reader for it, so a report is worth sending.
+    pub can_report: bool,
+}
+
+/// Everything the dock process shows.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct DockData {
+    pub devices: Vec<Shown>,
+    pub others: Vec<Other>,
+    /// When the last full reading finished, in seconds since 1970.
+    pub when: Option<u64>,
+    /// A reading is running right now.
+    pub reading: bool,
+}
+
+pub fn dock_data(devices: &[Entry], low_at: u8, when: Option<SystemTime>, reading: bool) -> DockData {
+    let others = devices
+        .iter()
+        .filter(|e| e.shows_as_other())
+        .map(|e| Other {
+            name: e.name.clone(),
+            hardware_id: e.hardware_id.clone(),
+            kind: e.kind.label().to_string(),
+            why: match e.reading.status {
+                Status::Error => format!("Couldn't be read: {}", e.reading.detail.clone().unwrap_or_default()),
+                _ => e.reading.detail.clone().unwrap_or_else(|| "Nothing came back this time".to_string()),
+            },
+            can_report: e.reading.status == Status::Unsupported,
+        })
+        .collect();
+    let when = when.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    DockData { devices: shown(devices, low_at), others, when, reading }
+}
+
+fn write_dock(devices: &[Entry], low_at: u8, when: Option<SystemTime>, reading: bool) {
+    if let Ok(json) = serde_json::to_string(&dock_data(devices, low_at, when, reading)) {
         if std::fs::read_to_string(dock_path()).ok().as_deref() != Some(&json) {
             let _ = std::fs::write(dock_path(), json);
         }
@@ -423,7 +466,7 @@ fn write_dock(devices: &[Entry], low_at: u8) {
 }
 
 /// What the dock process reads.
-pub fn read_dock() -> Vec<Shown> {
+pub fn read_dock() -> DockData {
     std::fs::read_to_string(dock_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
@@ -752,7 +795,7 @@ fn run() {
             if was_on {
                 service.stop();
                 publish(&mut |snap| *snap = Snapshot::default());
-                write_dock(&[], s.low_at);
+                write_dock(&[], s.low_at, None, false);
                 was_on = false;
             }
             REFRESH.store(false, Ordering::Relaxed);
@@ -774,10 +817,13 @@ fn run() {
             was_on = true;
             changed = None;
             publish(&mut |snap| snap.reading = true);
+            // The dock turns its rings while this runs.
+            let before = snapshot();
+            write_dock(&before.devices, s.low_at, before.when, true);
             let devices = service.refresh(&s);
             let waiting = hid::waiting_consent();
             publish(&mut |snap| *snap = Snapshot { devices: devices.clone(), when: Some(SystemTime::now()), reading: false, waiting: waiting.clone() });
-            write_dock(&devices, s.low_at);
+            write_dock(&devices, s.low_at, Some(SystemTime::now()), false);
             last_full = Some(Instant::now());
             last_bt = Instant::now();
             LIVE_CHANGED.store(false, Ordering::Relaxed);
@@ -792,7 +838,7 @@ fn run() {
             let devices = service.refresh_live(&previous, bluetooth);
             if devices != previous {
                 publish(&mut |snap| snap.devices = devices.clone());
-                write_dock(&devices, s.low_at);
+                write_dock(&devices, s.low_at, snapshot().when, false);
             }
         }
     }

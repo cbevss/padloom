@@ -32,17 +32,6 @@ pub fn brand(vid: u16) -> String {
     name.to_string()
 }
 
-/// Red when low, amber under 40%, otherwise green.
-pub fn level_colour(percent: u8, low_at: u8) -> Color32 {
-    if percent <= low_at {
-        pal().danger
-    } else if percent < 40 {
-        Color32::from_rgb(0xF5, 0xA5, 0x24)
-    } else {
-        Color32::from_rgb(0x3D, 0xD6, 0x8C)
-    }
-}
-
 /// "3 min ago", "2 h ago", "4 days ago".
 pub fn age(d: Duration) -> String {
     let s = d.as_secs();
@@ -79,28 +68,97 @@ fn bolt(p: &egui::Painter, c: egui::Pos2, s: f32, col: Color32) {
     p.add(egui::Shape::convex_polygon(vec![v[2], v[3], v[4], v[5]], col, Stroke::NONE));
 }
 
-/// A battery ring: a faint circle with an arc for the level, and the number inside.
-pub fn ring(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, low_at: u8, ink: Color32) {
-    let width = (radius * 0.2).max(2.5);
-    let r = radius - width / 2.0;
-    p.circle_stroke(c, r, Stroke::new(width, ink.gamma_multiply(0.14)));
-    let known = d.percent.or_else(|| d.level.as_deref().map(battery::known::approx_percent));
-    let mut col = known.map_or(pal().teal, |v| level_colour(v, low_at));
-    if d.cached {
-        col = col.gamma_multiply(0.45);
+/// The battery colours, after Joule's design tokens (Ui/Theme.cs) laid over Padloom's theme:
+/// faint layers of the text colour for cards and tiles, the accent for a level, lime for
+/// full, a soft red for low and grey for a remembered value.
+pub struct Look {
+    pub dark: bool,
+    pub window: Color32,
+    pub card: Color32,
+    pub card_hover: Color32,
+    pub tile: Color32,
+    pub text: Color32,
+    pub text2: Color32,
+    pub text3: Color32,
+    pub divider: Color32,
+    pub track: Color32,
+    pub stale: Color32,
+    pub accent: Color32,
+    pub alert: Color32,
+    pub full: Color32,
+}
+
+pub fn look() -> Look {
+    let pl = pal();
+    let dark = (0.299 * pl.bg.r() as f32 + 0.587 * pl.bg.g() as f32 + 0.114 * pl.bg.b() as f32) < 128.0;
+    let over = |a: f32| pl.text.gamma_multiply(a);
+    Look {
+        dark,
+        window: pl.bg,
+        card: over(0.06),
+        card_hover: over(0.11),
+        tile: over(0.08),
+        text: pl.text,
+        text2: over(0.78),
+        text3: over(0.62),
+        divider: over(0.08),
+        track: over(0.15),
+        stale: over(0.40),
+        accent: pl.accent,
+        alert: if dark { Color32::from_rgb(0xFF, 0x99, 0xA4) } else { Color32::from_rgb(0xC4, 0x2B, 0x1C) },
+        full: if dark { Color32::from_rgb(0xC8, 0xE0, 0x5A) } else { Color32::from_rgb(0x5F, 0x7A, 0x10) },
     }
-    let fraction = ring_fraction(d).clamp(0.0, 1.0);
-    if fraction > 0.0 {
-        // From the top, clockwise.
-        let steps = ((fraction * 48.0).ceil() as usize).max(2);
-        let pts: Vec<egui::Pos2> = (0..=steps)
-            .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * fraction * i as f32 / steps as f32;
-                c + vec2(a.cos(), a.sin()) * r
-            })
-            .collect();
-        p.add(egui::Shape::line(pts, Stroke::new(width, col)));
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+fn is_full(d: &Shown) -> bool {
+    d.percent.is_some_and(|p| p >= 100) || d.level.as_deref() == Some("FULL")
+}
+
+/// The colour of a device's level, by Joule's rule: low, then remembered, then full, else accent.
+pub fn level_ink(d: &Shown, l: &Look) -> Color32 {
+    if d.low {
+        l.alert
+    } else if d.cached {
+        l.stale
+    } else if is_full(d) {
+        l.full
+    } else {
+        l.accent
     }
+}
+
+/// Joule's arriving curve (QuinticEase out): fast away, a long soft landing.
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(5)
+}
+
+/// What is moving on a ring right now.
+#[derive(Clone, Copy)]
+pub struct RingFx {
+    /// The level drawn, while it runs to a new value. None draws the device's own.
+    pub fraction: Option<f32>,
+    /// The bright spark on the tip while the level climbs.
+    pub spark: bool,
+    /// The ring's size, for the two beats of a low-battery warning.
+    pub scale: f32,
+    /// Where the turning "reading" piece is, in turns. None when nothing is being read.
+    pub spin: Option<f32>,
+}
+
+impl Default for RingFx {
+    fn default() -> Self {
+        RingFx { fraction: None, spark: false, scale: 1.0, spin: None }
+    }
+}
+
+/// A battery ring with the number inside, as the Battery page lists devices.
+pub fn ring(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, _low_at: u8, ink: Color32) {
+    let col = ring_arc(p, c, radius, d, RingFx::default());
     let text = ring_text(d);
     if text.is_empty() {
         bolt(p, c, radius * 0.42, col);
@@ -108,9 +166,105 @@ pub fn ring(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, low_at: u8
         let size = if text.len() > 2 { radius * 0.52 } else { radius * 0.68 };
         p.text(c, egui::Align2::CENTER_CENTER, text, egui::FontId::new(size, semibold()), if d.cached { ink.gamma_multiply(0.6) } else { ink });
         if d.charging {
-            bolt(p, c + vec2(radius * 0.72, -radius * 0.72), radius * 0.3, Color32::from_rgb(0x3D, 0xD6, 0x8C));
+            bolt(p, c + vec2(radius * 0.72, -radius * 0.72), radius * 0.3, look().accent);
         }
     }
+}
+
+/// The dock's ring, as Joule draws it: the level around a picture of the kind of device.
+pub fn ring_with_icon(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, hole: Color32, fx: RingFx) {
+    let l = look();
+    ring_arc(p, c, radius, d, fx);
+    kind_icon(p, c, radius * 0.875 * fx.scale, &d.kind, if d.cached { l.text2.gamma_multiply(0.55) } else { l.text2 }, hole);
+    if d.charging {
+        bolt(p, c + vec2(radius * 0.78, -radius * 0.78), radius * 0.34, l.accent);
+    }
+}
+
+/// A filled picture of a kind of device, `s` points across, after Joule's Ui/Icons.cs (drawn
+/// on a 20 by 20 grid). `hole` is the colour behind it, for the cut-out details.
+pub fn kind_icon(p: &egui::Painter, c: egui::Pos2, s: f32, kind: &str, col: Color32, hole: Color32) {
+    let u = s / 20.0;
+    let at = |x: f32, y: f32| c + vec2((x - 10.0) * u, (y - 10.0) * u);
+    let block = |x: f32, y: f32, w: f32, h: f32, r: f32, col: Color32| p.rect_filled(egui::Rect::from_min_max(at(x, y), at(x + w, y + h)), Rounding::same(r * u), col);
+    let dot = |x: f32, y: f32, r: f32| p.circle_filled(at(x, y), (r * u).max(0.6), hole);
+    match kind {
+        "Mouse" => {
+            block(5.0, 2.0, 10.0, 16.0, 5.0, col);
+            block(9.1, 4.6, 1.8, 4.8, 0.9, hole);
+        }
+        "Keyboard" => {
+            block(1.5, 4.5, 17.0, 11.0, 3.0, col);
+            for x in [6.5, 10.0, 13.5] {
+                dot(x, 7.6, 0.9);
+            }
+            block(6.8, 10.9, 6.4, 1.8, 0.9, hole);
+        }
+        "Headset" => {
+            block(2.25, 10.5, 4.5, 7.0, 2.25, col);
+            block(13.25, 10.5, 4.5, 7.0, 2.25, col);
+            let band: Vec<egui::Pos2> = (0..=16).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 16.0)).map(|a| at(10.0 + 6.25 * a.cos(), 10.3 + 6.25 * a.sin())).collect();
+            p.add(egui::Shape::line(band, Stroke::new((2.0 * u).max(1.2), col)));
+        }
+        "Controller" => {
+            block(1.5, 5.0, 17.0, 10.0, 5.0, col);
+            block(4.3, 9.3, 3.4, 1.4, 0.0, hole);
+            block(5.3, 8.3, 1.4, 3.4, 0.0, hole);
+            dot(13.3, 8.9, 0.85);
+            dot(14.95, 11.1, 0.85);
+        }
+        _ => {
+            block(5.0, 2.5, 10.0, 15.0, 3.0, col);
+            block(8.3, 13.5, 3.4, 1.6, 0.8, hole);
+        }
+    }
+}
+
+/// The ring itself, after Joule's Ui/RingArc.cs: from the top, clockwise. The arc is solid for
+/// its first third and then thins out towards its tip, and the circle under it dies away
+/// before it closes, so the end of the charge is never drawn as a hard stop. Returns the
+/// arc's colour.
+fn ring_arc(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, fx: RingFx) -> Color32 {
+    let l = look();
+    let radius = radius * fx.scale;
+    let width = (radius * 0.19).max(2.5);
+    let r = radius - width / 2.0;
+    let dim = if d.cached { 0.55 } else { 1.0 };
+    let at = |f: f32| {
+        let a = f * std::f32::consts::TAU;
+        c + vec2(a.sin(), -a.cos()) * r
+    };
+    // A colour that changes along an arc: short pieces, each its own shade.
+    let arc = |from: f32, upto: f32, shade: &dyn Fn(f32) -> Color32| {
+        let n = (((upto - from) * 60.0).ceil() as usize).max(2);
+        for i in 0..n {
+            let col = shade((i as f32 + 0.5) / n as f32);
+            if col.a() > 2 {
+                let f = |k: usize| from + (upto - from) * k as f32 / n as f32;
+                p.line_segment([at(f(i)), at(f(i + 1))], Stroke::new(width, col));
+            }
+        }
+    };
+    let has_level = d.percent.is_some() || d.level.is_some();
+    arc(0.0, 1.0, &|t| l.track.gamma_multiply(dim * if !has_level || t < 0.35 { 1.0 } else { (1.0 - (t - 0.35) / 0.6).max(0.0) }));
+    let col = level_ink(d, &l);
+    let fraction = fx.fraction.unwrap_or_else(|| ring_fraction(d)).clamp(0.0, 1.0);
+    if fraction > 0.001 {
+        if fraction < 0.999 {
+            p.circle_filled(at(0.0), width / 2.0, col.gamma_multiply(dim));
+        }
+        arc(0.0, fraction, &|t| col.gamma_multiply(dim * if t < 0.3 { 1.0 } else { 1.0 - 0.85 * (t - 0.3) / 0.7 }));
+        if fx.spark {
+            p.circle_filled(at(fraction), width * 1.5, l.accent.gamma_multiply(0.35));
+            p.circle_filled(at(fraction), width * 0.87, l.accent);
+        }
+    }
+    if let Some(turn) = fx.spin {
+        arc(turn, turn + 0.15, &|_| l.accent);
+        p.circle_filled(at(turn), width / 2.0, l.accent);
+        p.circle_filled(at(turn + 0.15), width / 2.0, l.accent);
+    }
+    col
 }
 
 /// "72%", "Low", "Charging".
@@ -149,8 +303,12 @@ impl App {
             cfg.battery.dock = false;
         }
         // The dock was clicked: come to the Battery page.
-        if super::battery_dock::take_goto(self.hwnd.load(std::sync::atomic::Ordering::Relaxed)) {
+        let hwnd = self.hwnd.load(std::sync::atomic::Ordering::Relaxed);
+        if super::battery_dock::take_goto(hwnd) {
             self.page = super::Page::Battery;
+        }
+        if super::battery_dock::take_refresh(hwnd) {
+            battery::refresh();
         }
         if !cfg.battery.low_alert || self.snapshot.is_some() {
             return;
@@ -237,18 +395,18 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Dock");
                     toggle_row(ui, "Show the dock", "A small strip of battery rings at the side of the screen", &mut cfg.battery.dock);
-                    ui.label(RichText::new("Point at it for names, click it to open this page, and drag it up, down or to the other side. It hides while a full-screen app is in front, and never takes the keyboard from what you are doing.").size(12.0).color(pal().muted));
+                    ui.label(RichText::new("Rest the pointer on it and it opens out with names. Click it for the full panel, where a device Padloom can't read can be reported. Drag it up, down or to the other side. It hides while a full-screen app is in front, and never takes the keyboard from what you are doing.").size(12.0).color(pal().muted));
                     if !shown.is_empty() {
                         // What it looks like, closed and opened out.
                         ui.add_space(8.0);
-                        let height = shown.len() as f32 * 44.0 + 14.0;
-                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height + 16.0), egui::Sense::hover());
+                        let size = super::battery_dock::open_size(shown.len());
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y + 16.0), egui::Sense::hover());
                         ui.painter().rect_filled(rect, Rounding::same(8.0), pal().bg);
-                        let closed = egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(250.0, height));
-                        super::battery_dock::paint(ui.painter(), closed, &shown, false, 0.0, low_at);
-                        let open = egui::Rect::from_min_size(egui::pos2(rect.right() - 250.0, rect.top() + 8.0), vec2(250.0, height));
-                        super::battery_dock::paint(ui.painter(), open, &shown, true, 1.0, low_at);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "closed   ·   pointed at", egui::FontId::proportional(11.5), pal().faint);
+                        let closed = egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), size);
+                        super::battery_dock::paint(ui.painter(), closed, &shown, &super::battery_dock::View::still(false, 0.0));
+                        let open = egui::Rect::from_min_size(egui::pos2(rect.right() - size.x, rect.top() + 8.0), size);
+                        super::battery_dock::paint(ui.painter(), open, &shown, &super::battery_dock::View::still(true, 1.0));
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "at rest   ·   pointer resting on it", egui::FontId::proportional(11.5), pal().faint);
                     }
                     ui.add_space(8.0);
                     toggle_row(ui, "Warn when a battery is low", "A note in Padloom, and a red ring on the dock", &mut cfg.battery.low_alert);

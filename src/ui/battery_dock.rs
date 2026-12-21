@@ -6,12 +6,13 @@
 //! the Battery page, and dragging moves it up, down or to the other side. It never takes the
 //! keyboard from what you are doing, and it gets out of the way of full-screen apps.
 
-use super::battery_page::{ring, sub_text, value_text};
+use super::battery_page::{RingFx, age, ease_out, kind_icon, level_ink, look, mix, ring_with_icon, sub_text, value_text};
 use super::theme::*;
-use crate::battery::{self, Shown};
+use crate::battery::{self, DockData, Shown};
 use crate::model::Config;
 use crate::storage;
 use eframe::egui::{self, Color32, Rounding, Stroke, ViewportCommand, vec2};
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -20,10 +21,24 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TITLE: &str = "Padloom Battery";
 /// Window width in points: the opened-out dock. Closed, only a strip of it is drawn.
-const OPEN_W: f32 = 250.0;
-const CLOSED_W: f32 = 50.0;
+const OPEN_W: f32 = 268.0;
+const CLOSED_W: f32 = 48.0;
+/// At rest: a 32-point ring, its level under it, and the gap to the next.
+const ITEM_H: f32 = 55.0;
+/// Opened out: the title bar, a row per device, and the button under them.
+const HEAD_H: f32 = 40.0;
 const ROW_H: f32 = 44.0;
-const PAD: f32 = 6.0;
+const FOOT_H: f32 = 44.0;
+/// How long the pointer rests on the dock before it opens out, as in Joule: passing over it
+/// on the way somewhere else opens nothing.
+/// The panel a click opens: every device as a card, then the ones with no battery to show.
+const PANEL_W: f32 = 360.0;
+const P_HEAD: f32 = 46.0;
+const P_CARD: f32 = 76.0;
+const P_TOGGLE: f32 = 38.0;
+const P_OTHER: f32 = 46.0;
+const P_FOOT: f32 = 34.0;
+const OPEN_AFTER: Duration = Duration::from_millis(700);
 
 /// Where the dock sits: which screen (any point on it), which side, and how far down.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -118,74 +133,393 @@ fn covers(window: &RECT, screen: &RECT) -> bool {
 // ---- Telling the main window to open the Battery page ----
 
 const GOTO_PROP: &str = "PadloomGotoBattery";
+const REFRESH_PROP: &str = "PadloomBatteryRefresh";
 
-/// Called by the main app every frame: true once after the dock was clicked.
-pub fn take_goto(hwnd: isize) -> bool {
+fn take(hwnd: isize, prop: &str) -> bool {
     if hwnd == 0 {
         return false;
     }
-    let name = crate::platform::wide(GOTO_PROP);
+    let name = crate::platform::wide(prop);
     unsafe { !RemovePropW(hwnd as _, name.as_ptr()).is_null() }
 }
 
-fn open_padloom() {
+/// Called by the main app every frame: true once after the dock asked for Padloom.
+pub fn take_goto(hwnd: isize) -> bool {
+    take(hwnd, GOTO_PROP)
+}
+
+/// Called by the main app every frame: true once after the dock's Refresh was pressed.
+pub fn take_refresh(hwnd: isize) -> bool {
+    take(hwnd, REFRESH_PROP)
+}
+
+fn tell_padloom(prop: &str, show: bool) {
     let hwnd = crate::platform::find_main_window();
     if hwnd != 0 {
-        let name = crate::platform::wide(GOTO_PROP);
+        let name = crate::platform::wide(prop);
         unsafe { SetPropW(hwnd as _, name.as_ptr(), 1 as _) };
-        crate::platform::show_window(hwnd);
+        if show {
+            crate::platform::show_window(hwnd);
+        }
     }
 }
 
 // ---- Drawing ----
 
-/// Draws the dock inside `rect` (as wide as the opened-out dock). `open` runs from 0, a strip
-/// of rings, to 1, rings with names. Returns the part that is actually covered.
-pub fn paint(p: &egui::Painter, rect: egui::Rect, items: &[Shown], right: bool, open: f32, low_at: u8) -> egui::Rect {
-    let pl = pal();
-    let width = egui::lerp(CLOSED_W..=rect.width(), open);
-    let height = items.len() as f32 * ROW_H + PAD * 2.0;
-    let top = rect.center().y - height / 2.0;
-    let card = if right { egui::Rect::from_min_size(egui::pos2(rect.right() - width, top), vec2(width, height)) } else { egui::Rect::from_min_size(egui::pos2(rect.left(), top), vec2(width, height)) };
-    let round = if right { Rounding { nw: 10.0, sw: 10.0, ne: 0.0, se: 0.0 } } else { Rounding { nw: 0.0, sw: 0.0, ne: 10.0, se: 10.0 } };
-    let fill = Color32::from_rgba_unmultiplied(pl.card.r(), pl.card.g(), pl.card.b(), 240);
-    p.rect(card, round, fill, Stroke::new(1.0_f32, pl.border));
-    let p = p.with_clip_rect(card);
-    for (i, d) in items.iter().enumerate() {
-        let row = egui::Rect::from_min_size(egui::pos2(card.left(), card.top() + PAD + i as f32 * ROW_H), vec2(card.width(), ROW_H));
-        let ring_x = if right { row.right() - CLOSED_W / 2.0 } else { row.left() + CLOSED_W / 2.0 };
-        ring(&p, egui::pos2(ring_x, row.center().y), 16.0, d, low_at, pl.text);
-        if open > 0.05 {
-            let ink = pl.text.gamma_multiply(open);
-            let quiet = pl.muted.gamma_multiply(open);
-            // Names sit on the inner side of the rings, so the rings never move.
-            let (text_x, value_x, value_align) = if right { (card.right() - rect.width() + 14.0, ring_x - 26.0, egui::Align2::RIGHT_CENTER) } else { (ring_x + 26.0, card.left() + rect.width() - 14.0, egui::Align2::RIGHT_CENTER) };
-            let value = p.text(egui::pos2(value_x, row.center().y), value_align, value_text(d), egui::FontId::new(13.5, semibold()), if d.low { pl.danger.gamma_multiply(open) } else { ink });
-            let room = (value.left() - 8.0 - text_x).max(20.0);
-            let fit = |text: &str, font: egui::FontId, col: Color32| {
-                let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, col);
-                job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, ..Default::default() };
-                p.ctx().fonts(|f| f.layout_job(job))
-            };
-            let name = fit(&d.name, egui::FontId::new(13.0, semibold()), ink);
-            p.galley(egui::pos2(text_x, row.center().y - 8.0 - name.size().y / 2.0), name, ink);
-            let sub = fit(&sub_text(d), egui::FontId::proportional(11.0), quiet);
-            p.galley(egui::pos2(text_x, row.center().y + 8.0 - sub.size().y / 2.0), sub, quiet);
+/// What the pointer can press on the opened-out dock.
+pub struct Parts {
+    pub card: egui::Rect,
+    pub refresh: egui::Rect,
+    pub button: egui::Rect,
+}
+
+/// How one frame of the dock or the panel is drawn.
+pub struct View<'a> {
+    pub right: bool,
+    /// How far open, eased: 0 the smaller shape, 1 the larger.
+    pub open: f32,
+    /// The same without easing, and which way it is going: the rows come in one after another.
+    pub raw: f32,
+    pub opening: bool,
+    /// Where the pointer is, to light up what it is on.
+    pub pointer: Option<egui::Pos2>,
+    /// A reading is running: the rings and Refresh turn.
+    pub reading: bool,
+    pub fx: &'a dyn Fn(&Shown) -> RingFx,
+}
+
+impl View<'_> {
+    /// A still picture, for the Battery page's preview.
+    pub fn still(right: bool, open: f32) -> View<'static> {
+        View { right, open, raw: open, opening: true, pointer: None, reading: false, fx: &|_| RingFx::default() }
+    }
+
+    /// How far the `k`th part has arrived: 40 ms after the one before it, as in Joule.
+    fn arrived(&self, k: usize) -> f32 {
+        if self.opening { ease_out((self.raw * 420.0 - k as f32 * 40.0) / 300.0) } else { 0.2 + 0.8 * self.raw }
+    }
+}
+
+/// At rest: one ring per device with its level under it.
+pub fn closed_size(count: usize) -> egui::Vec2 {
+    vec2(CLOSED_W, 20.0 + count.max(1) as f32 * ITEM_H - 8.0)
+}
+
+/// Opened out: a title with Refresh, a row per device, and the way into Padloom.
+pub fn open_size(count: usize) -> egui::Vec2 {
+    vec2(OPEN_W, HEAD_H + count.max(1) as f32 * ROW_H + FOOT_H)
+}
+
+/// How brightly the thing under the pointer is lit: 150 ms to light, as Joule's hover.
+fn lit(p: &egui::Painter, id: impl std::hash::Hash, rect: egui::Rect, pointer: Option<egui::Pos2>) -> f32 {
+    p.ctx().animate_bool_with_time(egui::Id::new(("battery-dock-lit", id)), pointer.is_some_and(|at| rect.contains(at)), 0.15)
+}
+
+/// Seconds, for things that turn.
+fn clock(p: &egui::Painter) -> f32 {
+    p.ctx().input(|i| i.time) as f32
+}
+
+/// Draws the dock at the top of `rect` (the size of the opened-out dock), against its side.
+pub fn paint(p: &egui::Painter, rect: egui::Rect, items: &[Shown], v: &View) -> Parts {
+    let l = look();
+    let (a, b) = (closed_size(items.len()), open_size(items.len()));
+    let size = vec2(egui::lerp(a.x..=b.x, v.open), egui::lerp(a.y..=b.y, v.open));
+    let card = egui::Rect::from_min_size(egui::pos2(if v.right { rect.right() - size.x } else { rect.left() }, rect.top()), size);
+    paint_card(p, card, v.right);
+    let spin = v.reading.then(|| clock(p) / 0.9);
+    let fx = |d: &Shown| RingFx { spin, ..(v.fx)(d) };
+
+    if v.open < 0.95 {
+        let mut p = p.with_clip_rect(card);
+        p.set_opacity(1.0 - v.open);
+        let x = if v.right { card.right() - CLOSED_W / 2.0 } else { card.left() + CLOSED_W / 2.0 };
+        for (i, d) in items.iter().enumerate() {
+            let y = card.top() + 10.0 + i as f32 * ITEM_H;
+            ring_with_icon(&p, egui::pos2(x, y + 16.0), 16.0, d, l.window, fx(d));
+            p.text(egui::pos2(x, y + 41.0), egui::Align2::CENTER_CENTER, value_text(d), egui::FontId::proportional(10.5), if d.low { l.alert } else if d.cached { l.text3 } else { l.text });
         }
     }
-    card
+
+    // Laid out where the opened-out dock will be, so nothing jumps while it grows.
+    let whole = egui::Rect::from_min_size(egui::pos2(if v.right { rect.right() - OPEN_W } else { rect.left() }, rect.top()), b);
+    let refresh = egui::Rect::from_center_size(egui::pos2(whole.right() - 22.0, whole.top() + HEAD_H / 2.0 + 1.0), vec2(28.0, 28.0));
+    let button = egui::Rect::from_min_max(egui::pos2(whole.left() + 8.0, whole.bottom() - 40.0), egui::pos2(whole.right() - 8.0, whole.bottom() - 8.0));
+    if v.open > 0.05 {
+        let clip = p.with_clip_rect(card);
+        // Each part slides in from the screen's edge and fades up, one after another.
+        let edge = if v.right { 1.0 } else { -1.0 };
+        let part = |k: usize| {
+            let arrived = v.arrived(k);
+            let mut p = clip.clone();
+            p.set_opacity(arrived);
+            (p, vec2(if v.opening { (1.0 - arrived) * 14.0 * edge } else { 0.0 }, 0.0))
+        };
+        let (hp, slide) = part(0);
+        hp.text(egui::pos2(whole.left() + 12.0, refresh.center().y) + slide, egui::Align2::LEFT_CENTER, "Padloom", egui::FontId::new(12.0, semibold()), l.text2);
+        hp.rect_filled(refresh.translate(slide), Rounding::same(4.0), l.card_hover.gamma_multiply(lit(p, "refresh", refresh, v.pointer)));
+        refresh_icon(&hp, refresh.center() + slide, l.text, if v.reading { clock(p) * 5.0 } else { 0.0 });
+        for (i, d) in items.iter().enumerate() {
+            let (rp, slide) = part(i + 1);
+            let row = egui::Rect::from_min_size(egui::pos2(whole.left() + 8.0, whole.top() + HEAD_H + i as f32 * ROW_H), vec2(OPEN_W - 16.0, ROW_H)).translate(slide);
+            rp.rect_filled(row.shrink2(vec2(0.0, 1.0)), Rounding::same(6.0), l.card_hover.gamma_multiply(lit(p, ("row", i), row, v.pointer)));
+            ring_with_icon(&rp, egui::pos2(row.left() + 22.0, row.center().y), 16.0, d, l.window, fx(d));
+            let value = rp.text(egui::pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, value_text(d), egui::FontId::new(14.0, semibold()), if d.low { l.alert } else if d.cached { l.text3 } else { l.text });
+            let text_x = row.left() + 48.0;
+            let room = (value.left() - 8.0 - text_x).max(20.0);
+            let name = fit(&rp, &d.name, egui::FontId::proportional(13.0), l.text, room);
+            rp.galley(egui::pos2(text_x, row.center().y - 8.0 - name.size().y / 2.0), name, l.text);
+            let sub = fit(&rp, &sub_text(d), egui::FontId::proportional(11.0), l.text3, room);
+            rp.galley(egui::pos2(text_x, row.center().y + 8.0 - sub.size().y / 2.0), sub, l.text3);
+        }
+        let (bp, slide) = part(items.len() + 1);
+        bp.rect_filled(button.translate(slide), Rounding::same(4.0), mix(l.card, l.card_hover, lit(p, "open", button, v.pointer)));
+        bp.text(button.center() + slide, egui::Align2::CENTER_CENTER, "Open Padloom", egui::FontId::proportional(12.0), l.text2);
+    }
+    Parts { card, refresh, button }
+}
+
+/// One line of text, cut short if there isn't the room.
+fn fit(p: &egui::Painter, text: &str, font: egui::FontId, col: Color32, room: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, col);
+    job.wrap = egui::text::TextWrapping { max_width: room.max(20.0), max_rows: 1, break_anywhere: true, ..Default::default() };
+    p.ctx().fonts(|f| f.layout_job(job))
+}
+
+fn paint_card(p: &egui::Painter, card: egui::Rect, right: bool) {
+    let l = look();
+    let round = if right { Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 } } else { Rounding { nw: 0.0, sw: 0.0, ne: 8.0, se: 8.0 } };
+    // A solid back: text over a busy screen behind the dock would be hard to read.
+    p.rect(card, round, l.window, Stroke::new(1.0_f32, l.divider));
+}
+
+/// A bar whose colour runs through `stops` (how far along, colour) from left to right.
+fn gradient(p: &egui::Painter, rect: egui::Rect, stops: &[(f32, Color32)]) {
+    let mut mesh = egui::Mesh::default();
+    for (at, col) in stops {
+        let x = rect.left() + rect.width() * at;
+        mesh.colored_vertex(egui::pos2(x, rect.top()), *col);
+        mesh.colored_vertex(egui::pos2(x, rect.bottom()), *col);
+    }
+    for i in 0..stops.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(i * 2, i * 2 + 1, i * 2 + 2);
+        mesh.add_triangle(i * 2 + 1, i * 2 + 2, i * 2 + 3);
+    }
+    p.add(mesh);
+}
+
+// ---- The panel a click opens ----
+
+/// What the pointer can press on the panel. `reports` are indexes into the other devices.
+pub struct PanelParts {
+    pub refresh: egui::Rect,
+    pub settings: egui::Rect,
+    pub toggle: Option<egui::Rect>,
+    pub reports: Vec<(usize, egui::Rect)>,
+}
+
+pub fn panel_size(data: &DockData, show_others: bool) -> egui::Vec2 {
+    let others = if data.others.is_empty() { 0.0 } else { P_TOGGLE + if show_others { data.others.len() as f32 * P_OTHER } else { 0.0 } };
+    vec2(PANEL_W, P_HEAD + data.devices.len() as f32 * P_CARD + others + P_FOOT)
+}
+
+/// Draws the panel's contents over `whole`, the panel at its full size.
+pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_others: bool, v: &View) -> PanelParts {
+    let l = look();
+    let (left, right) = (whole.left() + 10.0, whole.right() - 10.0);
+    let head_y = whole.top() + P_HEAD / 2.0;
+    // The name as Padloom writes it, its second half in the accent.
+    let pad = p.text(egui::pos2(left + 6.0, head_y), egui::Align2::LEFT_CENTER, "Pad", egui::FontId::new(14.0, semibold()), l.text);
+    p.text(egui::pos2(pad.right(), head_y), egui::Align2::LEFT_CENTER, "loom", egui::FontId::new(14.0, semibold()), l.accent);
+    let settings = egui::Rect::from_center_size(egui::pos2(right - 14.0, head_y), vec2(28.0, 28.0));
+    let refresh = settings.translate(vec2(-34.0, 0.0));
+    p.rect_filled(refresh, Rounding::same(4.0), l.card_hover.gamma_multiply(lit(p, "panel-refresh", refresh, v.pointer)));
+    p.rect_filled(settings, Rounding::same(4.0), l.card_hover.gamma_multiply(lit(p, "panel-settings", settings, v.pointer)));
+    refresh_icon(p, refresh.center(), l.text, if v.reading { clock(p) * 5.0 } else { 0.0 });
+    // Two sliders: this is the way into Padloom's Battery page.
+    for (dy, knob) in [(-3.5_f32, -3.0_f32), (3.5, 3.0)] {
+        let c = settings.center() + vec2(0.0, dy);
+        p.line_segment([c + vec2(-6.5, 0.0), c + vec2(6.5, 0.0)], Stroke::new(1.5_f32, l.text));
+        p.circle_filled(c + vec2(knob, 0.0), 2.6, l.text);
+    }
+
+    let mut y = whole.top() + P_HEAD;
+    for (i, d) in data.devices.iter().enumerate() {
+        let card = egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + P_CARD - 8.0));
+        p.rect_filled(card, Rounding::same(6.0), mix(l.card, l.card_hover, lit(p, ("card", i), card, v.pointer)));
+        let tile = egui::Rect::from_min_size(card.left_top() + vec2(12.0, 12.0), vec2(32.0, 32.0));
+        p.rect_filled(tile, Rounding::same(6.0), l.tile);
+        kind_icon(p, tile.center(), 18.0, &d.kind, l.text2, mix(l.window, l.text, 0.14));
+        let ink = if d.low { l.alert } else if d.cached { l.text3 } else { l.text };
+        // The number large, its sign small beside it.
+        let value_right = egui::pos2(card.right() - 12.0, tile.center().y);
+        let value = match d.percent {
+            Some(n) => {
+                let sign = p.text(value_right + vec2(0.0, 2.5), egui::Align2::RIGHT_CENTER, "%", egui::FontId::proportional(12.0), if d.low { l.alert } else { l.text3 });
+                p.text(egui::pos2(sign.left() - 1.0, value_right.y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::new(20.0, semibold()), ink)
+            }
+            None => p.text(value_right, egui::Align2::RIGHT_CENTER, value_text(d), egui::FontId::new(16.0, semibold()), ink),
+        };
+        let text_x = tile.right() + 12.0;
+        let room = value.left() - 10.0 - text_x;
+        let name = fit(p, &d.name, egui::FontId::proportional(14.0), l.text, room);
+        p.galley(egui::pos2(text_x, tile.center().y - 9.0 - name.size().y / 2.0), name, l.text);
+        let mut sub = sub_text(d);
+        if d.cached {
+            sub += " · last known";
+        }
+        let sub = fit(p, &sub, egui::FontId::proportional(11.5), l.text3, room);
+        p.galley(egui::pos2(text_x, tile.center().y + 9.0 - sub.size().y / 2.0), sub, l.text3);
+        // The level again as a bar: Joule's ember, lit at its start and dying away at its tip,
+        // over a track that fades out before the end.
+        let track = egui::Rect::from_min_max(egui::pos2(text_x, card.bottom() - 12.0), egui::pos2(card.right() - 12.0, card.bottom() - 8.0));
+        gradient(p, track, &[(0.0, l.track), (0.35, l.track), (1.0, l.track.gamma_multiply(0.0))]);
+        let fraction = (v.fx)(d).fraction.unwrap_or_else(|| d.percent.or_else(|| d.level.as_deref().map(battery::known::approx_percent)).map_or(0.0, |n| n as f32 / 100.0));
+        if fraction > 0.001 {
+            let col = level_ink(d, &l);
+            let (start, end) = if d.cached { (col, 0.6) } else { (if l.dark { mix(col, Color32::WHITE, 0.5) } else { mix(col, Color32::BLACK, 0.2) }, if d.low { 0.25 } else { 0.15 }) };
+            let fill = egui::Rect::from_min_max(track.min, egui::pos2(track.left() + track.width() * fraction.min(1.0), track.bottom()));
+            if !d.cached {
+                // The glow under the bar.
+                gradient(p, fill.expand2(vec2(0.0, 3.0)), &[(0.0, col.gamma_multiply(0.16)), (0.3, col.gamma_multiply(0.10)), (1.0, col.gamma_multiply(0.0))]);
+            }
+            gradient(p, fill, &[(0.0, start), (0.3, col), (1.0, col.gamma_multiply(end))]);
+        }
+        y += P_CARD;
+    }
+
+    let mut toggle = None;
+    let mut reports = Vec::new();
+    if !data.others.is_empty() {
+        let row = egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + P_TOGGLE));
+        p.rect_filled(row.shrink2(vec2(0.0, 3.0)), Rounding::same(4.0), l.card_hover.gamma_multiply(lit(p, "others", row, v.pointer)));
+        let label = format!("{} others ({})", if show_others { "Hide" } else { "Show" }, data.others.len());
+        p.text(egui::pos2(row.left() + 8.0, row.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), l.text2);
+        // The arrow turns over as the list opens.
+        let turn = p.ctx().animate_bool_with_time(egui::Id::new("battery-dock-others-arrow"), show_others, 0.2) * 2.0 - 1.0;
+        let c = egui::pos2(row.right() - 16.0, row.center().y);
+        p.add(egui::Shape::line(vec![c + vec2(-4.0, 2.0 * turn), c + vec2(0.0, -2.0 * turn), c + vec2(4.0, 2.0 * turn)], Stroke::new(1.5_f32, l.text2)));
+        toggle = Some(row);
+        y += P_TOGGLE;
+        if show_others {
+            for (i, o) in data.others.iter().enumerate() {
+                let row = egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + P_OTHER));
+                p.rect_filled(row.shrink2(vec2(0.0, 1.0)), Rounding::same(6.0), l.card_hover.gamma_multiply(lit(p, ("other", i), row, v.pointer)));
+                let tile = egui::Rect::from_center_size(egui::pos2(row.left() + 24.0, row.center().y), vec2(30.0, 30.0));
+                // A dashed outline: a device with nothing inside it to show.
+                let corners = [tile.left_top(), tile.right_top(), tile.right_bottom(), tile.left_bottom(), tile.left_top()];
+                p.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.0_f32, l.track), 3.0, 2.0));
+                kind_icon(p, tile.center(), 16.0, &o.kind, l.text3, l.window);
+                let text_x = tile.right() + 12.0;
+                let mut room = row.right() - 8.0 - text_x;
+                if o.can_report {
+                    let link = p.text(egui::pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, "Report", egui::FontId::proportional(12.0), l.accent);
+                    let hit = link.expand2(vec2(8.0, 8.0));
+                    let under = lit(p, ("report", i), hit, v.pointer);
+                    p.line_segment([link.left_bottom(), link.left_bottom() + vec2(link.width() * under, 0.0)], Stroke::new(1.0_f32, l.accent));
+                    reports.push((i, hit));
+                    room = link.left() - 10.0 - text_x;
+                }
+                let name = fit(p, &o.name, egui::FontId::proportional(13.0), l.text, room);
+                p.galley(egui::pos2(text_x, row.center().y - 8.0 - name.size().y / 2.0), name, l.text);
+                let why = fit(p, &o.why, egui::FontId::proportional(11.0), l.text3, room);
+                p.galley(egui::pos2(text_x, row.center().y + 8.0 - why.size().y / 2.0), why, l.text3);
+                y += P_OTHER;
+            }
+        }
+    }
+
+    let read = if v.reading {
+        "Reading…".to_string()
+    } else {
+        match data.when {
+            Some(secs) => {
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(secs, |d| d.as_secs());
+                format!("Last read {}", age(Duration::from_secs(now.saturating_sub(secs))))
+            }
+            None => "Not read yet".to_string(),
+        }
+    };
+    p.line_segment([egui::pos2(whole.left(), whole.bottom() - P_FOOT), egui::pos2(whole.right(), whole.bottom() - P_FOOT)], Stroke::new(1.0_f32, l.divider));
+    p.text(egui::pos2(left + 6.0, whole.bottom() - P_FOOT / 2.0), egui::Align2::LEFT_CENTER, read, egui::FontId::proportional(11.5), l.text3);
+    PanelParts { refresh, settings, toggle, reports }
+}
+
+/// A turning arrow: most of a circle with an arrowhead at its end, turned by `angle`.
+fn refresh_icon(p: &egui::Painter, c: egui::Pos2, col: Color32, angle: f32) {
+    let r = 5.0;
+    let (from, sweep) = (-0.25_f32 + angle, 4.9_f32);
+    let pts: Vec<egui::Pos2> = (0..=24).map(|i| from + sweep * i as f32 / 24.0).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
+    p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, col)));
+    let tip = c + vec2(from.cos(), from.sin()) * r;
+    let turned = |d: egui::Vec2| vec2(d.x * angle.cos() - d.y * angle.sin(), d.x * angle.sin() + d.y * angle.cos());
+    p.add(egui::Shape::line(vec![tip + turned(vec2(0.6, -4.2)), tip, tip + turned(vec2(-4.0, -1.0))], Stroke::new(1.6_f32, col)));
 }
 
 /// How tall the dock window is for this many devices, in points.
-fn window_height(count: usize) -> f32 {
-    count.max(1) as f32 * ROW_H + PAD * 2.0 + 2.0
+fn window_height(data: &DockData) -> f32 {
+    let count = data.devices.len();
+    open_size(count).y.max(closed_size(count).y).max(panel_size(data, true).y) + 2.0
+}
+
+// ---- Motion ----
+
+/// One thing that opens and closes, with Joule's motion (Ui/Motion.cs): it arrives on a long
+/// soft curve and leaves on a quick one, and always leaves faster than it arrived.
+#[derive(Default)]
+struct Motion {
+    at: f32,
+    opening: bool,
+}
+
+impl Motion {
+    fn step(&mut self, on: bool, dt: f32, arrive: f32, leave: f32) -> f32 {
+        self.opening = on;
+        self.at = if on { (self.at + dt / arrive).min(1.0) } else { (self.at - dt / leave).max(0.0) };
+        self.eased()
+    }
+
+    fn eased(&self) -> f32 {
+        if self.opening { ease_out(self.at) } else { 1.0 - (1.0 - self.at).powi(3) }
+    }
+
+    fn moving(&self) -> bool {
+        self.at > 0.0 && self.at < 1.0
+    }
+}
+
+/// What a device's ring was last told, to move it when that changes.
+struct Ring {
+    from: f32,
+    to: f32,
+    since: Instant,
+    low: bool,
+    /// When the low-battery beats began.
+    warned: Option<Instant>,
+}
+
+fn level_of(d: &Shown) -> f32 {
+    d.percent.or_else(|| d.level.as_deref().map(battery::known::approx_percent)).map_or(1.0, |n| n as f32 / 100.0)
+}
+
+/// The ring's size through Joule's warning: after 0.65 s, two beats (to 1.12, then 1.10).
+fn beat(elapsed: f32) -> f32 {
+    let t = elapsed - 0.65;
+    let keys = [(0.0, 1.0), (0.18, 1.12), (0.40, 1.0), (0.58, 1.10), (0.90, 1.0)];
+    for pair in keys.windows(2) {
+        let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+        if t >= t0 && t < t1 {
+            return v0 + (v1 - v0) * (t - t0) / (t1 - t0);
+        }
+    }
+    1.0
 }
 
 struct DockApp {
     parent: Option<u32>,
     config: Config,
     config_mtime: Option<SystemTime>,
-    items: Vec<Shown>,
+    data: DockData,
     items_mtime: Option<SystemTime>,
     last_poll: Option<Instant>,
     place: Place,
@@ -198,10 +532,45 @@ struct DockApp {
     open: bool,
     dragging: bool,
     fullscreen: bool,
-    sized: Option<usize>,
+    sized: Option<(usize, usize)>,
+    /// The panel a click opens, and whether its list of other devices is open.
+    panel: bool,
+    show_others: bool,
+    opening: Motion,
+    paneling: Motion,
+    rings: HashMap<String, Ring>,
 }
 
 impl DockApp {
+    /// Notes each device's level, so a ring runs to a new value and beats twice when it
+    /// turns low.
+    fn track_rings(&mut self) {
+        let now = Instant::now();
+        for d in &self.data.devices {
+            let to = level_of(d);
+            match self.rings.get_mut(&d.key) {
+                Some(r) => {
+                    if (r.to - to).abs() > 0.001 {
+                        let run = ease_out(now.duration_since(r.since).as_secs_f32() / 0.5);
+                        *r = Ring { from: r.from + (r.to - r.from) * run, to, since: now, low: r.low, warned: r.warned };
+                    }
+                    if d.low && !r.low {
+                        r.warned = Some(now);
+                    }
+                    r.low = d.low;
+                }
+                // Seen for the first time: the ring fills from empty, and a low one says so.
+                None => {
+                    self.rings.insert(d.key.clone(), Ring { from: 0.0, to, since: now, low: d.low, warned: d.low.then_some(now) });
+                }
+            }
+        }
+        if self.rings.len() > self.data.devices.len() {
+            let devices = &self.data.devices;
+            self.rings.retain(|key, _| devices.iter().any(|d| &d.key == key));
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
@@ -216,12 +585,13 @@ impl DockApp {
         }
         let demo = std::env::var_os("PADLOOM_SNAPSHOT_BATTERY").is_some();
         if demo {
-            self.items = battery::shown(&battery::snapshot().devices, self.config.battery.low_at);
+            let snap = battery::snapshot();
+            self.data = battery::dock_data(&snap.devices, self.config.battery.low_at, snap.when, snap.reading || std::env::var_os("PADLOOM_DOCK_READING").is_some());
         } else {
             let m = mtime(battery::dock_path());
             if m != self.items_mtime {
                 self.items_mtime = m;
-                self.items = battery::read_dock();
+                self.data = battery::read_dock();
             }
             let b = &self.config.battery;
             if !b.enabled || !b.dock || self.parent.is_some_and(|p| !crate::platform::process_alive(p)) {
@@ -250,10 +620,11 @@ impl eframe::App for DockApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         let scale = ctx.pixels_per_point();
-        let hidden = self.items.is_empty() || self.fullscreen;
-        let size = vec2(OPEN_W, window_height(self.items.len()));
-        if self.sized != Some(self.items.len()) {
-            self.sized = Some(self.items.len());
+        let hidden = self.data.devices.is_empty() || self.fullscreen;
+        let size = vec2(PANEL_W, window_height(&self.data));
+        let shape = (self.data.devices.len(), self.data.others.len());
+        if self.sized != Some(shape) {
+            self.sized = Some(shape);
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         }
         let px = [(size.x * scale).round() as i32, (size.y * scale).round() as i32];
@@ -284,21 +655,31 @@ impl eframe::App for DockApp {
         // itself is told nothing about it.
         let mut cursor = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut cursor) };
-        let t = ctx.animate_bool_with_time(egui::Id::new("dock-open"), self.open, 0.16);
-        let width = egui::lerp(CLOSED_W..=OPEN_W, t) * scale;
+        // Joule's timings: the dock opens out in 420 ms and closes in 220.
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        let t = self.opening.step(self.open, dt, 0.42, 0.22);
+        let (a, b) = (closed_size(self.data.devices.len()), open_size(self.data.devices.len()));
+        let tp = self.paneling.step(self.panel, dt, 0.30, 0.16);
+        self.track_rings();
+        let dock = vec2(egui::lerp(a.x..=b.x, t), egui::lerp(a.y..=b.y, t));
+        let pan = panel_size(&self.data, self.show_others);
+        let (width, height) = (egui::lerp(dock.x..=pan.x, tp) * scale, egui::lerp(dock.y..=pan.y, tp) * scale);
         let (left, right) = if self.place.right { (want[0] as f32 + px[0] as f32 - width, (want[0] + px[0]) as f32) } else { (want[0] as f32, want[0] as f32 + width) };
-        let over = !hidden && (cursor.x as f32) >= left && (cursor.x as f32) < right && cursor.y >= want[1] && cursor.y < want[1] + px[1];
+        let over = !hidden && (cursor.x as f32) >= left && (cursor.x as f32) < right && cursor.y >= want[1] && (cursor.y as f32) < want[1] as f32 + height;
         if over || self.dragging {
             self.away_since = None;
             let since = *self.over_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(450) && !self.dragging {
+            if since.elapsed() >= OPEN_AFTER && !self.dragging {
                 self.open = true;
             }
         } else {
             self.over_since = None;
             let since = *self.away_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(400) {
+            // The panel forgives a slip of the hand for longer.
+            // (Dev aid: PADLOOM_DOCK_PANEL keeps the panel open, to look at it without a pointer.)
+            if since.elapsed() >= Duration::from_millis(if self.panel { 900 } else { 400 }) && std::env::var_os("PADLOOM_DOCK_PANEL").is_none() {
                 self.open = false;
+                self.panel = false;
             }
         }
         let passthrough = !(over || self.dragging);
@@ -312,21 +693,81 @@ impl eframe::App for DockApp {
                 return;
             }
             let rect = ui.max_rect();
-            let card = paint(ui.painter(), rect, &self.items, self.place.right, t, self.config.battery.low_at);
-            let resp = ui.interact(card, ui.id().with("dock"), egui::Sense::click_and_drag());
+            let right = self.place.right;
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            let now = Instant::now();
+            let rings = &self.rings;
+            let fx = |d: &Shown| match rings.get(&d.key) {
+                Some(r) => {
+                    let run = now.duration_since(r.since).as_secs_f32() / 0.5;
+                    RingFx {
+                        fraction: Some(r.from + (r.to - r.from) * ease_out(run)),
+                        spark: run < 1.0 && r.to > r.from,
+                        scale: r.warned.map_or(1.0, |w| beat(now.duration_since(w).as_secs_f32())),
+                        spin: None,
+                    }
+                }
+                None => RingFx::default(),
+            };
+            let hand = |r: egui::Response| r.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if tp > 0.0 {
+                // The panel, growing out of the dock.
+                let size = vec2(egui::lerp(dock.x..=pan.x, tp), egui::lerp(dock.y..=pan.y, tp));
+                let card = egui::Rect::from_min_size(egui::pos2(if right { rect.right() - size.x } else { rect.left() }, rect.top()), size);
+                let whole = egui::Rect::from_min_size(egui::pos2(if right { rect.right() - pan.x } else { rect.left() }, rect.top()), pan);
+                paint_card(ui.painter(), card, right);
+                let mut p = ui.painter().with_clip_rect(card);
+                p.set_opacity(tp);
+                let view = View { right, open: tp, raw: self.paneling.at, opening: self.paneling.opening, pointer, reading: self.data.reading, fx: &fx };
+                // The contents rise a little into place as they fade up.
+                let parts = paint_panel(&p, whole.translate(vec2(0.0, (1.0 - tp) * 8.0)), &self.data, self.show_others, &view);
+                ui.interact(card, ui.id().with("panel"), egui::Sense::click());
+                if tp > 0.9 {
+                    if hand(ui.interact(parts.refresh, ui.id().with("panel-refresh"), egui::Sense::click())).on_hover_text("Read the devices again").clicked() {
+                        tell_padloom(REFRESH_PROP, false);
+                    }
+                    if hand(ui.interact(parts.settings, ui.id().with("panel-settings"), egui::Sense::click())).on_hover_text("Open Padloom's Battery page").clicked() {
+                        tell_padloom(GOTO_PROP, true);
+                    }
+                    if parts.toggle.is_some_and(|r| hand(ui.interact(r, ui.id().with("panel-others"), egui::Sense::click())).clicked()) {
+                        self.show_others = !self.show_others;
+                    }
+                    for (i, r) in parts.reports {
+                        let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what this device says it is. You only type what the device is, then press Submit.";
+                        if hand(ui.interact(r, ui.id().with(("panel-report", i)), egui::Sense::click())).on_hover_text(tip).clicked() {
+                            let o = &self.data.others[i];
+                            crate::report::open_battery(o.name.clone(), o.hardware_id.clone(), o.kind.clone());
+                        }
+                    }
+                }
+                return;
+            }
+            let view = View { right, open: t, raw: self.opening.at, opening: self.opening.opening, pointer, reading: self.data.reading, fx: &fx };
+            let parts = paint(ui.painter(), rect, &self.data.devices, &view);
+            let resp = ui.interact(parts.card, ui.id().with("dock"), egui::Sense::click_and_drag());
             if resp.drag_started() {
                 self.dragging = true;
                 self.open = false;
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             } else if resp.clicked() {
-                open_padloom();
+                // A click opens the panel: every device, and the ones Padloom can't read.
+                self.panel = true;
             }
-            if resp.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            hand(resp);
+            // Refresh only exists opened out: pointing at the dock never reads anything by itself.
+            if t > 0.9 {
+                let refresh = hand(ui.interact(parts.refresh, ui.id().with("dock-refresh"), egui::Sense::click())).on_hover_text("Read the devices again");
+                if refresh.clicked() {
+                    tell_padloom(REFRESH_PROP, false);
+                }
+                if hand(ui.interact(parts.button, ui.id().with("dock-open"), egui::Sense::click())).clicked() {
+                    tell_padloom(GOTO_PROP, true);
+                }
             }
         });
         // Smooth while it is being used, slow and cheap the rest of the time.
-        let busy = over || self.dragging || (t > 0.0 && t < 1.0) || self.open;
+        let ringing = self.rings.values().any(|r| r.since.elapsed() < Duration::from_millis(600) || r.warned.is_some_and(|w| w.elapsed() < Duration::from_millis(1700)));
+        let busy = over || self.dragging || self.opening.moving() || self.paneling.moving() || self.open || self.panel || self.data.reading || ringing;
         ctx.request_repaint_after(Duration::from_millis(if busy { 16 } else { 120 }));
     }
 }
@@ -347,7 +788,7 @@ pub fn run(parent: Option<u32>) -> eframe::Result<()> {
         .with_resizable(false)
         .with_active(false)
         .with_always_on_top()
-        .with_inner_size([OPEN_W, window_height(1)])
+        .with_inner_size([PANEL_W, window_height(&DockData::default())])
         // Off every screen until it is put in its place, so it never flashes somewhere else.
         .with_position([-32000.0, -32000.0])
         .with_icon(egui::IconData { rgba: crate::icon::render(64), width: 64, height: 64 });
@@ -358,7 +799,7 @@ pub fn run(parent: Option<u32>) -> eframe::Result<()> {
         Box::new(move |cc| {
             apply(&cc.egui_ctx);
             sync(&cc.egui_ctx, config.theme, config.accent, config.input_glow);
-            Ok(Box::new(DockApp { parent, config, config_mtime: None, items: Vec::new(), items_mtime: None, last_poll: None, place, hwnd: 0, passthrough: None, over_since: None, away_since: None, open: false, dragging: false, fullscreen: false, sized: None }))
+            Ok(Box::new(DockApp { parent, config, config_mtime: None, data: DockData::default(), items_mtime: None, last_poll: None, place, hwnd: 0, passthrough: None, over_since: None, away_since: None, open: false, dragging: false, fullscreen: false, sized: None, panel: std::env::var_os("PADLOOM_DOCK_PANEL").is_some(), show_others: true, opening: Motion::default(), paneling: Motion::default(), rings: HashMap::new() }))
         }),
     )
 }
@@ -421,6 +862,33 @@ mod tests {
     }
 
     #[test]
+    fn things_arrive_softly_and_leave_faster() {
+        // Arriving: most of the way there early, then a long landing.
+        let mut m = Motion::default();
+        let early = m.step(true, 0.105, 0.42, 0.22);
+        assert!(early > 0.7 && early < 1.0, "{early}");
+        for _ in 0..10 {
+            m.step(true, 0.1, 0.42, 0.22);
+        }
+        assert_eq!((m.eased(), m.moving()), (1.0, false));
+        // Leaving takes about half the time, and starts gently.
+        let first = m.step(false, 0.022, 0.42, 0.22);
+        assert!(first > 0.99, "{first}");
+        for _ in 0..10 {
+            m.step(false, 0.022, 0.42, 0.22);
+        }
+        assert_eq!(m.eased(), 0.0);
+    }
+
+    #[test]
+    fn a_low_battery_beats_twice_then_rests() {
+        assert_eq!((beat(0.0), beat(0.65), beat(2.0)), (1.0, 1.0, 1.0));
+        assert!((beat(0.65 + 0.18) - 1.12).abs() < 0.001);
+        assert!((beat(0.65 + 0.40) - 1.0).abs() < 0.001);
+        assert!((beat(0.65 + 0.58) - 1.10).abs() < 0.001);
+    }
+
+    #[test]
     fn only_a_window_over_the_whole_screen_hides_the_dock() {
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         assert!(covers(&screen, &screen));
@@ -429,7 +897,11 @@ mod tests {
         // A maximised window stops at the taskbar, and a full-screen app on another screen doesn't count.
         assert!(!covers(&RECT { left: 0, top: 0, right: 1920, bottom: 1040 }, &screen));
         assert!(!covers(&RECT { left: -1080, top: -197, right: 0, bottom: 1723 }, &screen));
-        assert_eq!(window_height(0), window_height(1));
-        assert!(window_height(4) > window_height(3));
+        let with = |devices: usize, others: usize| DockData { devices: vec![Shown::default(); devices], others: vec![battery::Other::default(); others], when: None, reading: false };
+        assert!(window_height(&with(4, 0)) > window_height(&with(3, 0)));
+        // The window has room for the panel with its list of other devices open.
+        assert!(window_height(&with(2, 6)) > window_height(&with(2, 0)));
+        assert!(window_height(&with(2, 6)) >= panel_size(&with(2, 6), true).y);
+        assert!(panel_size(&with(2, 6), false).y < panel_size(&with(2, 6), true).y);
     }
 }
