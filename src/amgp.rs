@@ -498,6 +498,7 @@ impl Writer<'_> {
                 Action::Wheel { dir } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
                 Action::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
                 Action::Run { command } => self.slot(d, 0, "execute", &format!("<path>{}</path>", esc(command))),
+                Action::Discord { what } => self.action_slots(d, &[Action::Macro { steps: what.steps() }], ctx).map_or((), |_| ()),
                 Action::MacroRef { name } => match self.macros.iter().find(|m| &m.name == name).map(|m| m.steps.clone()) {
                     Some(steps) => self.action_slots(d, &[Action::Macro { steps }], ctx).map_or((), |_| ()),
                     None => self.warnings.push(format!("{ctx}: saved macro \"{name}\" not found, skipped")),

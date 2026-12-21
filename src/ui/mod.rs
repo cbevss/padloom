@@ -552,15 +552,22 @@ impl App {
         if let Ok(mut s) = state.lock() {
             *s = UpdateState::Installing(format!("Downloading {}…", info.version));
         }
-        std::thread::spawn(move || match updater::install(&info).and_then(|exe| updater::relaunch(&exe)) {
-            Ok(()) => crate::shutdown_and_exit(&shared),
-            // Back to the popup, with what went wrong, to try again.
-            Err(e) => {
-                if let Ok(mut s) = state.lock() {
-                    *s = UpdateState::Available(info);
-                }
-                if let Ok(mut s) = failed.lock() {
-                    *s = Some(e);
+        std::thread::spawn(move || {
+            // Whatever was on offer may be old by now: install the newest there is.
+            let info = updater::latest_of(info);
+            if let Ok(mut s) = state.lock() {
+                *s = UpdateState::Installing(format!("Downloading {}…", info.version));
+            }
+            match updater::install(&info).and_then(|exe| updater::relaunch(&exe)) {
+                Ok(()) => crate::shutdown_and_exit(&shared),
+                // Back to the popup, with what went wrong, to try again.
+                Err(e) => {
+                    if let Ok(mut s) = state.lock() {
+                        *s = UpdateState::Available(info);
+                    }
+                    if let Ok(mut s) = failed.lock() {
+                        *s = Some(e);
+                    }
                 }
             }
         });

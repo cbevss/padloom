@@ -187,15 +187,38 @@ pub fn spawn_checker(state: SharedUpdate, ctx: eframe::egui::Context) {
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(4));
             loop {
-                let busy = matches!(*state.lock().unwrap_or_else(|e| e.into_inner()), UpdateState::Installing(_) | UpdateState::Available(_));
-                if !busy {
-                    run_check(&state);
-                    ctx.request_repaint();
+                // An update already on offer is looked at again too: a newer release may have come
+                // out since, and the offer must be for that one, not the one first seen.
+                let now = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match now {
+                    UpdateState::Installing(_) => {}
+                    UpdateState::Available(seen) => {
+                        let latest = latest_of(seen.clone());
+                        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                        if latest != seen && *s == UpdateState::Available(seen) {
+                            *s = UpdateState::Available(latest);
+                            ctx.request_repaint();
+                        }
+                    }
+                    _ => {
+                        run_check(&state);
+                        ctx.request_repaint();
+                    }
                 }
                 std::thread::sleep(CHECK_EVERY);
             }
         })
         .ok();
+}
+
+/// The newest release there is now, given one found earlier: that one unless a newer has come
+/// out since (or the check can't be made). Asked just before installing, so someone several
+/// versions behind updates once, to the latest.
+pub fn latest_of(seen: UpdateInfo) -> UpdateInfo {
+    match check() {
+        Ok(Some(now)) if is_newer(&now.version, &seen.version) => now,
+        _ => seen,
+    }
 }
 
 pub fn run_check(state: &SharedUpdate) {

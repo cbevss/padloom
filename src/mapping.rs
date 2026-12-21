@@ -125,6 +125,7 @@ fn fire_once<S: Sink>(a: &Action, ctx: &mut Ctx<S>) {
         Action::Text { text } => ctx.mux.sink.text(text),
         Action::Run { command } => ctx.mux.sink.run(command),
         Action::Macro { steps } => ctx.mux.sink.run_macro(steps),
+        Action::Discord { what } => ctx.mux.sink.run_macro(&what.steps()),
         Action::MacroRef { name } => ctx.mux.sink.run_macro_ref(name),
         Action::Set { index, mode: SetMode::Toggle } => ctx.fx.push(SetEffect::Toggle(*index)),
         Action::Set { index, mode: SetMode::Switch } => ctx.fx.push(SetEffect::Switch(*index)),
@@ -912,6 +913,14 @@ mod tests {
         let p = profile_with(Btn::A, Binding { actions: vec![Action::Key { vk: 0x11 }, Action::Key { vk: 0x56 }], ..Binding::default() });
         let log = run(&p, &[(0.0, snap_btn(Btn::A, true)), (0.05, PadSnapshot::default())]);
         assert_eq!(log, vec!["+17", "+86", "-86", "-17"], "Ctrl + V");
+    }
+
+    #[test]
+    fn a_discord_action_plays_its_shortcut_once_per_press() {
+        let p = profile_with(Btn::A, Binding { actions: vec![Action::Discord { what: DiscordKey::Mute }], ..Binding::default() });
+        let log = run(&p, &[(0.0, snap_btn(Btn::A, true)), (0.05, snap_btn(Btn::A, true)), (0.1, PadSnapshot::default())]);
+        assert_eq!(log, vec!["macro7"], "Ctrl and Shift down, M tapped, both up; nothing more while held");
+        assert_eq!(DiscordKey::Deafen.keys(), [0x11, 0x10, 0x44]);
     }
 
     #[test]

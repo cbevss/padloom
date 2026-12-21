@@ -70,6 +70,7 @@ pub fn action_label(a: &Action) -> String {
         Action::Text { text } => format!("Type \"{}\"", truncate(text, 14)),
         Action::Run { command } => format!("Run {}", truncate(command, 16)),
         Action::Macro { steps } => format!("Macro ({} steps)", steps.len()),
+        Action::Discord { what } => what.label().to_string(),
         Action::MacroRef { name } => format!("Macro: {name}"),
         Action::Set { index, mode } => match mode {
             SetMode::Hold => format!("Hold set {}", index + 1),
@@ -338,6 +339,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     Action::Macro { .. } => "Macro",
                     Action::MacroRef { .. } => "Macro",
                     Action::Set { .. } => "Set",
+                    Action::Discord { .. } => "Discord",
                 };
                 ui.label(RichText::new(kind).size(11.0).color(pal().accent).family(semibold()));
                 match a {
@@ -385,6 +387,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     Action::Macro { steps } => {
                         ui.label(RichText::new(format!("{} steps", steps.len())).color(pal().muted));
                     }
+                    Action::Discord { what } => changed |= segmented(ui, what, &[(DiscordKey::Mute, "Mute"), (DiscordKey::Deafen, "Deafen")]),
                     Action::Set { index, mode } => {
                         changed |= set_combo(ui, index, aid.with("s"));
                         changed |= segmented(ui, mode, &[(SetMode::Hold, "Hold"), (SetMode::Toggle, "Toggle"), (SetMode::Switch, "Switch")]);
@@ -434,6 +437,10 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         add(ui, "Saved macro", Action::MacroRef { name: first });
         add(ui, "Quick macro (inline)", Action::Macro { steps: vec![MacroStep::Tap { vk: 0x20 }] });
         add(ui, "Switch set", Action::Set { index: 1, mode: SetMode::Hold });
+        ui.menu_button("Discord", |ui| {
+            add(ui, "Toggle mute", Action::Discord { what: DiscordKey::Mute });
+            add(ui, "Toggle deafen", Action::Discord { what: DiscordKey::Deafen });
+        });
     });
     changed
 }

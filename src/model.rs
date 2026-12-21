@@ -252,6 +252,34 @@ pub enum Action {
     /// Runs a macro from the shared macro library by name.
     MacroRef { name: String },
     Set { index: u8, mode: SetMode },
+    /// Presses one of Discord's shortcuts once: mute or deafen.
+    Discord { what: DiscordKey },
+}
+
+/// What a Discord action does.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiscordKey {
+    Mute,
+    Deafen,
+}
+
+impl DiscordKey {
+    /// Discord's own shortcut for it: Ctrl+Shift+M or Ctrl+Shift+D.
+    pub fn keys(self) -> [u16; 3] {
+        [0x11, 0x10, if self == DiscordKey::Mute { 0x4D } else { 0x44 }]
+    }
+
+    pub fn label(self) -> &'static str {
+        if self == DiscordKey::Mute { "Discord: toggle mute" } else { "Discord: toggle deafen" }
+    }
+
+    /// The shortcut as key presses: the modifiers go down first and stay down around a tap of
+    /// the letter. Pressed all at the same instant, Discord doesn't see it as the shortcut.
+    pub fn steps(self) -> Vec<MacroStep> {
+        use MacroStep::*;
+        let [a, b, c] = self.keys();
+        vec![Down { vk: a }, Down { vk: b }, Wait { ms: 30 }, Tap { vk: c }, Wait { ms: 30 }, Up { vk: b }, Up { vk: a }]
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
