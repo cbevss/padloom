@@ -278,6 +278,22 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
                 if let Some((area, sprite, fill)) = stick_sprite(ui.ctx(), model, pic, &pictures::element_key(e), m) {
                     // Cover the cap where it sits in the picture with the colour around it, then draw it moved.
                     p.circle_filled(c, r * 1.08, fill);
+                    // A skin's ring around the stick sits right where that cover goes: put the
+                    // skin back over it, so the ring stays whole while the stick is held over.
+                    if let Some(skin) = design.as_ref().and_then(|d| super::designer::skin_texture(ui.ctx(), &d.skin, model)) {
+                        let mut mesh = egui::Mesh::with_texture(skin.id());
+                        let uv = |pt: Pos2| Pos2::new((pt.x - img.min.x) / img.width(), (pt.y - img.min.y) / img.height());
+                        mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: uv(c), color: Color32::WHITE });
+                        for i in 0..=48u32 {
+                            let a = i as f32 * std::f32::consts::TAU / 48.0;
+                            let pt = c + vec2(a.cos(), a.sin()) * r * 1.08;
+                            mesh.vertices.push(egui::epaint::Vertex { pos: pt, uv: uv(pt), color: Color32::WHITE });
+                            if i > 0 {
+                                mesh.indices.extend([0, i, i + 1]);
+                            }
+                        }
+                        p.add(egui::Shape::mesh(mesh));
+                    }
                     let scale = if pushed { 0.9 } else { 1.0 };
                     let size = vec2(area.width() * img.width(), area.height() * img.height()) * scale;
                     let centre = c + vec2(sx, -sy) * r * 0.32;
