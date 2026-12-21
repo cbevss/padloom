@@ -624,7 +624,11 @@ impl Service {
         }
         let pick = |f: fn(&Collection) -> &String| group.iter().map(|c| f(c)).find(|s| !s.trim().is_empty()).cloned();
         let name = known::name(first.vid, first.pid).map(str::to_string).or_else(|| pick(|c| &c.product)).or_else(|| pick(|c| &c.manufacturer)).unwrap_or_else(|| "HID device".to_string());
-        let wired = known::wired_only(first.vid, first.pid);
+        if known::microphone_extra(&name) {
+            return None;
+        }
+        // A USB microphone runs off its cable: none of them has a battery to read.
+        let wired = known::wired_only(first.vid, first.pid) || known::is_microphone(&name);
         let reading = match known::dead_end(first.vid, first.pid) {
             _ if wired => Reading::wired(),
             Some(why) => Reading::of(Status::Unsupported).detail(why),

@@ -54,6 +54,8 @@ const KINDS: &[((u16, u16), Kind)] = &[
     ((0x045E, 0x028E), Kind::Gamepad),
     ((0x045E, 0x02FF), Kind::Gamepad),
     ((0x0951, 0x16B7), Kind::Microphone),
+    ((0x03F0, 0x07B4), Kind::Microphone),
+    ((0x03F0, 0x09AF), Kind::Microphone),
     ((0x04CA, 0x00BD), Kind::Keyboard),
 ];
 
@@ -63,7 +65,13 @@ const CABLE_ONLY: &[(u16, u16)] = &[(0x054C, 0x0CE6), (0x1D57, 0xFA61)];
 /// Makers whose every device is cable only, and single devices that are: these have no
 /// battery, so there is nothing to read and nothing to report.
 const WIRED_MAKERS: &[u16] = &[0x31E3 /* Wooting */];
-const WIRED_ONLY: &[(u16, u16)] = &[(0x0951, 0x16B7)];
+const WIRED_ONLY: &[(u16, u16)] = &[(0x0951, 0x16B7), (0x03F0, 0x07B4), (0x03F0, 0x09AF)];
+
+/// A second device a microphone shows up as, for its lights and dial: the microphone itself
+/// is already listed, so this one is left out.
+pub fn microphone_extra(name: &str) -> bool {
+    is_microphone(name) && name.trim().to_lowercase().ends_with(" controller")
+}
 
 pub fn wired_only(vid: u16, pid: u16) -> bool {
     WIRED_MAKERS.contains(&vid) || WIRED_ONLY.contains(&(vid, pid))
@@ -192,6 +200,7 @@ mod tests {
         assert_eq!(bluetooth_kind(None, "Galaxy Buds2"), Kind::Headset);
         // A microphone is not a keyboard, whatever media keys it has; and "Microsoft" is no mic.
         assert_eq!(kind(0x0951, 0x16B7), Kind::Microphone);
+        assert!(wired_only(0x03F0, 0x07B4) && microphone_extra("HyperX QuadCast 2 Controller") && !microphone_extra("HyperX QuadCast 2") && !microphone_extra("Xbox Wireless Controller"));
         assert!(is_microphone("HyperX QuadCast S") && is_microphone("USB Mic") && is_microphone("Blue Yeti X"));
         assert!(!is_microphone("Microsoft Keyboard") && !is_microphone("Dynamic Keys 60") && !is_microphone("Wooting 60HE+"));
         assert_eq!(bluetooth_kind(Some(0), "MX Keys Keyboard"), Kind::Keyboard);

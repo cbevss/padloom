@@ -169,9 +169,11 @@ pub struct NoBattery {
 
 fn battery_body(d: &NoBattery, rows: usize) -> String {
     let clean: String = d.name.chars().filter(|c| !c.is_control()).take(60).collect();
+    // Padloom only asks for what it doesn't have: the name, when the device gave none worth having.
+    let ask = if named(&clean) { "**How does it connect?** Dongle, Bluetooth or cable:".to_string() } else { format!("**What is the {}?** Brand and model, as on the box, and how it connects (dongle, Bluetooth, cable):", d.kind) };
     let mut s = format!(
-        "**What is the {}?** Brand and model, as on the box, and how it connects (dongle, Bluetooth, cable):\n\n\n\n---\nFilled in by Padloom {}. Please leave the rest as it is.\n\nPadloom can't read the battery of {} \"{}\"\n\nConnections (usage page:usage in/out/feature):\n",
-        d.kind,
+        "{}\n\n\n\n---\nFilled in by Padloom {}. Please leave the rest as it is.\n\nPadloom can't read the battery of {} \"{}\"\n\nConnections (usage page:usage in/out/feature):\n",
+        ask,
         crate::updater::current_version(),
         d.hardware_id,
         clean.trim()
@@ -185,9 +187,16 @@ fn battery_body(d: &NoBattery, rows: usize) -> String {
     s
 }
 
+/// Whether a device's own name says what it is. "HID device", "USB Receiver" and the like don't.
+fn named(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    !n.is_empty() && !["hid device", "usb device", "receiver", "dongle", "usb input", "wireless device", "2.4g"].iter().any(|w| n.contains(w)) && !n.ends_with(" device")
+}
+
 /// The link that opens a filled-in "battery not shown" report.
 pub fn battery_url(d: &NoBattery) -> String {
-    let title = encode("Battery not shown: ");
+    let clean: String = d.name.chars().filter(|c| !c.is_control()).take(60).collect();
+    let title = encode(&format!("Battery not shown: {}", if named(&clean) { clean.trim() } else { "" }));
     let make = |rows: usize| format!("{ISSUES}?title={title}&body={}", encode(&battery_body(d, rows)));
     let mut rows = d.parts.len();
     let mut link = make(rows);
@@ -254,7 +263,13 @@ mod tests {
     fn a_battery_report_says_how_the_device_connects() {
         let d = NoBattery { name: "Gaming Headset\u{7}".into(), hardware_id: "1234:0001".into(), kind: "headset".into(), parts: vec![(0x000C, 1, 5, 0, 0), (0xFF00, 1, 64, 64, 0)] };
         let text = battery_body(&d, 10);
-        assert!(text.starts_with("**What is the headset?**"));
+        // The device gave its name, so only the connection is asked for, and the title has the name.
+        assert!(text.starts_with("**How does it connect?**") && !text.contains("Brand and model"));
+        assert!(battery_url(&d).contains("title=Battery%20not%20shown%3A%20Gaming%20Headset&body="));
+        // A name that says nothing is still asked for.
+        let vague = NoBattery { name: "HID device".into(), ..d.clone() };
+        assert!(battery_body(&vague, 10).starts_with("**What is the headset?** Brand and model") && battery_url(&vague).contains("title=Battery%20not%20shown%3A%20&body="));
+        assert!(!named("USB Receiver") && !named("GIGABYTE Device") && !named("") && named("Wooting 60HE+"));
         assert!(text.contains("can't read the battery of 1234:0001 \"Gaming Headset\""));
         assert!(text.contains("- 000C:0001 5/0/0\n- FF00:0001 64/64/0\n"));
         assert!(battery_body(&d, 1).contains("- and 1 more"));
