@@ -1215,6 +1215,8 @@ pub struct BatteryCfg {
     pub allowed: Vec<u16>,
     /// The small dock at the side of the screen.
     pub dock: bool,
+    /// The dock tucks away to a thin bar at the screen's edge until pointed at.
+    pub dock_autohide: bool,
     /// At or under this percentage a battery counts as low.
     pub low_at: u8,
     pub low_alert: bool,
@@ -1222,7 +1224,7 @@ pub struct BatteryCfg {
 
 impl Default for BatteryCfg {
     fn default() -> Self {
-        Self { enabled: true, listen_only: false, allowed: Vec::new(), dock: false, low_at: 20, low_alert: true }
+        Self { enabled: true, listen_only: false, allowed: Vec::new(), dock: false, dock_autohide: true, low_at: 20, low_alert: true }
     }
 }
 

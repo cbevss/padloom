@@ -166,9 +166,17 @@ pub fn ring(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, _low_at: u
         let size = if text.len() > 2 { radius * 0.52 } else { radius * 0.68 };
         p.text(c, egui::Align2::CENTER_CENTER, text, egui::FontId::new(size, semibold()), if d.cached { ink.gamma_multiply(0.6) } else { ink });
         if d.charging {
-            bolt(p, c + vec2(radius * 0.72, -radius * 0.72), radius * 0.3, look().accent);
+            charging_badge(p, c, radius, pal().card);
         }
     }
+}
+
+/// The charging mark: a yellow bolt on its own small disc at the ring's top right. The disc is
+/// the colour behind the ring, so the bolt never runs into the arc, whatever the accent is.
+fn charging_badge(p: &egui::Painter, c: egui::Pos2, radius: f32, behind: Color32) {
+    let at = c + vec2(radius * 0.74, -radius * 0.74);
+    p.circle_filled(at, radius * 0.40, behind);
+    bolt(p, at, radius * 0.29, Color32::from_rgb(0xFF, 0xC2, 0x1F));
 }
 
 /// The dock's ring, as Joule draws it: the level around a picture of the kind of device.
@@ -177,7 +185,7 @@ pub fn ring_with_icon(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, 
     ring_arc(p, c, radius, d, fx);
     kind_icon(p, c, radius * 0.875 * fx.scale, &d.kind, if d.cached { l.text2.gamma_multiply(0.55) } else { l.text2 }, hole);
     if d.charging {
-        bolt(p, c + vec2(radius * 0.78, -radius * 0.78), radius * 0.34, l.accent);
+        charging_badge(p, c, radius * fx.scale, hole);
     }
 }
 
@@ -395,6 +403,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Dock");
                     toggle_row(ui, "Show the dock", "A small strip of battery rings at the side of the screen", &mut cfg.battery.dock);
+                    toggle_row(ui, "Tuck it away", "Only a thin bar shows at the edge; point at the bar and the dock slides out", &mut cfg.battery.dock_autohide);
                     ui.label(RichText::new("Rest the pointer on it and it opens out with names. Click it for the full panel, where a device Padloom can't read can be reported. Drag it up, down or to the other side. It hides while a full-screen app is in front, and never takes the keyboard from what you are doing.").size(12.0).color(pal().muted));
                     if !shown.is_empty() {
                         // What it looks like, closed and opened out.

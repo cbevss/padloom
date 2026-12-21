@@ -38,6 +38,9 @@ const P_CARD: f32 = 76.0;
 const P_TOGGLE: f32 = 38.0;
 const P_OTHER: f32 = 46.0;
 const P_FOOT: f32 = 34.0;
+/// Tucked away: the bar that shows, and how much of the edge around it reaches for the pointer.
+const HANDLE: egui::Vec2 = vec2(5.0, 56.0);
+const HANDLE_REACH: egui::Vec2 = vec2(20.0, 160.0);
 const OPEN_AFTER: Duration = Duration::from_millis(700);
 
 /// Where the dock sits: which screen (any point on it), which side, and how far down.
@@ -538,6 +541,9 @@ struct DockApp {
     show_others: bool,
     opening: Motion,
     paneling: Motion,
+    /// Tucked away, the dock is a thin bar until the pointer reaches it.
+    revealed: bool,
+    revealing: Motion,
     rings: HashMap<String, Ring>,
 }
 
@@ -665,7 +671,19 @@ impl eframe::App for DockApp {
         let pan = panel_size(&self.data, self.show_others);
         let (width, height) = (egui::lerp(dock.x..=pan.x, tp) * scale, egui::lerp(dock.y..=pan.y, tp) * scale);
         let (left, right) = if self.place.right { (want[0] as f32 + px[0] as f32 - width, (want[0] + px[0]) as f32) } else { (want[0] as f32, want[0] as f32 + width) };
-        let over = !hidden && (cursor.x as f32) >= left && (cursor.x as f32) < right && cursor.y >= want[1] && (cursor.y as f32) < want[1] as f32 + height;
+        let mut over = !hidden && (cursor.x as f32) >= left && (cursor.x as f32) < right && cursor.y >= want[1] && (cursor.y as f32) < want[1] as f32 + height;
+        // Tucked away (as Joule's "hide by itself"): only the bar is there to point at, and
+        // reaching it brings the dock out.
+        let autohide = self.config.battery.dock_autohide && std::env::var_os("PADLOOM_DOCK_PANEL").is_none();
+        if autohide && !self.revealed && !self.dragging {
+            let mid = want[1] as f32 + a.y * scale / 2.0;
+            let reach = (HANDLE_REACH.y * scale / 2.0).min(px[1] as f32);
+            let (x0, x1) = if self.place.right { ((want[0] + px[0]) as f32 - HANDLE_REACH.x * scale, (want[0] + px[0]) as f32) } else { (want[0] as f32, want[0] as f32 + HANDLE_REACH.x * scale) };
+            over = !hidden && (cursor.x as f32) >= x0 && (cursor.x as f32) < x1 && (cursor.y as f32) >= (mid - reach).max(want[1] as f32) && (cursor.y as f32) < mid + reach;
+            self.revealed = over;
+        }
+        // It slides out in 300 ms and back in 200, as Joule's does.
+        let shown = self.revealing.step(!autohide || self.revealed || self.dragging, dt, 0.30, 0.20);
         if over || self.dragging {
             self.away_since = None;
             let since = *self.over_since.get_or_insert_with(Instant::now);
@@ -680,6 +698,7 @@ impl eframe::App for DockApp {
             if since.elapsed() >= Duration::from_millis(if self.panel { 900 } else { 400 }) && std::env::var_os("PADLOOM_DOCK_PANEL").is_none() {
                 self.open = false;
                 self.panel = false;
+                self.revealed = false;
             }
         }
         let passthrough = !(over || self.dragging);
@@ -692,8 +711,29 @@ impl eframe::App for DockApp {
             if hidden {
                 return;
             }
-            let rect = ui.max_rect();
             let right = self.place.right;
+            let l = look();
+            let window = ui.max_rect();
+            if shown < 1.0 {
+                // The bar: Joule's handle, in the accent, with a dot on it when a battery is low.
+                let mid = window.top() + a.y / 2.0;
+                let x = if right { window.right() - HANDLE.x } else { window.left() };
+                let bar = egui::Rect::from_min_size(egui::pos2(x, mid - HANDLE.y / 2.0), HANDLE);
+                let round = if right { Rounding { nw: 3.0, sw: 3.0, ne: 0.0, se: 0.0 } } else { Rounding { nw: 0.0, sw: 0.0, ne: 3.0, se: 3.0 } };
+                let fade = 1.0 - shown;
+                ui.painter().rect_filled(bar, round, l.accent.gamma_multiply(0.85 * fade));
+                if self.data.devices.iter().any(|d| d.low) {
+                    let dot = egui::pos2(if right { window.right() - 6.5 } else { window.left() + 6.5 }, bar.top() - 9.0);
+                    ui.painter().circle(dot, 4.5, l.alert.gamma_multiply(fade), Stroke::new(2.0_f32, Color32::from_black_alpha((115.0 * fade) as u8)));
+                }
+                if shown <= 0.0 {
+                    return;
+                }
+            }
+            // Sliding out from the edge: the whole dock moves and fades up together.
+            let rect = window.translate(vec2((1.0 - shown) * a.x * if right { 1.0 } else { -1.0 }, 0.0));
+            let mut slid = ui.painter().clone();
+            slid.set_opacity(shown);
             let pointer = ui.input(|i| i.pointer.hover_pos());
             let now = Instant::now();
             let rings = &self.rings;
@@ -715,9 +755,9 @@ impl eframe::App for DockApp {
                 let size = vec2(egui::lerp(dock.x..=pan.x, tp), egui::lerp(dock.y..=pan.y, tp));
                 let card = egui::Rect::from_min_size(egui::pos2(if right { rect.right() - size.x } else { rect.left() }, rect.top()), size);
                 let whole = egui::Rect::from_min_size(egui::pos2(if right { rect.right() - pan.x } else { rect.left() }, rect.top()), pan);
-                paint_card(ui.painter(), card, right);
-                let mut p = ui.painter().with_clip_rect(card);
-                p.set_opacity(tp);
+                paint_card(&slid, card, right);
+                let mut p = slid.with_clip_rect(card);
+                p.set_opacity(tp * shown);
                 let view = View { right, open: tp, raw: self.paneling.at, opening: self.paneling.opening, pointer, reading: self.data.reading, fx: &fx };
                 // The contents rise a little into place as they fade up.
                 let parts = paint_panel(&p, whole.translate(vec2(0.0, (1.0 - tp) * 8.0)), &self.data, self.show_others, &view);
@@ -743,7 +783,7 @@ impl eframe::App for DockApp {
                 return;
             }
             let view = View { right, open: t, raw: self.opening.at, opening: self.opening.opening, pointer, reading: self.data.reading, fx: &fx };
-            let parts = paint(ui.painter(), rect, &self.data.devices, &view);
+            let parts = paint(&slid, rect, &self.data.devices, &view);
             let resp = ui.interact(parts.card, ui.id().with("dock"), egui::Sense::click_and_drag());
             if resp.drag_started() {
                 self.dragging = true;
@@ -767,7 +807,7 @@ impl eframe::App for DockApp {
         });
         // Smooth while it is being used, slow and cheap the rest of the time.
         let ringing = self.rings.values().any(|r| r.since.elapsed() < Duration::from_millis(600) || r.warned.is_some_and(|w| w.elapsed() < Duration::from_millis(1700)));
-        let busy = over || self.dragging || self.opening.moving() || self.paneling.moving() || self.open || self.panel || self.data.reading || ringing;
+        let busy = over || self.dragging || self.revealing.moving() || self.opening.moving() || self.paneling.moving() || self.open || self.panel || self.data.reading || ringing;
         ctx.request_repaint_after(Duration::from_millis(if busy { 16 } else { 120 }));
     }
 }
@@ -799,7 +839,7 @@ pub fn run(parent: Option<u32>) -> eframe::Result<()> {
         Box::new(move |cc| {
             apply(&cc.egui_ctx);
             sync(&cc.egui_ctx, config.theme, config.accent, config.input_glow);
-            Ok(Box::new(DockApp { parent, config, config_mtime: None, data: DockData::default(), items_mtime: None, last_poll: None, place, hwnd: 0, passthrough: None, over_since: None, away_since: None, open: false, dragging: false, fullscreen: false, sized: None, panel: std::env::var_os("PADLOOM_DOCK_PANEL").is_some(), show_others: true, opening: Motion::default(), paneling: Motion::default(), rings: HashMap::new() }))
+            Ok(Box::new(DockApp { parent, config, config_mtime: None, data: DockData::default(), items_mtime: None, last_poll: None, place, hwnd: 0, passthrough: None, over_since: None, away_since: None, open: false, dragging: false, fullscreen: false, sized: None, panel: std::env::var_os("PADLOOM_DOCK_PANEL").is_some(), show_others: true, opening: Motion::default(), paneling: Motion::default(), revealed: false, revealing: Motion::default(), rings: HashMap::new() }))
         }),
     )
 }
