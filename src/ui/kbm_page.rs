@@ -53,7 +53,7 @@ impl App {
     }
 
     /// A hotkey shown as a chip: click it, then press the button. With a × to clear it.
-    fn hotkey_chip(ui: &mut egui::Ui, id: egui::Id, slot: &mut Option<crate::scripts::Hotkey>) {
+    pub(super) fn hotkey_chip(ui: &mut egui::Ui, id: egui::Id, slot: &mut Option<crate::scripts::Hotkey>) {
         let mut pick: Option<(crate::scripts::Picker, std::time::Instant)> = ui.data(|d| d.get_temp(id));
         if pick.as_ref().is_some_and(|p| p.1.elapsed().as_secs() >= 10) {
             pick = None;

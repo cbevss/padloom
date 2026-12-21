@@ -31,7 +31,6 @@ const DEAD_ENDS: &[((u16, u16), &str)] = &[
     ((0x291D, 0x385D), "No battery through the dongle (receiver firmware 0004); over Bluetooth, Windows reports it."),
     ((0x2DC8, 0x310A), "No path through the dongle: XInput falsely reports \"wired\". Over Bluetooth, Windows reports it."),
     ((0x04CA, 0x00BD), "No battery path through this receiver: the keyboard only answers a command nobody has documented."),
-    ((0x0951, 0x16B7), "Wired keyboard, no battery."),
 ];
 
 const KINDS: &[((u16, u16), Kind)] = &[
@@ -54,12 +53,21 @@ const KINDS: &[((u16, u16), Kind)] = &[
     ((0x045E, 0x02E6), Kind::Gamepad),
     ((0x045E, 0x028E), Kind::Gamepad),
     ((0x045E, 0x02FF), Kind::Gamepad),
-    ((0x0951, 0x16B7), Kind::Keyboard),
+    ((0x0951, 0x16B7), Kind::Microphone),
     ((0x04CA, 0x00BD), Kind::Keyboard),
 ];
 
 /// Devices that only give their battery over the cable.
 const CABLE_ONLY: &[(u16, u16)] = &[(0x054C, 0x0CE6), (0x1D57, 0xFA61)];
+
+/// Makers whose every device is cable only, and single devices that are: these have no
+/// battery, so there is nothing to read and nothing to report.
+const WIRED_MAKERS: &[u16] = &[0x31E3 /* Wooting */];
+const WIRED_ONLY: &[(u16, u16)] = &[(0x0951, 0x16B7)];
+
+pub fn wired_only(vid: u16, pid: u16) -> bool {
+    WIRED_MAKERS.contains(&vid) || WIRED_ONLY.contains(&(vid, pid))
+}
 
 fn look<T: Copy>(table: &[((u16, u16), T)], vid: u16, pid: u16) -> Option<T> {
     table.iter().find(|(k, _)| *k == (vid, pid)).map(|(_, v)| *v)
@@ -98,6 +106,14 @@ pub fn kind_from_usages(usages: impl Iterator<Item = (u16, u16)>) -> Kind {
     }
 }
 
+/// A microphone, told by its name: it reports the same few media keys a keyboard or headset
+/// can, so its connections alone don't say what it is.
+pub fn is_microphone(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let models = ["microphone", "quadcast", "solocast", "duocast", "procast", "yeti", "snowball", "seiren", "elgato wave", "rode nt", "rode podmic", "at2020", "shure mv", "fifine", "maono"];
+    models.iter().any(|m| n.contains(m)) || n.split(|c: char| !c.is_alphanumeric()).any(|w| w == "mic")
+}
+
 /// What a Bluetooth device is, from its class of device, or failing that its name.
 pub fn bluetooth_kind(class_of_device: Option<u32>, name: &str) -> Kind {
     if let Some(cod) = class_of_device.filter(|c| *c != 0) {
@@ -119,7 +135,9 @@ pub fn bluetooth_kind(class_of_device: Option<u32>, name: &str) -> Kind {
     }
     let n = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if has(&["mouse"]) {
+    if is_microphone(name) {
+        Kind::Microphone
+    } else if has(&["mouse"]) {
         Kind::Mouse
     } else if has(&["keyboard"]) {
         Kind::Keyboard
@@ -172,8 +190,12 @@ mod tests {
         assert_eq!(bluetooth_kind(Some(0x0000_0540), "x"), Kind::Keyboard);
         assert_eq!(bluetooth_kind(Some(0x0000_0508), "x"), Kind::Gamepad);
         assert_eq!(bluetooth_kind(None, "Galaxy Buds2"), Kind::Headset);
+        // A microphone is not a keyboard, whatever media keys it has; and "Microsoft" is no mic.
+        assert_eq!(kind(0x0951, 0x16B7), Kind::Microphone);
+        assert!(is_microphone("HyperX QuadCast S") && is_microphone("USB Mic") && is_microphone("Blue Yeti X"));
+        assert!(!is_microphone("Microsoft Keyboard") && !is_microphone("Dynamic Keys 60") && !is_microphone("Wooting 60HE+"));
         assert_eq!(bluetooth_kind(Some(0), "MX Keys Keyboard"), Kind::Keyboard);
         assert_eq!((approx_percent("LOW"), level_label("MEDIUM")), (20, "Medium"));
-        assert!(dead_end(0x0951, 0x16B7).is_some() && name(0x24AE, 0x1871) == Some("Rapoo MT760 Mini"));
+        assert!(wired_only(0x0951, 0x16B7) && wired_only(0x31E3, 0x1322) && !wired_only(0x046D, 0xC547) && dead_end(0x04CA, 0x00BD).is_some() && name(0x24AE, 0x1871) == Some("Rapoo MT760 Mini"));
     }
 }

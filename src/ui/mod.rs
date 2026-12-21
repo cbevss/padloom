@@ -1599,6 +1599,10 @@ impl eframe::App for App {
             cfg.overlay.enabled = false;
         }
         self.battery_tick(&mut cfg);
+        let switched: Vec<String> = self.shared.switch_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default();
+        if let Some(last) = switched.last() {
+            self.notify(last.clone(), false);
+        }
         if cfg != before {
             if let Err(e) = storage::save_config(&cfg) {
                 self.notify(format!("Could not save settings: {e}"), true);

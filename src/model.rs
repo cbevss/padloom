@@ -433,6 +433,12 @@ pub struct Binding {
     /// Stop after a number of clicks (until the button is pressed again).
     pub turbo_limit: bool,
     pub turbo_count: u32,
+    /// A key that switches this rebind on and off while Padloom runs. With one set, the rebind
+    /// is off until the key is pressed, unless `on_at_start`.
+    pub enable_key: Option<crate::scripts::Hotkey>,
+    pub on_at_start: bool,
+    /// A key that switches this rebind's turbo on and off.
+    pub turbo_key: Option<crate::scripts::Hotkey>,
 }
 
 impl Default for Binding {
@@ -449,6 +455,9 @@ impl Default for Binding {
             turbo_start_ms: 300,
             turbo_limit: false,
             turbo_count: 10,
+            enable_key: None,
+            on_at_start: false,
+            turbo_key: None,
         }
     }
 }

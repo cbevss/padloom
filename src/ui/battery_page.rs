@@ -160,7 +160,9 @@ impl Default for RingFx {
 pub fn ring(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, _low_at: u8, ink: Color32) {
     let col = ring_arc(p, c, radius, d, RingFx::default());
     let text = ring_text(d);
-    if text.is_empty() {
+    if d.wired {
+        usb_icon(p, c, radius * 0.95, ink.gamma_multiply(0.85), pal().card);
+    } else if text.is_empty() {
         bolt(p, c, radius * 0.42, col);
     } else {
         let size = if text.len() > 2 { radius * 0.52 } else { radius * 0.68 };
@@ -183,10 +185,28 @@ fn charging_badge(p: &egui::Painter, c: egui::Pos2, radius: f32, behind: Color32
 pub fn ring_with_icon(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, hole: Color32, fx: RingFx) {
     let l = look();
     ring_arc(p, c, radius, d, fx);
-    kind_icon(p, c, radius * 0.875 * fx.scale, &d.kind, if d.cached { l.text2.gamma_multiply(0.55) } else { l.text2 }, hole);
+    if d.wired {
+        usb_icon(p, c, radius * 0.875 * fx.scale, l.text2, hole);
+    } else {
+        kind_icon(p, c, radius * 0.875 * fx.scale, &d.kind, if d.cached { l.text2.gamma_multiply(0.55) } else { l.text2 }, hole);
+    }
     if d.charging {
         charging_badge(p, c, radius * fx.scale, hole);
     }
+}
+
+/// A USB plug, `s` points across, on the same 20 by 20 grid as the device pictures: what a
+/// device with a cable and no battery has in its ring.
+pub fn usb_icon(p: &egui::Painter, c: egui::Pos2, s: f32, col: Color32, hole: Color32) {
+    let u = s / 20.0;
+    let at = |x: f32, y: f32| c + vec2((x - 10.0) * u, (y - 10.0) * u);
+    let block = |x: f32, y: f32, w: f32, h: f32, r: f32, col: Color32| p.rect_filled(egui::Rect::from_min_max(at(x, y), at(x + w, y + h)), Rounding::same(r * u), col);
+    // The metal end with its two holes, the grip under it, and the start of the cable.
+    block(6.6, 1.5, 6.8, 6.5, 0.8, col);
+    block(8.0, 3.4, 1.5, 1.9, 0.0, hole);
+    block(10.5, 3.4, 1.5, 1.9, 0.0, hole);
+    block(4.8, 7.4, 10.4, 8.6, 2.2, col);
+    block(9.0, 15.5, 2.0, 3.5, 0.9, col);
 }
 
 /// A filled picture of a kind of device, `s` points across, after Joule's Ui/Icons.cs (drawn
@@ -213,6 +233,14 @@ pub fn kind_icon(p: &egui::Painter, c: egui::Pos2, s: f32, kind: &str, col: Colo
             block(13.25, 10.5, 4.5, 7.0, 2.25, col);
             let band: Vec<egui::Pos2> = (0..=16).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 16.0)).map(|a| at(10.0 + 6.25 * a.cos(), 10.3 + 6.25 * a.sin())).collect();
             p.add(egui::Shape::line(band, Stroke::new((2.0 * u).max(1.2), col)));
+        }
+        "Microphone" => {
+            // The capsule, the cradle round its lower half, and the stand.
+            block(7.0, 1.5, 6.0, 10.0, 3.0, col);
+            let cradle: Vec<egui::Pos2> = (0..=16).map(|i| std::f32::consts::PI * i as f32 / 16.0).map(|a| at(10.0 + 5.4 * a.cos(), 8.6 + 5.4 * a.sin())).collect();
+            p.add(egui::Shape::line(cradle, Stroke::new((1.7 * u).max(1.1), col)));
+            block(9.2, 14.0, 1.6, 3.2, 0.0, col);
+            block(6.5, 16.9, 7.0, 1.7, 0.85, col);
         }
         "Controller" => {
             block(1.5, 5.0, 17.0, 10.0, 5.0, col);
@@ -257,7 +285,10 @@ fn ring_arc(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, fx: RingFx
     arc(0.0, 1.0, &|t| l.track.gamma_multiply(dim * if !has_level || t < 0.35 { 1.0 } else { (1.0 - (t - 0.35) / 0.6).max(0.0) }));
     let col = level_ink(d, &l);
     let fraction = fx.fraction.unwrap_or_else(|| ring_fraction(d)).clamp(0.0, 1.0);
-    if fraction > 0.001 {
+    if d.wired {
+        // No battery to run down: the whole circle, one even colour.
+        arc(0.0, fraction, &|_| col);
+    } else if fraction > 0.001 {
         if fraction < 0.999 {
             p.circle_filled(at(0.0), width / 2.0, col.gamma_multiply(dim));
         }
@@ -280,12 +311,16 @@ pub fn value_text(d: &Shown) -> String {
     match (d.percent, d.level.as_deref()) {
         (Some(p), _) => format!("{p}%"),
         (None, Some(l)) => battery::known::level_label(l).to_string(),
+        _ if d.wired => "Wired".to_string(),
         _ => "Charging".to_string(),
     }
 }
 
 /// The quiet line under a device's name: what it is and how it connects.
 pub fn sub_text(d: &Shown) -> String {
+    if d.wired {
+        return if d.kind.is_empty() { "No battery".to_string() } else { format!("{} · no battery", d.kind) };
+    }
     let mut parts: Vec<&str> = [d.kind.as_str(), d.origin.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
     if d.charging && (d.percent.is_some() || d.level.is_some()) {
         parts.push("charging");

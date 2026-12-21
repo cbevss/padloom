@@ -80,6 +80,8 @@ pub struct Shared {
     pub switch_kbm_set: std::sync::atomic::AtomicU8,
     /// Rebinds paused by the pause key: the controller's, and the keyboard and mouse's.
     pub paused: [AtomicBool; 2],
+    /// Switch keys pressed since the window last looked: "Set 1 · A: turbo on".
+    pub switch_notes: Mutex<Vec<String>>,
 }
 
 /// What one row of sets remembers between looks.
@@ -150,6 +152,7 @@ impl Shared {
             switch_set: std::sync::atomic::AtomicU8::new(u8::MAX),
             switch_kbm_set: std::sync::atomic::AtomicU8::new(u8::MAX),
             paused: [AtomicBool::new(false), AtomicBool::new(false)],
+            switch_notes: Mutex::new(Vec::new()),
         })
     }
 
@@ -625,6 +628,10 @@ fn run(shared: Arc<Shared>) {
     let mut hot_prev: HashMap<String, bool> = HashMap::new();
     // Whether the set cycle key was down on the last look.
     let mut rows: [RowState; 2] = Default::default();
+    // Rebinds and turbo switched by their own keys, and the controller as last seen (for a
+    // switch key that is a controller button).
+    let mut switches = crate::switches::Switches::default();
+    let mut prev_snap: Option<PadSnapshot> = None;
     // The app in front, as last looked up.
     let mut front_exe: Option<String> = None;
     let mut games: Vec<(String, String)> = Vec::new();
@@ -749,6 +756,23 @@ fn run(shared: Arc<Shared>) {
                 .or_else(|| map.get(&config.active_profile))
                 .or_else(|| map.values().next())
                 .cloned()
+        };
+        // Switch keys: a rebind that is switched off is left out of the profile mapped with.
+        let profile = {
+            if switches.any() {
+                crate::kbm::observe();
+            }
+            let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
+            let (switched, flips) = switches.apply(profile, &crate::scripts::Inputs { key: &key, pad: prev_snap }, fg_padloom || !active);
+            if !flips.is_empty() {
+                // Nothing a switched rebind was holding stays held.
+                for rt in pads.values_mut() {
+                    rt.release_all(&mut mux);
+                }
+                kbm.release_all(&mut mux);
+                lock(&shared.switch_notes).extend(flips.iter().map(|f| f.label()));
+            }
+            switched
         };
         let pname = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
 
@@ -888,6 +912,7 @@ fn run(shared: Arc<Shared>) {
             mux.tick_wheel(dt, p.wheel_rate);
         }
         crate::scripts::set_pad(first_snap, first_kind);
+        prev_snap = first_snap;
         crate::scripts::poll_hotkeys(fg_padloom);
         // Each row of sets (the controller's, the keyboard and mouse's) has its own next-set key,
         // pause key, games and tab-out rules.

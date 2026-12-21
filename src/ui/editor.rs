@@ -99,6 +99,9 @@ pub fn binding_summary(b: &Binding) -> String {
     if b.turbo {
         tags.push("turbo");
     }
+    if b.enable_key.is_some() || b.turbo_key.is_some() {
+        tags.push("switch key");
+    }
     if !tags.is_empty() {
         s = format!("{s}  [{}]", tags.join(", "));
     }
@@ -435,6 +438,20 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
     changed
 }
 
+/// A row with a switch key on its right: click the chip, then press the key.
+fn switch_key_row(ui: &mut egui::Ui, name: &str, about: &str, slot: &mut Option<crate::scripts::Hotkey>, id: egui::Id) -> bool {
+    let before = slot.clone();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(name).color(pal().text));
+            ui.label(RichText::new(about).size(11.5).color(pal().faint));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| super::App::hotkey_chip(ui, id, slot));
+    });
+    *slot != before
+}
+
 pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id: egui::Id) -> bool {
     let mut changed = false;
     section_title(ui, "On press");
@@ -442,9 +459,14 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
     ui.add_space(6.0);
     section_title(ui, "Behavior");
     changed |= toggle_row(ui, "Toggle", "Press once to hold, again to release", &mut b.toggle);
+    changed |= switch_key_row(ui, "Switch key", "A key that turns this rebind on and off while you play", &mut b.enable_key, id.with("enable-key"));
+    if b.enable_key.is_some() {
+        changed |= toggle_row(ui, "On to begin with", "Off = the rebind does nothing until its key is pressed", &mut b.on_at_start);
+    }
     ui.add_space(6.0);
     section_title(ui, "Turbo");
     changed |= toggle_row(ui, "Turbo", "Keep pressing this button's actions over and over", &mut b.turbo);
+    changed |= switch_key_row(ui, "Turbo key", "A key that turns turbo on and off while you play", &mut b.turbo_key, id.with("turbo-key"));
     if b.turbo {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Works while").color(pal().muted));

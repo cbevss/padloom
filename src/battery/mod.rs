@@ -30,6 +30,8 @@ pub enum Status {
     NoData,
     /// Padloom knows the device, but it isn't there now.
     Disconnected,
+    /// Cable only: the device has no battery at all.
+    Wired,
     /// Nothing in Padloom knows how to read this device.
     Unsupported,
     Error,
@@ -69,6 +71,10 @@ impl Reading {
 
     pub fn charging() -> Reading {
         Reading::of(Status::Charging)
+    }
+
+    pub fn wired() -> Reading {
+        Reading::of(Status::Wired).detail("Cable only: no battery")
     }
 
     pub fn no_data(detail: &str) -> Reading {
@@ -111,6 +117,7 @@ pub enum Kind {
     Keyboard,
     Headset,
     Gamepad,
+    Microphone,
 }
 
 /// How the value reaches the PC.
@@ -196,7 +203,7 @@ impl Entry {
     }
 
     pub fn has_value(&self) -> bool {
-        self.reading.status == Status::Charging || self.percent().is_some() || self.level().is_some_and(|l| !l.is_empty())
+        matches!(self.reading.status, Status::Charging | Status::Wired) || self.percent().is_some() || self.level().is_some_and(|l| !l.is_empty())
     }
 
     /// Connected and with a battery value to show: the main list.
@@ -351,6 +358,8 @@ fn demo() -> Option<Snapshot> {
             e("demo:3", "SteelSeries Arctis Nova 7", Kind::Headset, Origin::Dongle, Reading::percentage(72)),
             e("demo:4", "Xbox Wireless Controller", Kind::Gamepad, Origin::Adapter, Reading::coarse("FULL")),
             e("demo:5", "Keychron K2", Kind::Keyboard, Origin::Bluetooth, Reading::percentage(100).charge("fully charged")),
+            e("demo:7", "Wooting 60HE+", Kind::Keyboard, Origin::Cable, Reading::wired()),
+            e("demo:8", "HyperX QuadCast S", Kind::Microphone, Origin::Cable, Reading::wired()),
             e("demo:6", "Gaming KB", Kind::Keyboard, Origin::Unknown, Reading::unsupported()),
         ],
         when: Some(SystemTime::now()),
@@ -376,6 +385,8 @@ pub struct Shown {
     /// The value is a remembered one, from the last time the device answered.
     pub cached: bool,
     pub low: bool,
+    /// Cable only, with no battery: a full ring with a USB plug in it.
+    pub wired: bool,
 }
 
 impl Kind {
@@ -386,6 +397,7 @@ impl Kind {
             Kind::Keyboard => "Keyboard",
             Kind::Headset => "Headset",
             Kind::Gamepad => "Controller",
+            Kind::Microphone => "Microphone",
         }
     }
 }
@@ -406,6 +418,7 @@ pub fn shown(devices: &[Entry], low_at: u8) -> Vec<Shown> {
             cached: e.from_cache(),
             // On charge it is being dealt with; a rough level is low at "LOW" and under.
             low: !e.charging() && e.sort_percent().is_some_and(|p| p <= low_at),
+            wired: e.reading.status == Status::Wired,
         })
         .collect()
 }
@@ -537,10 +550,11 @@ fn rank(e: &Entry) -> u8 {
     match e.reading.status {
         Status::Ok => 0,
         Status::Charging => 1,
-        Status::NoData => 2,
-        Status::Error => 3,
-        Status::Disconnected => 4,
-        Status::Unsupported => 5,
+        Status::Wired => 2,
+        Status::NoData => 3,
+        Status::Error => 4,
+        Status::Disconnected => 5,
+        Status::Unsupported => 6,
     }
 }
 
@@ -610,17 +624,21 @@ impl Service {
         }
         let pick = |f: fn(&Collection) -> &String| group.iter().map(|c| f(c)).find(|s| !s.trim().is_empty()).cloned();
         let name = known::name(first.vid, first.pid).map(str::to_string).or_else(|| pick(|c| &c.product)).or_else(|| pick(|c| &c.manufacturer)).unwrap_or_else(|| "HID device".to_string());
+        let wired = known::wired_only(first.vid, first.pid);
         let reading = match known::dead_end(first.vid, first.pid) {
+            _ if wired => Reading::wired(),
             Some(why) => Reading::of(Status::Unsupported).detail(why),
             None => Reading::unsupported(),
         };
         let kind = match known::kind(first.vid, first.pid) {
+            // A microphone says so in its name; its media keys would pass it off as a keyboard.
+            Kind::Generic if known::is_microphone(&name) => Kind::Microphone,
             // Many keyboards also have a mouse part; one Padloom knows by name is a keyboard.
             Kind::Generic if crate::keyboards::find(first.vid, first.pid, &name).is_some() => Kind::Keyboard,
             Kind::Generic => known::kind_from_usages(group.iter().map(|c| (c.usage_page, c.usage))),
             k => k,
         };
-        Some(Entry { hardware_id: first.hardware_id(), kind, ..Entry::new(&format!("hid:{}", first.hardware_id()), &name, reading) })
+        Some(Entry { hardware_id: first.hardware_id(), kind, origin: if wired { Origin::Cable } else { Origin::Unknown }, ..Entry::new(&format!("hid:{}", first.hardware_id()), &name, reading) })
     }
 
     /// A full reading of everything connected.

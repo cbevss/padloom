@@ -27,6 +27,7 @@ mod presets;
 mod recorder;
 mod report;
 mod storage;
+mod switches;
 mod tray;
 mod ui;
 mod updater;

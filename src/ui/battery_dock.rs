@@ -378,7 +378,8 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
         let track = egui::Rect::from_min_max(egui::pos2(text_x, card.bottom() - 12.0), egui::pos2(card.right() - 12.0, card.bottom() - 8.0));
         gradient(p, track, &[(0.0, l.track), (0.35, l.track), (1.0, l.track.gamma_multiply(0.0))]);
         let fraction = (v.fx)(d).fraction.unwrap_or_else(|| d.percent.or_else(|| d.level.as_deref().map(battery::known::approx_percent)).map_or(0.0, |n| n as f32 / 100.0));
-        if fraction > 0.001 {
+        // A device with no battery has no level to draw.
+        if fraction > 0.001 && !d.wired {
             let col = level_ink(d, &l);
             let (start, end) = if d.cached { (col, 0.6) } else { (if l.dark { mix(col, Color32::WHITE, 0.5) } else { mix(col, Color32::BLACK, 0.2) }, if d.low { 0.25 } else { 0.15 }) };
             let fill = egui::Rect::from_min_max(track.min, egui::pos2(track.left() + track.width() * fraction.min(1.0), track.bottom()));
