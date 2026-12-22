@@ -53,7 +53,7 @@ fn live_score_notes(ui: &mut egui::Ui) {
         lines.push((format!("Padloom {e}, so Counter-Strike 2 and Dota 2 can't reach it."), true));
     }
     if let Some(s) = crate::livescore::current() {
-        lines.push((format!("Score from the game now: {}", discord::score_text(s)), false));
+        lines.push((format!("Score from the game now: {} to {}", s[0], s[1]), false));
     }
     for (text, bad) in lines {
         ui.add(egui::Label::new(RichText::new(text).size(11.5).color(if bad { pal().face_y } else { pal().faint })).wrap());
@@ -191,7 +191,7 @@ impl App {
         // The game's own score, where it gives one, comes before the one kept by hand.
         crate::livescore::sync(cfg.discord.enabled && cfg.discord.live_score, game.as_deref());
         let score = crate::livescore::current().unwrap_or_else(discord::score);
-        discord::set(discord::activity(&cfg.discord, &Vars { game: game.as_deref(), score, profile: &status.effective_profile }));
+        discord::set(discord::activity(&cfg.discord, &Vars { game: game.as_deref(), score, score_line: crate::livescore::current_line(), profile: &status.effective_profile }));
     }
 
     pub(super) fn discord_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
@@ -260,7 +260,20 @@ impl App {
                                 if d.live_score {
                                     live_score_notes(ui);
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
+                                for (name, about, colour) in [("Your team's colour", "For games with coloured teams: a square of it shows beside your score", &mut d.my_colour), ("Their team's colour", "The same, beside their score", &mut d.their_colour)] {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.label(RichText::new(name).color(pal().text));
+                                            ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                                        });
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            segmented(ui, colour, &crate::model::TeamColour::ALL);
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                }
                                 let score = discord::score();
                                 ui.horizontal(|ui| {
                                     for (side, name) in [(0usize, "You"), (1, "Them")] {
@@ -329,7 +342,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "How it will look");
                     ui.add_space(6.0);
-                    let vars = Vars { game: game.as_deref(), score: discord::score(), profile: &status.effective_profile };
+                    let vars = Vars { game: game.as_deref(), score: crate::livescore::current().unwrap_or_else(discord::score), score_line: crate::livescore::current_line(), profile: &status.effective_profile };
                     let shown = discord::activity(d, &vars).map(|x| x.1);
                     let title = if d.mode == PresenceMode::Game && !discord::PADLOOM_APP_ID.is_empty() { "Padloom" } else { "your application's name" };
                     let why_not = if discord::app_id(d).is_none() { "Add an Application ID to see it" } else { "Nothing shows until a game is running" };

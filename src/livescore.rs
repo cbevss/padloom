@@ -47,7 +47,7 @@ pub enum Setup {
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
-static LIVE: Mutex<Option<(Instant, [u32; 2])>> = Mutex::new(None);
+static LIVE: Mutex<Option<(Instant, Live)>> = Mutex::new(None);
 static SETUP: Mutex<Vec<(Game, Setup)>> = Mutex::new(Vec::new());
 static LISTENING: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 static LEAGUE_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -57,11 +57,42 @@ pub fn current() -> Option<[u32; 2]> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).filter(|(at, _)| at.elapsed() < FRESH_FOR).map(|(_, s)| s)
+    live().map(|l| l.score)
 }
 
-fn put(score: Option<[u32; 2]>) {
-    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = score.map(|s| (Instant::now(), s));
+/// The same score written with the game's own teams and their colours, blue side first:
+/// "🟦 CT 7 – 4 T 🟧 (you: T)".
+pub fn current_line() -> Option<String> {
+    live().map(|l| l.line)
+}
+
+fn live() -> Option<Live> {
+    if !ON.load(Ordering::Relaxed) {
+        return None;
+    }
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(at, _)| at.elapsed() < FRESH_FOR).map(|(_, l)| l)
+}
+
+fn put(live: Option<Live>) {
+    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = live.map(|l| (Instant::now(), l));
+}
+
+/// A score from a game: [yours, theirs], and the line that names the teams.
+#[derive(Clone, PartialEq, Debug)]
+struct Live {
+    score: [u32; 2],
+    line: String,
+}
+
+/// One team as its game shows it: a coloured square and its name.
+type Team = (&'static str, &'static str);
+
+/// Both teams in the order their game lists them, each beside its colour, and which is yours
+/// when that is known.
+fn teams(first: (Team, u32), second: (Team, u32), mine_first: Option<bool>) -> Live {
+    let (((sq1, name1), n1), ((sq2, name2), n2)) = (first, second);
+    let you = mine_first.map_or(String::new(), |f| format!(" (you: {})", if f { name1 } else { name2 }));
+    Live { score: if mine_first == Some(false) { [n2, n1] } else { [n1, n2] }, line: format!("{sq1} {name1} {n1} \u{2013} {n2} {name2} {sq2}{you}") }
 }
 
 /// How each Valve game stands, and whether Padloom could open its listening address.
@@ -202,7 +233,7 @@ fn uninstall() -> Vec<(Game, Setup)> {
 
 /// The score in a Counter-Strike 2 state, as [yours, theirs]. `mine` remembers your side: while
 /// you watch a team-mate or an opponent after dying, the state describes them, not you.
-fn cs2_score(v: &Value, mine: &mut Option<String>) -> Option<[u32; 2]> {
+fn cs2_score(v: &Value, mine: &mut Option<String>) -> Option<Live> {
     let map = v.get("map")?;
     let (ct, t) = (map["team_ct"]["score"].as_u64()? as u32, map["team_t"]["score"].as_u64()? as u32);
     let player = &v["player"];
@@ -211,14 +242,15 @@ fn cs2_score(v: &Value, mine: &mut Option<String>) -> Option<[u32; 2]> {
             *mine = Some(team.to_string());
         }
     }
-    Some(if mine.as_deref() == Some("T") { [t, ct] } else { [ct, t] })
+    Some(teams((("\u{1F7E6}", "CT"), ct), (("\u{1F7E7}", "T"), t), mine.as_deref().map(|m| m != "T")))
 }
 
 /// The score in a Dota 2 state (kills), as [yours, theirs].
-fn dota_score(v: &Value) -> Option<[u32; 2]> {
+fn dota_score(v: &Value) -> Option<Live> {
     let map = v.get("map")?;
     let (radiant, dire) = (map["radiant_score"].as_u64()? as u32, map["dire_score"].as_u64()? as u32);
-    Some(if v["player"]["team_name"].as_str() == Some("dire") { [dire, radiant] } else { [radiant, dire] })
+    let mine = v["player"]["team_name"].as_str().filter(|t| ["radiant", "dire"].contains(t)).map(|t| t == "radiant");
+    Some(teams((("\u{1F7E9}", "Radiant"), radiant), (("\u{1F7E5}", "Dire"), dire), mine))
 }
 
 /// The body of one HTTP request, once all of it has arrived.
@@ -274,7 +306,7 @@ fn listen() {
 // ---- League of Legends ----
 
 /// The score in League's match data (each team's kills), as [yours, theirs].
-fn league_score(v: &Value) -> Option<[u32; 2]> {
+fn league_score(v: &Value) -> Option<Live> {
     let players = v["allPlayers"].as_array()?;
     let me = &v["activePlayer"];
     let names = |p: &Value| -> Vec<String> {
@@ -282,8 +314,9 @@ fn league_score(v: &Value) -> Option<[u32; 2]> {
     };
     let mine = names(me);
     let my_team = players.iter().find(|p| names(p).iter().any(|n| mine.contains(n))).and_then(|p| p["team"].as_str())?;
-    let kills = |ours: bool| players.iter().filter(|p| (p["team"].as_str() == Some(my_team)) == ours).filter_map(|p| p["scores"]["kills"].as_u64()).sum::<u64>() as u32;
-    Some([kills(true), kills(false)])
+    // League calls its blue side ORDER and its red side CHAOS.
+    let kills = |team: &str| players.iter().filter(|p| p["team"].as_str() == Some(team)).filter_map(|p| p["scores"]["kills"].as_u64()).sum::<u64>() as u32;
+    Some(teams((("\u{1F7E6}", "Blue"), kills("ORDER")), (("\u{1F7E5}", "Red"), kills("CHAOS")), Some(my_team == "ORDER")))
 }
 
 /// Asks League for the match in progress every few seconds, while League is running.
@@ -318,18 +351,22 @@ mod tests {
     fn counter_strike_gives_your_side_first() {
         let state = |team: &str, watching: &str| json!({ "provider": { "appid": 730, "steamid": "1" }, "map": { "team_ct": { "score": 7 }, "team_t": { "score": 4 } }, "player": { "steamid": watching, "team": team } });
         let mut mine = None;
-        assert_eq!(cs2_score(&state("T", "1"), &mut mine), Some([4, 7]));
+        let got = cs2_score(&state("T", "1"), &mut mine).unwrap();
+        assert_eq!((got.score, got.line.as_str()), ([4, 7], "\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)"));
         // Watching an opponent after dying doesn't change whose side you are on.
-        assert_eq!(cs2_score(&state("CT", "2"), &mut mine), Some([4, 7]));
-        assert_eq!(cs2_score(&state("CT", "1"), &mut mine), Some([7, 4]), "sides swap at half time");
+        assert_eq!(cs2_score(&state("CT", "2"), &mut mine).unwrap().score, [4, 7]);
+        assert_eq!(cs2_score(&state("CT", "1"), &mut mine).unwrap().score, [7, 4], "sides swap at half time");
+        // Before your side is known the teams are still shown, with no "you".
+        assert_eq!(cs2_score(&state("CT", "2"), &mut None).unwrap().line, "\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7}");
         assert_eq!(cs2_score(&json!({ "provider": { "appid": 730 } }), &mut mine), None, "no match in the menus");
     }
 
     #[test]
     fn dota_gives_your_side_first() {
         let state = |team: &str| json!({ "map": { "radiant_score": 21, "dire_score": 30 }, "player": { "team_name": team } });
-        assert_eq!(dota_score(&state("radiant")), Some([21, 30]));
-        assert_eq!(dota_score(&state("dire")), Some([30, 21]));
+        assert_eq!(dota_score(&state("radiant")).unwrap().score, [21, 30]);
+        let dire = dota_score(&state("dire")).unwrap();
+        assert_eq!((dire.score, dire.line.as_str()), ([30, 21], "\u{1F7E9} Radiant 21 \u{2013} 30 Dire \u{1F7E5} (you: Dire)"));
         assert_eq!(dota_score(&json!({})), None);
     }
 
@@ -337,7 +374,8 @@ mod tests {
     fn league_adds_up_each_teams_kills() {
         let p = |name: &str, team: &str, kills: u32| json!({ "riotIdGameName": name, "summonerName": name, "team": team, "scores": { "kills": kills } });
         let v = json!({ "activePlayer": { "riotIdGameName": "Me", "summonerName": "Me#EUW" }, "allPlayers": [p("Ally", "CHAOS", 3), p("me", "CHAOS", 5), p("Foe", "ORDER", 2), p("Foe2", "ORDER", 4)] });
-        assert_eq!(league_score(&v), Some([8, 6]));
+        let got = league_score(&v).unwrap();
+        assert_eq!((got.score, got.line.as_str()), ([8, 6], "\u{1F7E6} Blue 6 \u{2013} 8 Red \u{1F7E5} (you: Red)"));
         assert_eq!(league_score(&json!({ "activePlayer": { "summonerName": "Nobody" }, "allPlayers": [p("Foe", "ORDER", 2)] })), None);
     }
 
@@ -367,7 +405,7 @@ mod tests {
     #[test]
     fn nothing_is_given_while_it_is_off() {
         ON.store(false, Ordering::Relaxed);
-        put(Some([1, 2]));
+        put(Some(Live { score: [1, 2], line: String::new() }));
         assert_eq!(current(), None);
     }
 }

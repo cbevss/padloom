@@ -1263,6 +1263,37 @@ pub struct BatteryCfg {
     pub low_alert: bool,
 }
 
+/// A team's colour in a game that has them.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TeamColour {
+    #[default]
+    None,
+    Blue,
+    Red,
+    Orange,
+    Green,
+    Yellow,
+    Purple,
+}
+
+impl TeamColour {
+    pub const ALL: [(TeamColour, &'static str); 7] =
+        [(TeamColour::None, "None"), (TeamColour::Blue, "Blue"), (TeamColour::Red, "Red"), (TeamColour::Orange, "Orange"), (TeamColour::Green, "Green"), (TeamColour::Yellow, "Yellow"), (TeamColour::Purple, "Purple")];
+
+    /// The coloured square Discord draws for it.
+    pub fn square(self) -> Option<&'static str> {
+        Some(match self {
+            TeamColour::None => return None,
+            TeamColour::Blue => "\u{1F7E6}",
+            TeamColour::Red => "\u{1F7E5}",
+            TeamColour::Orange => "\u{1F7E7}",
+            TeamColour::Green => "\u{1F7E9}",
+            TeamColour::Yellow => "\u{1F7E8}",
+            TeamColour::Purple => "\u{1F7EA}",
+        })
+    }
+}
+
 /// What a Discord status is about.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PresenceMode {
@@ -1343,6 +1374,9 @@ pub struct DiscordCfg {
     pub show_score: bool,
     /// Take the score from the game itself where it offers one (see `livescore`).
     pub live_score: bool,
+    /// Each team's colour, for the score kept by hand: shown as a coloured square beside its number.
+    pub my_colour: TeamColour,
+    pub their_colour: TeamColour,
     /// Show nothing unless a game is running.
     pub only_in_game: bool,
     pub show_time: bool,
@@ -1357,7 +1391,7 @@ pub struct DiscordCfg {
 
 impl Default for DiscordCfg {
     fn default() -> Self {
-        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, only_in_game: true, show_time: true, link_button: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
+        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, link_button: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
     }
 }
 

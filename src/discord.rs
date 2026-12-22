@@ -39,6 +39,8 @@ pub struct Activity {
 pub struct Vars<'a> {
     pub game: Option<&'a str>,
     pub score: [u32; 2],
+    /// The score as the game itself gives it, with its teams and their colours, when it does.
+    pub score_line: Option<String>,
     pub profile: &'a str,
 }
 
@@ -46,8 +48,18 @@ pub fn score_text(score: [u32; 2]) -> String {
     format!("{} \u{2013} {}", score[0], score[1])
 }
 
+/// The score kept by hand with each team's coloured square beside its number, yours first:
+/// "🟦 3 – 1 🟧". None when no colour is chosen.
+pub fn colour_line(cfg: &DiscordCfg, score: [u32; 2]) -> Option<String> {
+    let (mine, theirs) = (cfg.my_colour.square(), cfg.their_colour.square());
+    if mine.is_none() && theirs.is_none() {
+        return None;
+    }
+    Some(format!("{}{} \u{2013} {}{}", mine.map_or(String::new(), |s| format!("{s} ")), score[0], score[1], theirs.map_or(String::new(), |s| format!(" {s}"))))
+}
+
 pub fn fill(text: &str, v: &Vars) -> String {
-    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &score_text(v.score)).replace("{mine}", &v.score[0].to_string()).replace("{theirs}", &v.score[1].to_string()).replace("{profile}", v.profile)
+    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &v.score_line.clone().unwrap_or_else(|| score_text(v.score))).replace("{mine}", &v.score[0].to_string()).replace("{theirs}", &v.score[1].to_string()).replace("{profile}", v.profile)
 }
 
 /// A line as Discord takes it: trimmed, no longer than `max`, and nothing at all under `min`.
@@ -84,7 +96,11 @@ pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Ac
             Activity {
                 kind: ActivityKind::Playing,
                 details: clip(&v.game.map_or("Not in a game".to_string(), |g| format!("Playing {g} with Padloom")), 2, 128),
-                state: if cfg.show_score && v.game.is_some() { Some(format!("Score: {}", score_text(v.score))) } else { None },
+                state: if cfg.show_score && v.game.is_some() {
+                    Some(v.score_line.clone().or_else(|| colour_line(cfg, v.score)).unwrap_or_else(|| format!("Score: {}", score_text(v.score))))
+                } else {
+                    None
+                },
                 large_image: Some(LOGO.to_string()),
                 large_text: Some("Padloom".to_string()),
                 start: cfg.show_time.then_some(since),
@@ -366,7 +382,7 @@ fn run() {
 /// For `--discord-test`: puts the game status up for a few seconds and says how Discord took it.
 pub fn test_run(secs: u64) -> String {
     let cfg = DiscordCfg { enabled: true, ..Default::default() };
-    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: [3, 1], profile: "" }, now_secs()) else { return "nothing to show".into() };
+    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: [3, 1], score_line: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
     set(Some(want));
     let mut seen = Vec::new();
     for _ in 0..secs * 2 {
@@ -389,7 +405,7 @@ mod tests {
     const ID: &str = "123456789012345678";
 
     fn vars(game: Option<&'static str>) -> Vars<'static> {
-        Vars { game, score: [3, 1], profile: "Desktop" }
+        Vars { game, score: [3, 1], score_line: None, profile: "Desktop" }
     }
 
     fn game_cfg() -> DiscordCfg {
@@ -465,6 +481,19 @@ mod tests {
         let f = frame(1, &json!({ "a": 1 }));
         assert_eq!(&f[..8], &[1, 0, 0, 0, 7, 0, 0, 0]);
         assert_eq!(&f[8..], br#"{"a":1}"#);
+    }
+
+    #[test]
+    fn teams_with_colours_show_them_beside_their_scores() {
+        let game = vars(Some("Rocket League"));
+        let cfg = DiscordCfg { my_colour: crate::model::TeamColour::Blue, their_colour: crate::model::TeamColour::Orange, ..game_cfg() };
+        assert_eq!(activity_at(&cfg, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1 \u{1F7E7}"));
+        let one = DiscordCfg { their_colour: crate::model::TeamColour::None, ..cfg.clone() };
+        assert_eq!(activity_at(&one, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1"));
+        // What the game itself says comes before anything kept by hand.
+        let live = Vars { score_line: Some("\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)".into()), ..vars(Some("Counter-Strike 2")) };
+        assert_eq!(activity_at(&cfg, &live, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)"));
+        assert_eq!(fill("Now {score}", &live), "Now \u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)");
     }
 
     #[test]
