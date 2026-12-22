@@ -26,6 +26,8 @@ pub struct Still {
 /// How often the screen is looked at while the game is in front.
 /// How soon a number just read is looked at again, to see it twice before it counts.
 const EVERY: Duration = Duration::from_millis(1500);
+/// How often a game's clock is looked at.
+const CLOCK_EVERY: Duration = Duration::from_secs(3);
 /// How tall a number is made before it is read: small digits read badly.
 const READ_HEIGHT: usize = 72;
 /// How many times the number is laid side by side: one digit alone is often read as nothing.
@@ -33,10 +35,18 @@ const COPIES: usize = 5;
 
 static WANT: Mutex<Option<ScoreAreas>> = Mutex::new(None);
 static NOW: Mutex<Option<(String, [u32; 2])>> = Mutex::new(None);
+static CLOCK: Mutex<Option<(String, Clock, Instant)>> = Mutex::new(None);
 static STILL: Mutex<Option<Arc<Still>>> = Mutex::new(None);
 static TAKE_AT: Mutex<Option<Instant>> = Mutex::new(None);
-static CHECK: Mutex<Option<[Area; 2]>> = Mutex::new(None);
-static CHECKED: Mutex<Option<(u64, [Area; 2], [Option<u32>; 2])>> = Mutex::new(None);
+static CHECK: Mutex<Option<[Area; 3]>> = Mutex::new(None);
+static CHECKED: Mutex<Option<(u64, [Area; 3], Checked)>> = Mutex::new(None);
+
+/// What was read in the picture taken: your number, theirs, and the clock.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Checked {
+    pub score: [Option<u32>; 2],
+    pub clock: Option<Clock>,
+}
 static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -45,13 +55,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Says what to read: the areas of the game running, or nothing. Called often; costs nothing.
 pub fn sync(areas: Option<ScoreAreas>) {
-    let areas = areas.filter(|a| a.mine.is_set() && a.theirs.is_set());
+    let areas = areas.filter(|a| (a.mine.is_set() && a.theirs.is_set()) || a.clock.is_set());
     if areas.is_some() {
         start();
     }
     let mut now = lock(&NOW);
     if now.as_ref().map(|n| &n.0) != areas.as_ref().map(|a| &a.game) {
         *now = None;
+        *lock(&CLOCK) = None;
     }
     *lock(&WANT) = areas;
 }
@@ -59,6 +70,11 @@ pub fn sync(areas: Option<ScoreAreas>) {
 /// The score last read from the game running, yours first.
 pub fn current() -> Option<[u32; 2]> {
     lock(&NOW).as_ref().map(|n| n.1)
+}
+
+/// The game's clock as last read, while that was a moment ago.
+pub fn current_clock() -> Option<Clock> {
+    lock(&CLOCK).as_ref().filter(|c| c.2.elapsed() < Duration::from_secs(12)).map(|c| c.1)
 }
 
 /// Takes a picture of the screen in front after `wait`, for the areas to be drawn on.
@@ -76,15 +92,31 @@ pub fn still() -> Option<Arc<Still>> {
     lock(&STILL).clone()
 }
 
-/// Asks what the reader makes of these two areas of the picture taken. Called often.
-pub fn check(areas: [Area; 2]) {
+/// Asks what the reader makes of these areas of the picture taken: your number, theirs, the
+/// clock. Called often.
+pub fn check(areas: [Area; 3]) {
     *lock(&CHECK) = Some(areas);
 }
 
-/// What was read in the picture taken, for those areas: yours, then theirs.
-pub fn checked(areas: [Area; 2]) -> Option<[Option<u32>; 2]> {
+/// What was read in the picture taken, for those areas.
+pub fn checked(areas: [Area; 3]) -> Option<Checked> {
     let id = still()?.id;
     lock(&CHECKED).as_ref().filter(|c| c.0 == id && c.1 == areas).map(|c| c.2)
+}
+
+/// Dev aid, for test pictures of the page: reads the areas of a picture there and then.
+pub fn check_now(shot: &Shot, areas: [Area; 3]) -> Checked {
+    let Ok(reader) = Reader::new() else { return Checked::default() };
+    let number = |a: Area| a.is_set().then(|| crop(shot, a)).and_then(|s| reader.number(&s));
+    Checked { score: [number(areas[0]), number(areas[1])], clock: areas[2].is_set().then(|| crop(shot, areas[2])).and_then(|s| reader.clock(&s)) }
+}
+
+/// Dev aid: a picture file put up as the picture taken of a game, for test pictures of the page.
+pub fn set_still(path: &str, game: &str) {
+    if let Ok(img) = image::open(path) {
+        let img = img.to_rgba8();
+        *lock(&STILL) = Some(Arc::new(Still { id: 1, shot: Shot { w: img.width() as usize, h: img.height() as usize, rgba: img.into_raw() }, game: Some(game.to_string()) }));
+    }
 }
 
 /// Why nothing can be read at all, such as Windows having no text reader installed.
@@ -111,6 +143,7 @@ fn run() {
     // A score counts once it has been read the same twice running.
     let mut last: Option<[u32; 2]> = None;
     let mut settled = true;
+    let mut clock_before: Option<(Clock, Instant)> = None;
     let mut next_id = 1u64;
     loop {
         std::thread::sleep(Duration::from_millis(200));
@@ -126,23 +159,46 @@ fn run() {
         if let (Some(areas), Some(still)) = (ask, still()) {
             let done = lock(&CHECKED).as_ref().is_some_and(|c| c.0 == still.id && c.1 == areas);
             if !done {
-                let read = areas.map(|a| a.is_set().then(|| crop(&still.shot, a)).and_then(|s| reader.number(&s)));
+                let number = |a: Area| a.is_set().then(|| crop(&still.shot, a)).and_then(|s| reader.number(&s));
+                let read = Checked { score: [number(areas[0]), number(areas[1])], clock: areas[2].is_set().then(|| crop(&still.shot, areas[2])).and_then(|s| reader.clock(&s)) };
                 *lock(&CHECKED) = Some((still.id, areas, read));
             }
         }
         let want = lock(&WANT).clone();
         let Some(want) = want else {
             last = None;
+            clock_before = None;
             settled = true;
             continue;
         };
         // The game's own wait between looks; a number not yet seen twice is checked again sooner.
         let wait = if settled { Duration::from_secs_f32(want.every_secs.clamp(*ScoreAreas::EVERY.start(), *ScoreAreas::EVERY.end())) } else { EVERY };
+        // A clock moves all the time: it is looked at every few seconds whatever the score's wait.
+        let wait = if want.clock.is_set() { wait.min(CLOCK_EVERY) } else { wait };
         if looked.elapsed() < wait || !crate::platform::foreground_is_game() {
             continue;
         }
         looked = Instant::now();
         let Some(mon) = screen::monitor_in_front() else { continue };
+        if want.clock.is_set() {
+            let read = screen::grab(within(mon, want.clock)).and_then(|s| reader.clock(&s));
+            // A clock counts once it follows on from the one read before: the same, or as far
+            // on (up or down) as the time between the two looks. One misread digit does not.
+            let follows = |was: &(Clock, Instant), now: Clock| {
+                let (moved, passed) = ((was.0.secs as f32 - now.secs as f32).abs(), was.1.elapsed().as_secs_f32());
+                was.0.overtime == now.overtime && moved <= passed + 2.0
+            };
+            if let Some(now) = read {
+                if clock_before.as_ref().is_some_and(|was| follows(was, now)) && lock(&WANT).as_ref().is_some_and(|w| w.game == want.game) {
+                    *lock(&CLOCK) = Some((want.game.clone(), now, Instant::now()));
+                }
+                clock_before = Some((now, Instant::now()));
+            }
+        }
+        if !(want.mine.is_set() && want.theirs.is_set()) {
+            settled = true;
+            continue;
+        }
         let read = [want.mine, want.theirs].map(|a| screen::grab(within(mon, a)).and_then(|s| reader.number(&s)));
         let [Some(mine), Some(theirs)] = read else {
             settled = true;
@@ -181,18 +237,299 @@ pub fn crop(shot: &Shot, a: Area) -> Shot {
     Shot { w, h, rgba }
 }
 
-/// A number's picture made ready to read: grown, turned to black digits on white whatever its
-/// colours were, and laid side by side `COPIES` times. Gives grey dots, and the size.
-pub fn prepare(shot: &Shot) -> (Vec<u8>, usize, usize) {
+/// The game's clock as read off the screen: what it shows in seconds, and whether a plus stands
+/// before it, as games mark overtime.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Clock {
+    pub secs: u32,
+    pub overtime: bool,
+}
+
+impl Clock {
+    /// As a game shows it: "4:12", or "+0:32" in overtime.
+    pub fn text(&self) -> String {
+        format!("{}{}:{:02}", if self.overtime { "+" } else { "" }, self.secs / 60, self.secs % 60)
+    }
+}
+
+/// A picture grown to the height numbers read well at, as grey dots.
+fn grown(shot: &Shot) -> (Vec<u8>, usize, usize) {
     let grey: Vec<u8> = shot.rgba.chunks_exact(4).map(|p| ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8).collect();
     let by = (READ_HEIGHT as f32 / shot.h.max(1) as f32).clamp(1.0, 12.0);
     let (w, h) = (((shot.w as f32 * by) as usize).max(1), ((shot.h as f32 * by) as usize).max(1));
     let big = image::GrayImage::from_raw(shot.w as u32, shot.h as u32, grey).map(|g| image::imageops::resize(&g, w as u32, h as u32, image::imageops::FilterType::CatmullRom).into_raw()).unwrap_or_else(|| vec![255; w * h]);
-    let cut = otsu(&big);
-    // The digits are the smaller share of the picture; they are made the black part.
-    let light = big.iter().filter(|&&v| v > cut).count();
-    let digits_light = light * 2 < big.len();
-    let ink: Vec<bool> = big.iter().map(|&v| (v > cut) == digits_light).collect();
+    (big, w, h)
+}
+
+/// The dots that stand out from the ground they are on: the lighter ones, or the darker ones.
+/// The ground is what most of the picture is; what stands out is taken by how far it is from
+/// that, so a number is found on any colour, and a glow or a pattern behind it is left out.
+fn ink_of(big: &[u8], light: bool) -> Option<Vec<bool>> {
+    let mut sorted = big.to_vec();
+    sorted.sort_unstable();
+    let ground = sorted[sorted.len() / 2] as i32;
+    let off: Vec<i32> = big.iter().map(|&v| if light { v as i32 - ground } else { ground - v as i32 }.max(0)).collect();
+    let mut by_size = off.clone();
+    by_size.sort_unstable();
+    let top = by_size[by_size.len() * 99 / 100];
+    if top < 60 {
+        return None;
+    }
+    let cut = (top * 5 / 8).max(36);
+    Some(off.iter().map(|&o| o > cut).collect())
+}
+
+/// One joined-up shape of ink: the box it fills, how many dots it has, and whether it runs
+/// into the edge of the picture.
+#[derive(Clone, Copy, Debug)]
+struct Glyph {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    n: usize,
+    edge: bool,
+}
+
+impl Glyph {
+    fn w(&self) -> usize {
+        self.x1 - self.x0 + 1
+    }
+    fn h(&self) -> usize {
+        self.y1 - self.y0 + 1
+    }
+    fn holds(&self, o: &Glyph) -> bool {
+        o.x0 >= self.x0 && o.x1 <= self.x1 && o.y0 >= self.y0 && o.y1 <= self.y1
+    }
+}
+
+/// The shapes in a picture's ink, and for every dot which shape it belongs to (0 for none,
+/// otherwise the shape's place in the list plus one).
+fn glyphs(ink: &[bool], w: usize, h: usize) -> (Vec<u32>, Vec<Glyph>) {
+    let mut of = vec![0u32; w * h];
+    let mut found = Vec::new();
+    let mut todo = Vec::new();
+    for start in 0..w * h {
+        if !ink[start] || of[start] != 0 {
+            continue;
+        }
+        let id = found.len() as u32 + 1;
+        let mut g = Glyph { x0: w, y0: h, x1: 0, y1: 0, n: 0, edge: false };
+        of[start] = id;
+        todo.push(start);
+        while let Some(at) = todo.pop() {
+            let (x, y) = (at % w, at / w);
+            g.x0 = g.x0.min(x);
+            g.x1 = g.x1.max(x);
+            g.y0 = g.y0.min(y);
+            g.y1 = g.y1.max(y);
+            g.n += 1;
+            g.edge |= x == 0 || y == 0 || x == w - 1 || y == h - 1;
+            for (dx, dy) in [(-1i32, -1i32), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                    continue;
+                }
+                let n = ny as usize * w + nx as usize;
+                if ink[n] && of[n] == 0 {
+                    of[n] = id;
+                    todo.push(n);
+                }
+            }
+        }
+        found.push(g);
+    }
+    (of, found)
+}
+
+/// Whether a shape is a nought with a stroke through it, as many game fonts draw it: a ring
+/// whose inside is cut in two side by side. No other digit is that (an 8 has one hole above
+/// the other), and Windows reads it as nothing at all.
+fn struck_nought(of: &[u32], w: usize, h: usize, id: u32, g: &Glyph) -> bool {
+    // The shape with a dot of room all round, flooded from outside: what the flood cannot
+    // reach is a hole.
+    let (lw, lh) = (g.w() + 2, g.h() + 2);
+    let solid = |lx: usize, ly: usize| -> bool {
+        let (x, y) = (g.x0 as i64 + lx as i64 - 1, g.y0 as i64 + ly as i64 - 1);
+        x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && of[y as usize * w + x as usize] == id
+    };
+    let mut seen = vec![0u8; lw * lh];
+    let flood = |seen: &mut Vec<u8>, start: usize, mark: u8| -> [usize; 5] {
+        let mut b = [lw, lh, 0, 0, 0];
+        let mut todo = vec![start];
+        seen[start] = mark;
+        while let Some(at) = todo.pop() {
+            let (x, y) = (at % lw, at / lw);
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y), b[4] + 1];
+            for (dx, dy) in [(0i32, -1i32), (-1, 0), (1, 0), (0, 1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx < 0 || ny < 0 || nx >= lw as i32 || ny >= lh as i32 {
+                    continue;
+                }
+                let n = ny as usize * lw + nx as usize;
+                if seen[n] == 0 && !solid(nx as usize, ny as usize) {
+                    seen[n] = mark;
+                    todo.push(n);
+                }
+            }
+        }
+        b
+    };
+    flood(&mut seen, 0, 1);
+    let mut holes = Vec::new();
+    for at in 0..lw * lh {
+        if seen[at] == 0 && !solid(at % lw, at / lw) {
+            let b = flood(&mut seen, at, 2);
+            if b[4] * 50 >= g.w() * g.h() {
+                holes.push(b);
+            }
+        }
+    }
+    let [a, b] = holes.as_slice() else { return false };
+    let both = (a[3].min(b[3]) as f32 - a[1].max(b[1]) as f32 + 1.0).max(0.0);
+    both >= 0.35 * g.h() as f32
+}
+
+/// What was found in a picture for one way of looking at it (light ink, or dark).
+struct Found {
+    /// The ink to read, the size of the picture: the digits alone, a struck nought drawn as a
+    /// plain one.
+    ink: Vec<bool>,
+    w: usize,
+    h: usize,
+    /// Whether the digits stood clear of the edge of the picture.
+    clean: bool,
+    /// How tall the tallest digit is.
+    tall: usize,
+    /// How many digits there are, how many of them stand before the colon, and whether a
+    /// plus stands before them all. Only a clock has these.
+    digits: usize,
+    /// Which of the digits have the shape of a 7.
+    sevens: Vec<bool>,
+    before_colon: Option<usize>,
+    plus: bool,
+}
+
+/// The digits in a picture's ink. Shapes cut off by the edge of the picture are left out when
+/// others stand clear of it: they are the frame, or the clock beside a score spilling in. For a
+/// clock the colon and a plus are found too, and left out of what is read.
+fn find(big: &[u8], w: usize, h: usize, light: bool, clock: bool) -> Option<Found> {
+    let ink = ink_of(big, light)?;
+    let (of, all) = glyphs(&ink, w, h);
+    let least = if clock { h / 12 } else { h / 4 };
+    let big_enough = |g: &Glyph| g.n >= 6 && g.h() >= least.max(3);
+    let ids: Vec<usize> = (0..all.len()).filter(|&i| big_enough(&all[i])).collect();
+    let clear: Vec<usize> = ids.iter().copied().filter(|&i| !all[i].edge).collect();
+    let clean = !clear.is_empty();
+    let pool = if clean { clear } else { ids };
+    // A plus is known by its shape: a cross, with nothing in its corners.
+    let cross = |i: usize| -> bool {
+        let g = &all[i];
+        let shape = g.w() as f32 / g.h() as f32;
+        if !clock || !(0.6..=1.8).contains(&shape) || g.w() < 5 || g.h() < 5 {
+            return false;
+        }
+        let mine = |x: usize, y: usize| of[y * w + x] == i as u32 + 1;
+        let (cw, ch) = ((g.w() / 4).max(1), (g.h() / 4).max(1));
+        let corners = [(g.x0, g.y0), (g.x1 + 1 - cw, g.y0), (g.x0, g.y1 + 1 - ch), (g.x1 + 1 - cw, g.y1 + 1 - ch)];
+        let empty = corners.iter().all(|&(cx, cy)| (cy..cy + ch).all(|y| (cx..cx + cw).all(|x| !mine(x, y))));
+        let (mx, my) = ((g.x0 + g.x1) / 2, (g.y0 + g.y1) / 2);
+        empty && (g.x0..=g.x1).filter(|&x| mine(x, my)).count() * 10 >= g.w() * 8 && (g.y0..=g.y1).filter(|&y| mine(mx, y)).count() * 10 >= g.h() * 8
+    };
+    let crosses: Vec<usize> = pool.iter().copied().filter(|&i| cross(i)).collect();
+    let tall = pool.iter().filter(|i| !crosses.contains(i)).map(|&i| all[i].h()).max()?;
+    // Half the tallest and over is a digit: some fonts draw 0, 1 and 2 shorter than 6 and 8.
+    let digit_h = tall as f32 * 0.5;
+    let mut tall_ones: Vec<usize> = pool.iter().copied().filter(|i| !crosses.contains(i) && all[*i].h() as f32 >= digit_h).collect();
+    // A shape inside another's box is part of it: the dot in a dotted nought.
+    let whole = tall_ones.clone();
+    tall_ones.retain(|&i| !whole.iter().any(|&o| o != i && all[o].holds(&all[i]) && all[o].n > all[i].n));
+    tall_ones.sort_by_key(|&i| all[i].x0);
+    // Some fonts draw a digit in pieces, one above another: pieces that share their place
+    // along the row are one digit.
+    let mut digits: Vec<(Vec<usize>, Glyph)> = Vec::new();
+    for i in tall_ones {
+        let g = all[i];
+        match digits.last_mut() {
+            Some((ids, d)) if (d.x1.min(g.x1) as i64 - d.x0.max(g.x0) as i64 + 1) * 2 > d.w().min(g.w()) as i64 => {
+                ids.push(i);
+                *d = Glyph { x0: d.x0.min(g.x0), y0: d.y0.min(g.y0), x1: d.x1.max(g.x1), y1: d.y1.max(g.y1), n: d.n + g.n, edge: d.edge || g.edge };
+            }
+            _ => digits.push((vec![i], g)),
+        }
+    }
+    // Digits stand in a row: one well above or below the tallest is something else.
+    let lead = digits.iter().map(|(_, d)| *d).max_by_key(|d| d.h())?;
+    digits.retain(|(_, d)| {
+        let mid = (d.y0 + d.y1) / 2;
+        mid >= lead.y0 && mid <= lead.y1
+    });
+    let most = if clock { 4 } else { 3 };
+    if digits.is_empty() || digits.len() > most {
+        return None;
+    }
+    let (mut before_colon, mut plus) = (None, false);
+    if clock {
+        let small: Vec<usize> = pool.iter().copied().filter(|i| !crosses.contains(i) && !digits.iter().any(|(ids, d)| ids.contains(i) || d.holds(&all[*i]))).collect();
+        let mid_x = |g: &Glyph| (g.x0 + g.x1) as f32 / 2.0;
+        // The colon: two small dots, one above the other.
+        let colon = small.iter().find_map(|&a| {
+            small.iter().find(|&&b| b != a && (mid_x(&all[a]) - mid_x(&all[b])).abs() <= 0.25 * tall as f32 && all[b].y0 > all[a].y1 && (all[a].h() as f32) < 0.45 * tall as f32 && (all[b].h() as f32) < 0.45 * tall as f32).map(|_| a)
+        });
+        if let Some(a) = colon {
+            before_colon = Some(digits.iter().filter(|(_, d)| mid_x(d) < mid_x(&all[a])).count());
+        }
+        // The plus stands before the first digit.
+        plus = crosses.iter().any(|&i| mid_x(&all[i]) < mid_x(&digits[0].1));
+        // Anything else of a size beside the digits is one that was not made out: better no
+        // clock than one with a digit missing.
+        let dots = |i: usize| (all[i].h() as f32) < 0.45 * tall as f32 && (all[i].w() as f32) < 0.45 * tall as f32;
+        if small.iter().any(|&i| !dots(i) && all[i].h() as f32 >= 0.3 * tall as f32) {
+            return None;
+        }
+    }
+    let mut ink = vec![false; w * h];
+    for (ids, g) in &digits {
+        let zero = if ids.len() == 1 && struck_nought(&of, w, h, ids[0] as u32 + 1, g) { font_glyph('0', g.h()) } else { None };
+        for y in g.y0..=g.y1 {
+            for x in g.x0..=g.x1 {
+                match &zero {
+                    Some((dots, zw)) => ink[y * w + x] = dots[(y - g.y0) * zw + ((x - g.x0) * zw / g.w()).min(zw - 1)],
+                    None => ink[y * w + x] |= of[y * w + x] != 0 && ids.contains(&(of[y * w + x] as usize - 1)),
+                }
+            }
+        }
+    }
+    // Windows reads the 7 of some heavy fonts as a 1. A 7 is known by its shape: a bar right
+    // across the top, and a narrow foot under its left or middle (a 1 stands under its right).
+    let sevens = digits
+        .iter()
+        .map(|(_, g)| {
+            // How wide the ink is in some rows, and where its middle is, as shares of 100 of the digit's width.
+            let span = |rows: std::ops::RangeInclusive<usize>| -> (usize, usize) {
+                let xs: Vec<usize> = (g.x0..=g.x1).filter(|&x| rows.clone().any(|y| ink[y * w + x])).collect();
+                xs.last().map_or((0, 0), |l| ((l - xs[0] + 1) * 100 / g.w(), ((l + xs[0]) / 2 - g.x0) * 100 / g.w()))
+            };
+            let part = (g.h() / 7).max(1);
+            let (top, foot) = (span(g.y0..=g.y0 + part - 1), span(g.y1 + 1 - part..=g.y1));
+            g.h() >= 8 && top.0 >= 80 && foot.0 <= 60 && foot.1 <= 55 && g.w() * 100 >= g.h() * 28
+        })
+        .collect();
+    Some(Found { ink, w, h, clean, tall, digits: digits.len(), sevens, before_colon, plus })
+}
+
+/// The ways of looking at a picture that found digits, the likeliest first: digits standing
+/// clear of the edge before ones cut by it, then the taller.
+fn looks(shot: &Shot, clock: bool) -> Vec<Found> {
+    let (big, w, h) = grown(shot);
+    let mut found: Vec<Found> = [true, false].into_iter().filter_map(|light| find(&big, w, h, light, clock)).collect();
+    found.sort_by_key(|f| (!f.clean, std::cmp::Reverse(f.tall)));
+    found
+}
+
+/// Digits made ready to read: only they are kept, black on white, laid side by side `COPIES`
+/// times with a mark between. Gives grey dots, and the size.
+fn lay_out(ink: &[bool], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
     // Only the digits themselves are kept: the rows and columns with ink in them.
     let cols: Vec<usize> = (0..w).filter(|&x| (0..h).any(|y| ink[y * w + x])).collect();
     let rows: Vec<usize> = (0..h).filter(|&y| (0..w).any(|x| ink[y * w + x])).collect();
@@ -200,7 +537,7 @@ pub fn prepare(shot: &Shot) -> (Vec<u8>, usize, usize) {
     let (gw, gh) = (x1 - x0 + 1, y1 - y0 + 1);
     // Between the copies stands an 8 Padloom draws itself. Windows reads a run of mixed digits
     // far better than one digit said over, a lone "1" above all.
-    let mark = mark_glyph(gh);
+    let mark = font_glyph(MARK, gh);
     let mw = mark.as_ref().map_or(0, |m| m.1);
     let gap = (gh as f32 * 0.15) as usize;
     let pad = (gh as f32 * 0.6) as usize;
@@ -225,12 +562,20 @@ pub fn prepare(shot: &Shot) -> (Vec<u8>, usize, usize) {
     (out, tw, th)
 }
 
+/// A number's picture made ready to read, as the reader will first look at it.
+pub fn prepare(shot: &Shot) -> (Vec<u8>, usize, usize) {
+    match looks(shot, false).first() {
+        Some(f) => lay_out(&f.ink, f.w, f.h),
+        None => (vec![255; 4], 2, 2),
+    }
+}
+
 /// The digit that stands between the copies.
 const MARK: char = '8';
 
-/// The mark drawn `h` dots tall in a font every Windows has: its ink, row after row, and its
+/// A digit drawn `h` dots tall in a font every Windows has: its ink, row after row, and its
 /// width. None when no such font is there; the copies then stand alone.
-fn mark_glyph(h: usize) -> Option<(Vec<bool>, usize)> {
+fn font_glyph(c: char, h: usize) -> Option<(Vec<bool>, usize)> {
     use ab_glyph::{Font, FontVec, PxScale};
     static FONT: std::sync::OnceLock<Option<FontVec>> = std::sync::OnceLock::new();
     let font = FONT
@@ -240,47 +585,23 @@ fn mark_glyph(h: usize) -> Option<(Vec<bool>, usize)> {
         })
         .as_ref()?;
     // Drawn once to see how tall it comes out, then again at the height wanted.
-    let tall = font.outline_glyph(font.glyph_id(MARK).with_scale(PxScale::from(100.0)))?.px_bounds().height();
-    let glyph = font.outline_glyph(font.glyph_id(MARK).with_scale(PxScale::from(100.0 * h as f32 / tall)))?;
+    let tall = font.outline_glyph(font.glyph_id(c).with_scale(PxScale::from(100.0)))?.px_bounds().height();
+    let glyph = font.outline_glyph(font.glyph_id(c).with_scale(PxScale::from(100.0 * h as f32 / tall)))?;
     let b = glyph.px_bounds();
     let w = (b.width().ceil() as usize).max(1);
     let mut dots = vec![false; w * h];
     glyph.draw(|x, y, cover| {
-        if cover > 0.5 && (x as usize) < w && (y as usize) < h {
+        if cover > 0.5 && (x as usize) < w && (y as usize) < h && h > 0 {
             dots[y as usize * w + x as usize] = true;
         }
     });
     Some((dots, w))
 }
 
-/// The grey level that best splits a picture into its dark and its light part.
-fn otsu(grey: &[u8]) -> u8 {
-    let mut hist = [0u64; 256];
-    for &v in grey {
-        hist[v as usize] += 1;
-    }
-    let total = grey.len() as f64;
-    let sum: f64 = hist.iter().enumerate().map(|(i, &n)| i as f64 * n as f64).sum();
-    let (mut below, mut sum_below, mut best, mut cut) = (0f64, 0f64, -1f64, 127u8);
-    for (i, &n) in hist.iter().enumerate() {
-        below += n as f64;
-        sum_below += i as f64 * n as f64;
-        let above = total - below;
-        if below == 0.0 || above == 0.0 {
-            continue;
-        }
-        let spread = below * above * (sum_below / below - (sum - sum_below) / above).powi(2);
-        if spread > best {
-            best = spread;
-            cut = i as u8;
-        }
-    }
-    cut
-}
-
-/// The number in what was read off the copies laid side by side.
-/// Letters often mistaken for digits are taken as those digits; anything else is no number.
-pub fn number_in(words: &[String]) -> Option<u32> {
+/// The digits in what was read off the copies laid side by side, when there are no more than
+/// `most` of them. Letters often mistaken for digits are taken as those digits; anything else
+/// is no number.
+pub fn digits_in(words: &[String], most: usize) -> Option<String> {
     let digits = |w: &str| -> Option<String> {
         // Specks read as marks (a stray ' or .) are not part of the number.
         let s: String = w.chars().filter(|c| !matches!(c, '\'' | '.' | ',' | '`' | '"' | '-' | '_' | ':' | ';')).map(|c| match c { 'O' | 'o' | 'D' | 'Q' | 'ø' | 'Ø' => '0', 'I' | 'l' | '|' | 'i' | '!' => '1', 'S' | 's' => '5', 'B' => '8', 'Z' | 'z' => '2', c => c }).collect();
@@ -292,19 +613,25 @@ pub fn number_in(words: &[String]) -> Option<u32> {
     for w in words {
         run.push_str(&digits(w)?);
     }
-    number_in_run(&run, true).or_else(|| number_in_run(&run, false))
+    digits_in_run(&run, true, most).or_else(|| digits_in_run(&run, false, most))
 }
 
-fn number_in_run(run: &str, marked: bool) -> Option<u32> {
+/// The number in what was read off the copies laid side by side.
+#[cfg(test)]
+pub fn number_in(words: &[String]) -> Option<u32> {
+    digits_in(words, 3)?.parse().ok()
+}
+
+fn digits_in_run(run: &str, marked: bool, most: usize) -> Option<String> {
     let marks = if marked { COPIES + 1 } else { 0 };
     let n = run.len().checked_sub(marks)? / COPIES;
-    if n * COPIES + marks != run.len() || !(1..=3).contains(&n) {
+    if n * COPIES + marks != run.len() || !(1..=most).contains(&n) {
         return None;
     }
     let step = n + marked as usize;
     let unit = &run[marked as usize..step];
     let fits = (0..COPIES).all(|c| run[c * step + marked as usize..(c + 1) * step] == *unit) && (!marked || (0..=COPIES).all(|c| run.as_bytes()[c * step] == MARK as u8));
-    fits.then(|| unit.parse().ok()).flatten()
+    fits.then(|| unit.to_string())
 }
 
 /// The text reader built into Windows.
@@ -341,9 +668,115 @@ impl Reader {
         if shot.w < 2 || shot.h < 2 {
             return None;
         }
-        let (grey, w, h) = prepare(shot);
-        number_in(&self.words(&grey, w, h).ok()?)
+        looks(shot, false).iter().find_map(|f| self.digits(f, 3)?.parse().ok())
     }
+
+    /// The digits in one way of looking at a picture, when all of them were read.
+    fn digits(&self, f: &Found, most: usize) -> Option<String> {
+        let (grey, w, h) = lay_out(&f.ink, f.w, f.h);
+        let read = digits_in(&self.words(&grey, w, h).ok()?, most).filter(|d| d.len() == f.digits)?;
+        Some(read.chars().zip(&f.sevens).map(|(c, &seven)| if c == '1' && seven { '7' } else { c }).collect())
+    }
+
+    /// The clock shown in a picture of nothing but a game's clock.
+    pub fn clock(&self, shot: &Shot) -> Option<Clock> {
+        if shot.w < 2 || shot.h < 2 {
+            return None;
+        }
+        looks(shot, true).iter().find_map(|f| clock_of(&self.digits(f, 4)?, f.before_colon, f.plus))
+    }
+}
+
+/// The clock a run of digits is, by how many of them stood before the colon. With no colon
+/// seen, the last two are the seconds.
+fn clock_of(digits: &str, before_colon: Option<usize>, overtime: bool) -> Option<Clock> {
+    let split = before_colon.unwrap_or(digits.len().saturating_sub(2)).min(digits.len());
+    let (mins, secs) = digits.split_at(split);
+    if secs.is_empty() || secs.len() > 2 || mins.len() > 2 || (!mins.is_empty() && secs.len() != 2) {
+        return None;
+    }
+    let (mins, secs): (u32, u32) = (if mins.is_empty() { 0 } else { mins.parse().ok()? }, secs.parse().ok()?);
+    (secs < 60).then_some(Clock { secs: mins * 60 + secs, overtime })
+}
+
+/// Dev aid: reads the boxes a folder's list.txt names in its pictures, and saves a sheet of
+/// each box as it is and as it was made ready.
+pub fn read_cards(dir: &std::path::Path) -> String {
+    let reader = match Reader::new() {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let mut out = String::new();
+    let mut tiles: Vec<image::RgbaImage> = Vec::new();
+    for line in std::fs::read_to_string(dir.join("list.txt")).unwrap_or_default().lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 13 {
+            continue;
+        }
+        let Ok(img) = image::open(dir.join(format!("{}.png", f[0]))) else { continue };
+        let img = img.to_rgba8();
+        let shot = Shot { w: img.width() as usize, h: img.height() as usize, rgba: img.into_raw() };
+        let n: Vec<f32> = f[1..13].iter().map(|s| s.parse().unwrap_or(0.0)).collect();
+        out.push_str(f[0]);
+        for (k, b) in n.chunks(4).enumerate() {
+            let area = Area { x: b[0] / shot.w as f32, y: b[1] / shot.h as f32, w: b[2] / shot.w as f32, h: b[3] / shot.h as f32 };
+            let part = crop(&shot, area);
+            let look = looks(&part, k == 2);
+            let (grey, w, h) = look.first().map_or((vec![255; 4], 2, 2), |f| lay_out(&f.ink, f.w, f.h));
+            let words = reader.words(&grey, w, h).unwrap_or_default();
+            if k == 2 {
+                out.push_str(&format!("  {:?} {:?}", reader.clock(&part).map(|c| c.text()), words));
+            } else {
+                out.push_str(&format!("  {:?} {:?}", reader.number(&part), words));
+            }
+            if let Some(raw) = image::RgbaImage::from_raw(part.w as u32, part.h as u32, part.rgba.clone()) {
+                tiles.push(image::imageops::resize(&raw, (part.w * 64 / part.h.max(1)) as u32, 64, image::imageops::FilterType::Triangle));
+            }
+            if let Some(g) = image::GrayImage::from_raw(w as u32, h as u32, grey) {
+                let g = image::DynamicImage::ImageLuma8(g).to_rgba8();
+                tiles.push(image::imageops::resize(&g, (w * 64 / h.max(1)) as u32, 64, image::imageops::FilterType::Triangle));
+            }
+        }
+        out.push('\n');
+    }
+    // Six tiles a row: each picture's three boxes, raw then ready.
+    let row_w = 1900u32;
+    let mut sheet = image::RgbaImage::from_pixel(row_w, (tiles.len() as u32).div_ceil(6) * 70 + 6, image::Rgba([40, 40, 40, 255]));
+    for (i, t) in tiles.iter().enumerate() {
+        let x = [6i64, 110, 480, 584, 960, 1180][i % 6];
+        image::imageops::overlay(&mut sheet, t, x, (i as i64 / 6) * 70 + 6);
+    }
+    let _ = sheet.save(dir.join("sheet.png"));
+    // Every picture with its boxes drawn on it, one under another.
+    let mut pics = Vec::new();
+    for line in std::fs::read_to_string(dir.join("list.txt")).unwrap_or_default().lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let Ok(img) = image::open(dir.join(format!("{}.png", f.first().copied().unwrap_or("")))) else { continue };
+        let mut img = img.to_rgba8();
+        let n: Vec<u32> = f[1..].iter().map(|s| s.parse().unwrap_or(0)).collect();
+        for (k, b) in n.chunks(4).enumerate().filter(|(_, b)| b.len() == 4) {
+            let c = image::Rgba([[255, 255, 0, 255], [0, 255, 0, 255], [255, 0, 255, 255]][k % 3]);
+            for x in b[0]..(b[0] + b[2]).min(img.width()) {
+                for y in [b[1], (b[1] + b[3]).min(img.height()) - 1] {
+                    img.put_pixel(x, y.min(img.height() - 1), c);
+                }
+            }
+            for y in b[1]..(b[1] + b[3]).min(img.height()) {
+                for x in [b[0], (b[0] + b[2]).min(img.width()) - 1] {
+                    img.put_pixel(x.min(img.width() - 1), y, c);
+                }
+            }
+        }
+        pics.push(img);
+    }
+    let mut all = image::RgbaImage::from_pixel(pics.iter().map(|p| p.width()).max().unwrap_or(1), pics.iter().map(|p| p.height() + 4).sum::<u32>().max(1), image::Rgba([40, 40, 40, 255]));
+    let mut y = 0i64;
+    for p in &pics {
+        image::imageops::overlay(&mut all, p, 0, y);
+        y += p.height() as i64 + 4;
+    }
+    let _ = all.save(dir.join("boxes.png"));
+    out
 }
 
 /// Dev aid: what the reader makes of an area of a picture file.
@@ -481,6 +914,85 @@ mod tests {
         let edge = crop(&shot, Area { x: 0.9, y: 0.9, w: 0.5, h: 0.5 });
         assert_eq!((edge.w, edge.h), (1, 1));
         assert_eq!(within([100, 50, 1920, 1080], Area { x: 0.5, y: 0.0, w: 0.1, h: 0.1 }), [1060, 50, 192, 108]);
+    }
+
+    /// Text drawn in a Windows font onto a ground of one colour, as a game's scoreboard has it.
+    fn drawn(font: &str, text: &str, ink: [u8; 3], ground: [u8; 3], size: (usize, usize), tall: f32) -> Option<Shot> {
+        use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+        let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+        let font = FontVec::try_from_vec(std::fs::read(dir.join(font)).ok()?).ok()?;
+        let scaled = font.as_scaled(PxScale::from(tall));
+        let wide: f32 = text.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum();
+        let (w, h) = size;
+        let mut rgba: Vec<u8> = (0..w * h).flat_map(|_| [ground[0], ground[1], ground[2], 255]).collect();
+        let mut x = (w as f32 - wide) / 2.0;
+        let base = h as f32 / 2.0 + scaled.ascent() * 0.36;
+        for c in text.chars() {
+            let glyph = font.glyph_id(c).with_scale_and_position(PxScale::from(tall), ab_glyph::point(x, base));
+            x += scaled.h_advance(font.glyph_id(c));
+            let Some(o) = font.outline_glyph(glyph) else { continue };
+            let b = o.px_bounds();
+            o.draw(|gx, gy, cover| {
+                let (px, py) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
+                if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                    let at = (py as usize * w + px as usize) * 4;
+                    for k in 0..3 {
+                        rgba[at + k] = (rgba[at + k] as f32 * (1.0 - cover) + ink[k] as f32 * cover) as u8;
+                    }
+                }
+            });
+        }
+        Some(Shot { w, h, rgba })
+    }
+
+    /// Reads numbers and clocks drawn in the fonts Windows comes with, with Windows' own text
+    /// reader, so it is run by hand: `cargo test -- --ignored every_digit --nocapture`.
+    #[test]
+    #[ignore]
+    fn every_digit_is_read_in_many_fonts() {
+        let reader = Reader::new().expect("a text reader");
+        let fonts = ["arialbd.ttf", "arialbi.ttf", "impact.ttf", "bahnschrift.ttf", "consolab.ttf", "seguibl.ttf", "verdanab.ttf", "trebucbd.ttf", "tahomabd.ttf", "georgiab.ttf"];
+        let grounds = [([255, 255, 255], [20, 110, 220]), ([255, 255, 255], [240, 110, 20]), ([255, 255, 255], [20, 20, 24]), ([12, 16, 40], [240, 240, 250])];
+        let (mut right, mut none, mut wrong) = (0, 0, Vec::new());
+        for font in fonts {
+            for (k, (ink, ground)) in grounds.iter().enumerate() {
+                for n in (0..=15).chain([20, 47, 99]) {
+                    let Some(mut shot) = drawn(font, &n.to_string(), *ink, *ground, (110, 80), 52.0) else { continue };
+                    // The clock beside the score spilling in at the edge, in the clock's colours.
+                    if k % 2 == 0 {
+                        for y in 20..60 {
+                            for x in 0..5 {
+                                shot.rgba[(y * shot.w + x) * 4..(y * shot.w + x) * 4 + 3].copy_from_slice(&[0, 0, 0]);
+                            }
+                        }
+                    }
+                    match reader.number(&shot) {
+                        Some(read) if read == n => right += 1,
+                        Some(read) => wrong.push(format!("{font} {n} read as {read}")),
+                        None => none += 1,
+                    }
+                }
+            }
+        }
+        let (mut clocks, mut clocks_none, mut clocks_wrong) = (0, 0, Vec::new());
+        for font in fonts {
+            for (ink, ground) in grounds {
+                for (text, want) in [("4:59", (299, false)), ("0:07", (7, false)), ("+0:32", (32, true)), ("+10:48", (648, true)), ("12:30", (750, false)), ("2:16", (136, false))] {
+                    let Some(shot) = drawn(font, text, ink, ground, (240, 70), 44.0) else { continue };
+                    match reader.clock(&shot) {
+                        Some(c) if (c.secs, c.overtime) == want => clocks += 1,
+                        Some(c) => clocks_wrong.push(format!("{font} {text} read as {}", c.text())),
+                        None => clocks_none += 1,
+                    }
+                }
+            }
+        }
+        println!("numbers: {right} right, {none} not read, wrong {wrong:?}");
+        println!("clocks: {clocks} right, {clocks_none} not read, wrong {clocks_wrong:?}");
+        // Windows reads the small 7 of the heaviest narrow fonts as a 1, and its shape there
+        // is too near a 1's to tell: a few clocks in such a font come out wrong.
+        assert!(wrong.is_empty() && clocks_wrong.len() * 20 <= clocks);
+        assert!(right > none * 9 && clocks > clocks_none * 4);
     }
 
     /// Looks at the real screen, so it is run by hand: `cargo test -- --ignored the_screen`.

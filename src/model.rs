@@ -1697,6 +1697,8 @@ pub struct ScoreAreas {
     pub game: String,
     pub mine: Area,
     pub theirs: Area,
+    /// Where the game's clock is, when it is to be read too.
+    pub clock: Area,
     /// How many seconds pass between looks at the screen for this game.
     pub every_secs: f32,
 }
@@ -1708,7 +1710,7 @@ impl ScoreAreas {
 
 impl Default for ScoreAreas {
     fn default() -> Self {
-        Self { game: String::new(), mine: Area::default(), theirs: Area::default(), every_secs: 1.5 }
+        Self { game: String::new(), mine: Area::default(), theirs: Area::default(), clock: Area::default(), every_secs: 1.5 }
     }
 }
 
@@ -1730,12 +1732,14 @@ pub struct DiscordCfg {
     /// Show nothing unless a game is running.
     pub only_in_game: bool,
     pub show_time: bool,
+    /// Show the game's own clock, read off the screen, beside the score.
+    pub show_game_clock: bool,
     pub custom: CustomPresence,
 }
 
 impl Default for DiscordCfg {
     fn default() -> Self {
-        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, score_areas: Vec::new(), custom: CustomPresence::default() }
+        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, show_game_clock: false, score_areas: Vec::new(), custom: CustomPresence::default() }
     }
 }
 

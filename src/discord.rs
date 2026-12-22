@@ -41,7 +41,14 @@ pub struct Vars<'a> {
     pub score: Option<[u32; 2]>,
     /// The score as the game itself gives it, with its teams and their colours, when it does.
     pub score_line: Option<String>,
+    /// The game's own clock, read off the screen, when it is to be shown.
+    pub clock: Option<crate::screenscore::Clock>,
     pub profile: &'a str,
+}
+
+/// The game's clock as a status says it: "4:12", or "Overtime +0:32".
+pub fn clock_text(c: crate::screenscore::Clock) -> String {
+    if c.overtime { format!("Overtime {}", c.text()) } else { c.text() }
 }
 
 pub fn score_text(score: [u32; 2]) -> String {
@@ -59,7 +66,7 @@ pub fn colour_line(cfg: &DiscordCfg, score: [u32; 2]) -> Option<String> {
 }
 
 pub fn fill(text: &str, v: &Vars) -> String {
-    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &v.score_line.clone().unwrap_or_else(|| score_text(v.score.unwrap_or_default()))).replace("{mine}", &v.score.unwrap_or_default()[0].to_string()).replace("{theirs}", &v.score.unwrap_or_default()[1].to_string()).replace("{profile}", v.profile)
+    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &v.score_line.clone().unwrap_or_else(|| score_text(v.score.unwrap_or_default()))).replace("{mine}", &v.score.unwrap_or_default()[0].to_string()).replace("{theirs}", &v.score.unwrap_or_default()[1].to_string()).replace("{time}", &v.clock.map(clock_text).unwrap_or_default()).replace("{profile}", v.profile)
 }
 
 /// A line as Discord takes it: trimmed, no longer than `max`, and nothing at all under `min`.
@@ -97,7 +104,12 @@ pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Ac
                 kind: ActivityKind::Playing,
                 details: clip(&v.game.map_or("Not in a game".to_string(), |g| format!("Playing {g} with Padloom")), 2, 128),
                 state: if cfg.show_score && v.game.is_some() {
-                    v.score_line.clone().or_else(|| v.score.map(|s| colour_line(cfg, s).unwrap_or_else(|| format!("Score: {}", score_text(s)))))
+                    let score = v.score_line.clone().or_else(|| v.score.map(|s| colour_line(cfg, s).unwrap_or_else(|| format!("Score: {}", score_text(s)))));
+                    // The game's clock goes after the score, or stands alone until one is read.
+                    match (score, v.clock.filter(|_| cfg.show_game_clock).map(clock_text)) {
+                        (Some(s), Some(c)) => clip(&format!("{s} \u{00B7} {c}"), 2, 128),
+                        (s, c) => s.or(c),
+                    }
                 } else {
                     None
                 },
@@ -344,7 +356,7 @@ fn run() {
 /// For `--discord-test`: puts the game status up for a few seconds and says how Discord took it.
 pub fn test_run(secs: u64) -> String {
     let cfg = DiscordCfg { enabled: true, ..Default::default() };
-    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: Some([3, 1]), score_line: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
+    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: Some([3, 1]), score_line: None, clock: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
     set(Some(want));
     let mut seen = Vec::new();
     for _ in 0..secs * 2 {
@@ -367,7 +379,7 @@ mod tests {
     const ID: &str = "123456789012345678";
 
     fn vars(game: Option<&'static str>) -> Vars<'static> {
-        Vars { game, score: Some([3, 1]), score_line: None, profile: "Desktop" }
+        Vars { game, score: Some([3, 1]), score_line: None, clock: None, profile: "Desktop" }
     }
 
     fn game_cfg() -> DiscordCfg {
@@ -465,6 +477,21 @@ mod tests {
         assert_eq!(handle(&json!({ "username": "pad", "discriminator": "0042" })), "pad#0042");
         assert_eq!(handle(&json!({ "global_name": "Pad Loom" })), "Pad Loom");
         assert_eq!(handle(&json!({})), "your account");
+    }
+
+    #[test]
+    fn the_games_clock_follows_the_score_when_it_is_wanted() {
+        use crate::screenscore::Clock;
+        let with = |c: Clock| Vars { clock: Some(c), ..vars(Some("Rocket League")) };
+        let on = DiscordCfg { show_game_clock: true, ..game_cfg() };
+        let state = |cfg: &DiscordCfg, v: &Vars| activity_at(cfg, v, 1000).unwrap().1.state;
+        assert_eq!(state(&on, &with(Clock { secs: 252, overtime: false })).as_deref(), Some("Score: 3 \u{2013} 1 \u{00B7} 4:12"));
+        assert_eq!(state(&on, &with(Clock { secs: 32, overtime: true })).as_deref(), Some("Score: 3 \u{2013} 1 \u{00B7} Overtime +0:32"));
+        // Switched off, or with no clock read, the score stands alone; with no score, the clock does.
+        assert_eq!(state(&game_cfg(), &with(Clock { secs: 252, overtime: false })).as_deref(), Some("Score: 3 \u{2013} 1"));
+        assert_eq!(state(&on, &vars(Some("Rocket League"))).as_deref(), Some("Score: 3 \u{2013} 1"));
+        assert_eq!(state(&on, &Vars { score: None, ..with(Clock { secs: 5, overtime: false }) }).as_deref(), Some("0:05"));
+        assert_eq!(fill("{time} left", &with(Clock { secs: 61, overtime: false })), "1:01 left");
     }
 
     #[test]

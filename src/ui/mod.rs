@@ -72,6 +72,8 @@ pub struct App {
     shared: Arc<Shared>,
     hwnd: Arc<AtomicIsize>,
     tray: Option<tray::Tray>,
+    /// The game's clock as last given to Discord, and when.
+    game_clock: Option<(Instant, crate::screenscore::Clock)>,
     tray_error: Option<String>,
     /// Driver install progress, and the last checked (ViGEmBus, HidHide) installed state.
     drivers: crate::drivers::Shared,
@@ -272,6 +274,7 @@ impl App {
             shared,
             hwnd,
             tray,
+            game_clock: None,
             tray_error,
             drivers: Default::default(),
             driver_status: None,

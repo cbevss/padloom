@@ -225,6 +225,15 @@ fn main() -> eframe::Result<()> {
     }
 
     // Puts the game status on Discord for a few seconds and prints how Discord answered.
+    if let Some(i) = args.iter().position(|a| a == "--read-cards") {
+        // Dev aid: --read-cards <folder> reads the score boxes listed in the folder's list.txt
+        // (picture name, then x y w h in dots for each of the two numbers) and lays what it
+        // saw side by side in sheet.png there.
+        if let Some(dir) = args.get(i + 1) {
+            println!("{}", screenscore::read_cards(std::path::Path::new(dir)));
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--read-score") {
         // Dev aid: what the screen reader makes of part of a picture: file, then x y w h as shares.
         let n = |k: usize, or: f32| args.get(i + 1 + k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(or);
