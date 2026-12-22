@@ -1380,8 +1380,6 @@ pub struct DiscordCfg {
     /// Show nothing unless a game is running.
     pub only_in_game: bool,
     pub show_time: bool,
-    /// A "Download Padloom" button under the game, to the latest release.
-    pub link_button: bool,
     /// Keys that add one to your score, to theirs, and that set both back to nothing.
     pub mine_key: Option<crate::scripts::Hotkey>,
     pub theirs_key: Option<crate::scripts::Hotkey>,
@@ -1391,7 +1389,7 @@ pub struct DiscordCfg {
 
 impl Default for DiscordCfg {
     fn default() -> Self {
-        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, link_button: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
+        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
     }
 }
 

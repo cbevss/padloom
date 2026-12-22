@@ -104,7 +104,8 @@ pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Ac
                 large_image: Some(LOGO.to_string()),
                 large_text: Some("Padloom".to_string()),
                 start: cfg.show_time.then_some(since),
-                buttons: if cfg.link_button { vec![("Download Padloom".to_string(), DOWNLOAD.to_string())] } else { Vec::new() },
+                // Always there: it is how people who see the status find Padloom.
+                buttons: vec![("Download Padloom".to_string(), DOWNLOAD.to_string())],
                 ..Default::default()
             }
         }
@@ -420,7 +421,8 @@ mod tests {
         assert_eq!(a.kind, ActivityKind::Playing);
         // The download button is there unless switched off, and goes to the latest release.
         assert_eq!(a.buttons, vec![("Download Padloom".to_string(), "https://github.com/cbevss/padloom/releases/latest".to_string())]);
-        assert!(activity_at(&DiscordCfg { link_button: false, ..game_cfg() }, &vars(Some("Rocket League")), 0).unwrap().1.buttons.is_empty());
+        let plain = DiscordCfg { show_score: false, show_time: false, only_in_game: false, ..game_cfg() };
+        assert_eq!(activity_at(&plain, &vars(None), 0).unwrap().1.buttons.len(), 1, "the download button is there whatever is switched off");
         // Without the score, and without the clock.
         let a = activity_at(&DiscordCfg { show_score: false, show_time: false, ..game_cfg() }, &vars(Some("Rocket League")), 1000).unwrap().1;
         assert_eq!((a.state, a.start), (None, None));

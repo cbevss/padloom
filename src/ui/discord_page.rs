@@ -201,7 +201,7 @@ impl App {
             ui.add_space(8.0);
             // Dev aid: a snapshot shows made-up settings (PADLOOM_SNAPSHOT_DISCORD=own for a status
             // of one's own), never the real ones.
-            let mut demo = crate::model::DiscordCfg { enabled: true, app_id: "1234567890123456789".into(), link_button: true, ..Default::default() };
+            let mut demo = crate::model::DiscordCfg { enabled: true, app_id: "1234567890123456789".into(), ..Default::default() };
             if std::env::var("PADLOOM_SNAPSHOT_DISCORD").is_ok_and(|v| v == "own") {
                 demo.mode = PresenceMode::Custom;
                 demo.custom = crate::model::CustomPresence { kind: ActivityKind::Competing, details: "Ranked in {game}".into(), state: "Score {score}".into(), large_image: "https://example.com/me.png".into(), large_text: "Diamond II".into(), small_image: "https://example.com/rank.png".into(), buttons: [crate::model::PresenceButton { label: "Watch me live".into(), url: "https://twitch.tv/example".into() }, crate::model::PresenceButton { label: "My clips".into(), url: "https://youtube.com/@example".into() }], ..Default::default() };
@@ -253,7 +253,6 @@ impl App {
                         PresenceMode::Game => {
                             toggle_row(ui, "Only while a game is running", "Off = shows \"Not in a game\" the rest of the time", &mut d.only_in_game);
                             toggle_row(ui, "Show how long you have played", "A clock that starts when the game does", &mut d.show_time);
-                            toggle_row(ui, "Add a \"Download Padloom\" button", "Takes people to Padloom's latest release", &mut d.link_button);
                             toggle_row(ui, "Show the score", "Most games don't give out their score, so you keep it: with the keys below, or here", &mut d.show_score);
                             if d.show_score {
                                 toggle_row(ui, "Take the score from the game", "Counter-Strike 2, Dota 2 and League of Legends give Padloom the score themselves. Every other game uses the score you keep", &mut d.live_score);
