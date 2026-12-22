@@ -1,6 +1,8 @@
-// Cloudflare serves the website in site/ at padloom.app. The app itself is not built here.
+// Cloudflare serves the website in site/ at padloom.app, and worker/index.js answers /api/.
+// The app itself is not built here.
 {
   "name": "padloom-site",
+  "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./site" }
+  "assets": { "directory": "./site", "binding": "ASSETS", "run_worker_first": ["/api/*"] }
 }
