@@ -263,6 +263,16 @@ pub fn set(want: Option<(String, Activity)>) {
     }
 }
 
+/// The account as Discord writes it: its @username, never the display name (which anyone can
+/// share). Accounts still on the old kind of name keep their number.
+fn handle(user: &Value) -> String {
+    match (user["username"].as_str().filter(|n| !n.is_empty()), user["discriminator"].as_str()) {
+        (Some(name), Some(tag)) if tag != "0" && !tag.is_empty() => format!("{name}#{tag}"),
+        (Some(name), _) => format!("@{name}"),
+        (None, _) => user["global_name"].as_str().unwrap_or("your account").to_string(),
+    }
+}
+
 /// Opens Discord's pipe and says hello. Ok gives the account's name.
 fn connect(id: &str) -> Result<(std::fs::File, String), Link> {
     for n in 0..10 {
@@ -272,9 +282,7 @@ fn connect(id: &str) -> Result<(std::fs::File, String), Link> {
         }
         return match read_frame(&mut pipe) {
             Ok((1, v)) if v["evt"] == "READY" => {
-                let user = &v["data"]["user"];
-                let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("your account").to_string();
-                Ok((pipe, name))
+                Ok((pipe, handle(&v["data"]["user"])))
             }
             Ok((_, v)) => Err(Link::Refused(v["message"].as_str().or_else(|| v["data"]["message"].as_str()).unwrap_or("Discord refused the Application ID").to_string())),
             Err(_) => Err(Link::NoDiscord),
@@ -282,6 +290,9 @@ fn connect(id: &str) -> Result<(std::fs::File, String), Link> {
     }
     Err(Link::NoDiscord)
 }
+
+/// How often an unchanged status is sent again, which is also how soon a restarted Discord is noticed.
+const AGAIN_EVERY: Duration = Duration::from_secs(15);
 
 fn run() {
     let mut pipe: Option<(String, std::fs::File, String)> = None;
@@ -320,8 +331,13 @@ fn run() {
                 }
             }
         }
-        // Discord takes a few changes a minute and no more, so they are spaced out.
-        if sent.as_ref() == Some(&act) || last_send.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+        // Discord takes a few changes a minute and no more, so they are spaced out. A status that
+        // hasn't changed is still sent again now and then: when Discord restarts (it does to update
+        // itself) the pipe dies without a word, and writing to it is the only way to find out.
+        // Without this the status stayed gone until Padloom was restarted.
+        let since_send = last_send.map(|t| t.elapsed());
+        let unchanged = sent.as_ref() == Some(&act);
+        if since_send.is_some_and(|t| t < Duration::from_secs(4)) || (unchanged && since_send.is_some_and(|t| t < AGAIN_EVERY)) {
             continue;
         }
         let Some((_, f, user)) = pipe.as_mut() else { continue };
@@ -449,6 +465,14 @@ mod tests {
         let f = frame(1, &json!({ "a": 1 }));
         assert_eq!(&f[..8], &[1, 0, 0, 0, 7, 0, 0, 0]);
         assert_eq!(&f[8..], br#"{"a":1}"#);
+    }
+
+    #[test]
+    fn the_account_is_shown_by_its_username() {
+        assert_eq!(handle(&json!({ "username": "pad", "global_name": "Pad Loom", "discriminator": "0" })), "@pad");
+        assert_eq!(handle(&json!({ "username": "pad", "discriminator": "0042" })), "pad#0042");
+        assert_eq!(handle(&json!({ "global_name": "Pad Loom" })), "Pad Loom");
+        assert_eq!(handle(&json!({})), "your account");
     }
 
     #[test]
