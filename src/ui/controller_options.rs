@@ -209,26 +209,64 @@ impl App {
                 changed = true;
             }
             if let Some(colour) = &mut set.light {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for c in [[0x7C, 0x6C, 0xFF], [0x2E, 0x7B, 0xFF], [0x1F, 0xC8, 0xE0], [0x2E, 0xD0, 0x6E], [0xFF, 0xC0, 0x1E], [0xFF, 0x7A, 0x1E], [0xFF, 0x3B, 0x4E], [0xFF, 0x4D, 0xC4], [0xFF, 0xFF, 0xFF]] {
-                        let (r, resp) = ui.allocate_exact_size(vec2(CTL_H - 4.0, CTL_H - 4.0), egui::Sense::click());
-                        let fill = Color32::from_rgb(c[0], c[1], c[2]);
-                        ui.painter().circle_filled(r.center(), 10.0, fill);
-                        if *colour == c {
-                            ui.painter().circle_stroke(r.center(), 13.0, Stroke::new(2.0_f32, pal().text));
+                let fx = &mut set.light_fx;
+                // The light bar as it will look, running the effect with made-up button presses,
+                // sound and so on where the effect follows those.
+                let t = ui.input(|i| i.time);
+                let [r, g, b] = crate::lighting::colour_at(*colour, fx, t, &crate::lighting::Live::demo(t));
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::hover());
+                let strip = egui::Rect::from_center_size(bar.center(), vec2(bar.width().min(360.0), 8.0));
+                for (grow, alpha) in [(9.0, 14), (6.0, 26), (3.0, 48)] {
+                    ui.painter().rect_filled(strip.expand(grow), 4.0 + grow, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+                }
+                ui.painter().rect_filled(strip, 4.0, Color32::from_rgb(r, g, b));
+                if fx.mode != LightMode::Solid {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                }
+                setting_row(ui, "Effect", fx.mode.hint(), |ui| {
+                    egui::ComboBox::from_id_salt("light-effect").width(170.0).height(420.0).selected_text(tx(fx.mode.name())).show_ui(ui, |ui| {
+                        for mode in LightMode::ALL {
+                            changed |= ui.selectable_value(&mut fx.mode, mode, tx(mode.name())).on_hover_text(tx(mode.hint())).changed();
                         }
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            *colour = c;
-                            changed = true;
-                        }
-                    }
-                    changed |= ui.color_edit_button_srgb(colour).on_hover_text(tx("Any colour")).changed();
+                    });
+                });
+                if !fx.mode.own_colours() {
+                    setting_row(ui, "Colour", "Pick one, or click the square for any colour", |ui| changed |= colour_picks(ui, colour));
+                }
+                if fx.mode.two_colours() {
+                    setting_row(ui, "Second colour", "The colour the effect moves to", |ui| changed |= colour_picks(ui, &mut fx.second));
+                }
+                if fx.mode.has_speed() {
+                    setting_row(ui, "Speed", "How fast the effect runs", |ui| {
+                        changed |= ui.add(egui::Slider::new(&mut fx.speed, 1..=10)).changed();
+                    });
+                }
+                setting_row(ui, "Brightness", "How bright the light bar gets", |ui| {
+                    changed |= ui.add(egui::Slider::new(&mut fx.brightness, 10..=100).suffix("%")).changed();
                 });
             }
         });
         changed
     }
+}
+
+/// A row of ready colours and a square that opens any colour. Laid out from the right, as
+/// the controls of a setting row are. Returns whether the colour changed.
+fn colour_picks(ui: &mut egui::Ui, colour: &mut [u8; 3]) -> bool {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let mut changed = ui.color_edit_button_srgb(colour).on_hover_text(tx("Any colour")).changed();
+    for c in [[0xFF, 0xFF, 0xFF], [0xFF, 0x4D, 0xC4], [0xFF, 0x3B, 0x4E], [0xFF, 0x7A, 0x1E], [0xFF, 0xC0, 0x1E], [0x2E, 0xD0, 0x6E], [0x1F, 0xC8, 0xE0], [0x2E, 0x7B, 0xFF], [0x7C, 0x6C, 0xFF]] {
+        let (r, resp) = ui.allocate_exact_size(vec2(CTL_H - 6.0, CTL_H - 4.0), egui::Sense::click());
+        ui.painter().circle_filled(r.center(), 9.0, Color32::from_rgb(c[0], c[1], c[2]));
+        if *colour == c {
+            ui.painter().circle_stroke(r.center(), 12.0, Stroke::new(2.0_f32, pal().text));
+        }
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            *colour = c;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// The two rows that choose what L2 and R2 feel like. Returns whether either changed.

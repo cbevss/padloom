@@ -71,6 +71,34 @@ struct Pick {
 
 static PICK: std::sync::Mutex<Pick> = std::sync::Mutex::new(Pick { tex: None, theirs: false, zoom: 1, from: None });
 
+/// A wait between looks as people say it: "1.5 s", "45 s", "2 min", "2 min 30 s".
+fn every_text(secs: f32) -> String {
+    if secs < 10.0 {
+        return tf!("{} s", (secs * 2.0).round() / 2.0);
+    }
+    let whole = secs.round() as u32;
+    match (whole / 60, whole % 60) {
+        (0, s) => tf!("{s} s"),
+        (m, 0) => tf!("{m} min"),
+        (m, s) => tf!("{m} min {s} s"),
+    }
+}
+
+/// What someone typed for the wait, in seconds: "90", "45 s", "2 min", "2:30" or "2 min 30 s".
+fn every_secs(text: &str) -> Option<f64> {
+    let t = text.trim().to_lowercase().replace(',', ".");
+    if let Some((m, s)) = t.split_once(':') {
+        return Some(m.trim().parse::<f64>().ok()? * 60.0 + s.trim().parse::<f64>().ok()?);
+    }
+    let numbers: Vec<f64> = t.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|n| n.parse().ok()).collect();
+    match numbers[..] {
+        [n] if t.contains('m') => Some(n * 60.0),
+        [n] => Some(n),
+        [m, s] => Some(m * 60.0 + s),
+        _ => None,
+    }
+}
+
 /// Reading the score off the screen: a picture of the game to draw the two areas on, and what
 /// Padloom reads in them.
 fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: Option<&str>, snapshot: bool) {
@@ -98,8 +126,17 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
     let set: Vec<String> = d.score_areas.iter().filter(|a| a.mine.is_set() && a.theirs.is_set()).map(|a| a.game.clone()).collect();
-    if !set.is_empty() {
-        note(ui, tf!("Set up for: {}.", set.join(", ")), pal().faint);
+    // How often each game set up is looked at: a fast game every couple of seconds, a slow one
+    // far less often.
+    // A test picture of the page with no game set up shows the row with a made-up one.
+    let spot = Area { x: 0.4, y: 0.02, w: 0.05, h: 0.05 };
+    let mut made_up = [ScoreAreas { game: "Rocket League".into(), mine: spot, theirs: spot, every_secs: 45.0 }];
+    let games = if snapshot && set.is_empty() { &mut made_up[..] } else { &mut d.score_areas[..] };
+    for a in games.iter_mut().filter(|a| a.mine.is_set() && a.theirs.is_set()) {
+        setting_row(ui, &tf!("{}: check every", a.game), "How long Padloom waits between looks at the score. A new number is checked once more straight away before it counts", |ui| {
+            let slider = egui::Slider::new(&mut a.every_secs, ScoreAreas::EVERY).logarithmic(true).custom_formatter(|s, _| every_text(s as f32)).custom_parser(|t| every_secs(t));
+            ui.add(slider);
+        });
     }
     if let (Some(g), Some(s)) = (game, screenscore::current()) {
         note(ui, tf!("Reading from {g} now: you {}, them {}.", s[0], s[1]), pal().teal);
@@ -449,5 +486,23 @@ impl App {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_reads_as_people_say_it_and_back() {
+        crate::lang::set(crate::lang::Lang::English);
+        assert_eq!(every_text(1.5), "1.5 s");
+        assert_eq!(every_text(45.2), "45 s");
+        assert_eq!(every_text(120.0), "2 min");
+        assert_eq!(every_text(150.0), "2 min 30 s");
+        for (typed, secs) in [("90", 90.0), ("45 s", 45.0), ("1,5", 1.5), ("2 min", 120.0), ("2:30", 150.0), ("2 min 30 s", 150.0)] {
+            assert_eq!(every_secs(typed), Some(secs), "{typed}");
+        }
+        assert_eq!(every_secs("soon"), None);
     }
 }

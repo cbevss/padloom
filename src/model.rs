@@ -781,6 +781,155 @@ impl Default for TriggerCfg {
     }
 }
 
+/// What a light bar does with its colour.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LightMode {
+    #[default]
+    Solid,
+    Breathing,
+    Heartbeat,
+    Strobe,
+    Rainbow,
+    Shift,
+    Swap,
+    Disco,
+    Candle,
+    Fire,
+    Police,
+    Sparkle,
+    Storm,
+    Aurora,
+    Ocean,
+    Sunset,
+    Reactive,
+    Triggers,
+    Stick,
+    Music,
+    Screen,
+    Battery,
+}
+
+impl LightMode {
+    pub const ALL: [LightMode; 22] = [
+        LightMode::Solid,
+        LightMode::Breathing,
+        LightMode::Heartbeat,
+        LightMode::Strobe,
+        LightMode::Rainbow,
+        LightMode::Shift,
+        LightMode::Swap,
+        LightMode::Disco,
+        LightMode::Candle,
+        LightMode::Fire,
+        LightMode::Police,
+        LightMode::Sparkle,
+        LightMode::Storm,
+        LightMode::Aurora,
+        LightMode::Ocean,
+        LightMode::Sunset,
+        LightMode::Reactive,
+        LightMode::Triggers,
+        LightMode::Stick,
+        LightMode::Music,
+        LightMode::Screen,
+        LightMode::Battery,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LightMode::Solid => "Solid",
+            LightMode::Breathing => "Breathing",
+            LightMode::Heartbeat => "Heartbeat",
+            LightMode::Strobe => "Strobe",
+            LightMode::Rainbow => "Rainbow",
+            LightMode::Shift => "Colour shift",
+            LightMode::Swap => "Swap",
+            LightMode::Disco => "Disco",
+            LightMode::Candle => "Candle",
+            LightMode::Fire => "Fire",
+            LightMode::Police => "Police",
+            LightMode::Sparkle => "Sparkle",
+            LightMode::Storm => "Storm",
+            LightMode::Aurora => "Aurora",
+            LightMode::Ocean => "Ocean",
+            LightMode::Sunset => "Sunset",
+            LightMode::Reactive => "Reactive",
+            LightMode::Triggers => "Triggers",
+            LightMode::Stick => "Stick",
+            LightMode::Music => "Music",
+            LightMode::Screen => "Screen",
+            LightMode::Battery => "Battery level",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            LightMode::Solid => "One colour that stays put",
+            LightMode::Breathing => "Fades the colour in and out",
+            LightMode::Heartbeat => "Two quick beats, then a rest",
+            LightMode::Strobe => "Flashes the colour on and off, never more than three times a second",
+            LightMode::Rainbow => "Runs through every colour",
+            LightMode::Shift => "Drifts between the two colours",
+            LightMode::Swap => "Jumps between the two colours",
+            LightMode::Disco => "Jumps to a new colour on every beat",
+            LightMode::Candle => "Flickers like a flame in the colour you picked",
+            LightMode::Fire => "Reds, oranges and yellows that flicker",
+            LightMode::Police => "Red and blue flashes",
+            LightMode::Sparkle => "The colour, dimmed, with sparks of the second colour",
+            LightMode::Storm => "The colour, dimmed, with lightning now and then",
+            LightMode::Aurora => "Slow greens, blues and violets",
+            LightMode::Ocean => "Deep blue to aqua, like waves",
+            LightMode::Sunset => "Orange through pink to purple",
+            LightMode::Reactive => "Flashes the second colour whenever you press a button, then fades back",
+            LightMode::Triggers => "Moves towards the second colour the further you pull a trigger",
+            LightMode::Stick => "Point the left stick and the light takes the colour of that direction",
+            LightMode::Music => "Gets brighter with the sound your PC is playing",
+            LightMode::Screen => "Follows the colour of what is on your screen. Some games in exclusive fullscreen show as black",
+            LightMode::Battery => "Green when the controller is full, through yellow, to red when it is nearly empty",
+        }
+    }
+
+    /// Whether this one uses the second colour.
+    pub fn two_colours(self) -> bool {
+        matches!(self, LightMode::Shift | LightMode::Swap | LightMode::Sparkle | LightMode::Reactive | LightMode::Triggers)
+    }
+
+    /// Whether this one ignores the colour picked and brings its own.
+    pub fn own_colours(self) -> bool {
+        matches!(self, LightMode::Rainbow | LightMode::Disco | LightMode::Fire | LightMode::Police | LightMode::Aurora | LightMode::Ocean | LightMode::Sunset | LightMode::Screen | LightMode::Battery)
+    }
+
+    /// Whether speed means anything to it.
+    pub fn has_speed(self) -> bool {
+        !matches!(self, LightMode::Solid | LightMode::Triggers | LightMode::Stick | LightMode::Music | LightMode::Screen | LightMode::Battery)
+    }
+}
+
+/// A light bar effect: what it does, its second colour, how fast and how bright.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct LightFx {
+    pub mode: LightMode,
+    pub second: [u8; 3],
+    /// 1 (slowest) to 10.
+    pub speed: u8,
+    /// Per cent, 10 to 100.
+    pub brightness: u8,
+}
+
+impl Default for LightFx {
+    fn default() -> Self {
+        Self { mode: LightMode::Solid, second: [0xFF, 0x4D, 0xC4], speed: 5, brightness: 100 }
+    }
+}
+
+impl LightFx {
+    /// How many times faster than usual it runs: a quarter at speed 1, nearly six times at 10.
+    pub fn rate(&self) -> f32 {
+        2f32.powf((self.speed.clamp(1, 10) as f32 - 5.0) / 2.0)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Set {
@@ -800,6 +949,8 @@ pub struct Set {
     pub gyro: GyroCfg,
     /// The light bar's colour while this set is in use (PlayStation controllers). None leaves it alone.
     pub light: Option<[u8; 3]>,
+    /// What the light bar does with that colour.
+    pub light_fx: LightFx,
     /// DualSense trigger effects for this set, [L2, R2], in place of the ones on the Options tab.
     pub trigger_fx: Option<[TriggerFx; 2]>,
 }
@@ -847,6 +998,7 @@ impl Default for Set {
             key_pad: BTreeMap::new(),
             gyro: GyroCfg::default(),
             light: None,
+            light_fx: LightFx::default(),
             trigger_fx: None,
         }
     }
@@ -1529,12 +1681,25 @@ impl Area {
 }
 
 /// Where one game shows the two scores on screen.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct ScoreAreas {
     pub game: String,
     pub mine: Area,
     pub theirs: Area,
+    /// How many seconds pass between looks at the screen for this game.
+    pub every_secs: f32,
+}
+
+impl ScoreAreas {
+    /// The quickest and slowest it may be set to look, in seconds.
+    pub const EVERY: std::ops::RangeInclusive<f32> = 1.5..=600.0;
+}
+
+impl Default for ScoreAreas {
+    fn default() -> Self {
+        Self { game: String::new(), mine: Area::default(), theirs: Area::default(), every_secs: 1.5 }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

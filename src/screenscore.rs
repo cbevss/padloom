@@ -24,6 +24,7 @@ pub struct Still {
 }
 
 /// How often the screen is looked at while the game is in front.
+/// How soon a number just read is looked at again, to see it twice before it counts.
 const EVERY: Duration = Duration::from_millis(1500);
 /// How tall a number is made before it is read: small digits read badly.
 const READ_HEIGHT: usize = 72;
@@ -109,6 +110,7 @@ fn run() {
     let mut looked = Instant::now() - EVERY;
     // A score counts once it has been read the same twice running.
     let mut last: Option<[u32; 2]> = None;
+    let mut settled = true;
     let mut next_id = 1u64;
     loop {
         std::thread::sleep(Duration::from_millis(200));
@@ -131,17 +133,24 @@ fn run() {
         let want = lock(&WANT).clone();
         let Some(want) = want else {
             last = None;
+            settled = true;
             continue;
         };
-        if looked.elapsed() < EVERY || !crate::platform::foreground_is_game() {
+        // The game's own wait between looks; a number not yet seen twice is checked again sooner.
+        let wait = if settled { Duration::from_secs_f32(want.every_secs.clamp(*ScoreAreas::EVERY.start(), *ScoreAreas::EVERY.end())) } else { EVERY };
+        if looked.elapsed() < wait || !crate::platform::foreground_is_game() {
             continue;
         }
         looked = Instant::now();
         let Some(mon) = screen::monitor_in_front() else { continue };
         let read = [want.mine, want.theirs].map(|a| screen::grab(within(mon, a)).and_then(|s| reader.number(&s)));
-        let [Some(mine), Some(theirs)] = read else { continue };
+        let [Some(mine), Some(theirs)] = read else {
+            settled = true;
+            continue;
+        };
         let pair = [mine, theirs];
-        if last == Some(pair) {
+        settled = last == Some(pair);
+        if settled {
             let mut now = lock(&NOW);
             // Only if this game is still the one wanted.
             if lock(&WANT).as_ref().is_some_and(|w| w.game == want.game) {

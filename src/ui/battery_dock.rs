@@ -443,15 +443,19 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
     PanelParts { refresh, settings, toggle, reports }
 }
 
-/// A turning arrow: most of a circle with an arrowhead at its end, turned by `angle`.
+/// A turning arrow: most of a circle, clockwise, ending in a solid arrowhead that points the
+/// way it goes round. Turned by `angle`.
 fn refresh_icon(p: &egui::Painter, c: egui::Pos2, col: Color32, angle: f32) {
-    let r = 5.0;
-    let (from, sweep) = (-0.25_f32 + angle, 4.9_f32);
-    let pts: Vec<egui::Pos2> = (0..=24).map(|i| from + sweep * i as f32 / 24.0).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
+    let r = 5.2;
+    // It ends at the upper right, and starts a gap's width further round from there.
+    let end = -0.55_f32 + angle;
+    let sweep = 4.75_f32;
+    let pts: Vec<egui::Pos2> = (0..=28).map(|i| end - sweep + sweep * i as f32 / 28.0).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
     p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, col)));
-    let tip = c + vec2(from.cos(), from.sin()) * r;
-    let turned = |d: egui::Vec2| vec2(d.x * angle.cos() - d.y * angle.sin(), d.x * angle.sin() + d.y * angle.cos());
-    p.add(egui::Shape::line(vec![tip + turned(vec2(0.6, -4.2)), tip, tip + turned(vec2(-4.0, -1.0))], Stroke::new(1.6_f32, col)));
+    // The head sits on the end of the line: its base across the line, its point further round.
+    let (out, along) = (vec2(end.cos(), end.sin()), vec2(-end.sin(), end.cos()));
+    let base = c + out * r;
+    p.add(egui::Shape::convex_polygon(vec![base + out * 3.1, base + along * 3.9, base - out * 3.1], col, Stroke::NONE));
 }
 
 /// How tall the dock window is for this many devices, in points.

@@ -209,6 +209,7 @@ impl App {
                     // The picture shows the settings, not the edge of an empty card.
                     app.edit.sets[0].gyro.enabled = true;
                     app.edit.sets[0].light = Some([0x1F, 0xC8, 0xE0]);
+                    app.edit.sets[0].light_fx.mode = crate::model::LightMode::Shift;
                     app.edit.sets[0].trigger_fx = Some([TriggerFx::Off, TriggerFx::Click]);
                 }
             }
@@ -572,14 +573,17 @@ impl App {
             let mut target = None;
             let mut highlight = None;
             let nav = egui::ScrollArea::vertical().id_salt("nav-pages").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = GAP;
             // The highlight slides to the selected page; it's painted under the items afterwards.
             highlight = Some(ui.painter().add(egui::Shape::Noop));
-            // Rows close up when the window is short, so every page stays in reach without scrolling.
-            let n_pages: usize = sections.iter().map(|s| s.1.len()).sum();
-            #[allow(non_snake_case)]
-            let ROW_H = ((ui.available_height() - sections.len() as f32 * 30.0) / n_pages as f32 - 2.0).floor().clamp(22.0, 32.0);
-            for (name, pages) in sections {
+            // Rows keep their room whatever the window's height: a list too long for it scrolls,
+            // and sections shut to make it shorter.
+            const ROW_H: f32 = 36.0;
+            const GAP: f32 = 4.0;
+            for (n, (name, pages)) in sections.into_iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(6.0);
+                }
                 let shut = cfg.nav_shut.iter().any(|s| s == name);
                 let holds = pages.iter().any(|(p, _)| *p == self.page);
                 let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
@@ -617,13 +621,13 @@ impl App {
                     continue;
                 }
                 // The pages slide down from under the section's name, and back up under it.
-                let full = pages.len() as f32 * (ROW_H + 2.0);
-                let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), full * open - 2.0_f32.min(full * open)), egui::Sense::hover());
+                let full = pages.len() as f32 * (ROW_H + GAP);
+                let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), full * open - GAP.min(full * open)), egui::Sense::hover());
                 let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(space.min - vec2(0.0, full * (1.0 - open)), vec2(space.width(), full))));
                 rows.set_clip_rect(space.intersect(ui.clip_rect()));
-                rows.spacing_mut().item_spacing.y = 2.0;
-                // A guide line runs down the left of a section's pages.
-                ui.painter().with_clip_rect(space).vline(space.left() + 9.0, space.top() + 2.0..=space.bottom() - 2.0, Stroke::new(1.0_f32, pal().border.gamma_multiply(open)));
+                rows.spacing_mut().item_spacing.y = GAP;
+                // A guide line runs down the left of a section's pages, which hang off it.
+                ui.painter().with_clip_rect(space).vline(space.left() + 8.0, space.top() + 4.0..=space.bottom() - 4.0, Stroke::new(1.0_f32, pal().border.gamma_multiply(open)));
                 let ui = &mut rows;
             for &(page, label) in pages {
                 let row_h = ROW_H;
@@ -633,11 +637,11 @@ impl App {
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
                 let p = ui.painter();
                 if hover > 0.0 {
-                    p.rect_filled(rect, Rounding::same(8.0), pal().card.gamma_multiply(hover));
+                    p.rect_filled(rect, Rounding::same(10.0), pal().card.gamma_multiply(hover));
                 }
                 if sel {
                     // While its section slides, the highlight slides with the page's name.
-                    target = Some((rect, space, open));
+                    target = Some((page, rect, space, open));
                 }
                 if sel && open >= 1.0 {
                     // The page just opened is brought into view if the list has scrolled past it.
@@ -646,8 +650,8 @@ impl App {
                     }
                 }
                 let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) }.gamma_multiply(open);
-                nav_icon(p, rect.left_center() + vec2(17.0, 0.0), page, if sel { pal().accent.gamma_multiply(open) } else { ink });
-                p.text(rect.left_center() + vec2(35.0, 0.0), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
+                nav_icon(p, rect.left_center() + vec2(18.0, 0.0), page, if sel { pal().accent.gamma_multiply(open) } else { ink });
+                p.text(rect.left_center() + vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::new(13.5, semibold()), ink);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                     self.page = page;
                     self.page_changed = Some(Instant::now());
@@ -655,14 +659,17 @@ impl App {
             }
             }
             });
-            if let (Some((r, space, open)), Some(highlight)) = (target, highlight) {
+            if let (Some((shown, r, space, open)), Some(highlight)) = (target, highlight) {
                 // The highlight glides only when another page is picked: how far it still has to
                 // go eases to nothing. When the list itself moves, as a section above opens or
                 // shuts, it stays exactly on its page's name.
                 let id = egui::Id::new("nav-highlight");
                 let now = ui.input(|i| i.time);
                 let (of, last, mut from, mut since): (Option<Page>, f32, f32, f64) = ui.data(|d| d.get_temp(id)).unwrap_or((None, r.top(), 0.0, 0.0));
-                if of != Some(self.page) {
+                // `shown` is the page this rectangle belongs to. On the frame of a click on a page
+                // further down, that is still the page left behind, so going by the page now in
+                // view would start the glide from where it already is.
+                if of != Some(shown) {
                     (from, since) = (if of.is_some() { last - r.top() } else { 0.0 }, now);
                 }
                 let t = (((now - since) / 0.18) as f32).clamp(0.0, 1.0);
@@ -670,13 +677,19 @@ impl App {
                 if t < 1.0 {
                     ui.ctx().request_repaint();
                 }
-                ui.data_mut(|d| d.insert_temp(id, (Some(self.page), y, from, since)));
+                ui.data_mut(|d| d.insert_temp(id, (Some(shown), y, from, since)));
                 let whole = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
                 // Inside a section that is sliding, only the part of it that shows.
                 let hl = if open < 1.0 { whole.intersect(egui::Rect::from_x_y_ranges(whole.x_range(), space.y_range())) } else { whole };
                 let bar = egui::Rect::from_center_size(whole.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0)).intersect(hl);
                 // Only where it is inside the list: scrolled out of it, it must not show over the footer.
-                let shapes = if nav.inner_rect.contains_rect(hl) && hl.is_positive() { vec![egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi.gamma_multiply(open)), egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent.gamma_multiply(open))] } else { Vec::new() };
+                let shapes = if nav.inner_rect.contains_rect(hl) && hl.is_positive() { vec![
+                        // Raised off the side bar: a shadow under it, a lit edge round it.
+                        egui::Shape::rect_filled(hl.translate(vec2(0.0, 2.0)).expand(1.0), Rounding::same(11.0), Color32::from_black_alpha((if pal().light { 18.0 } else { 70.0 } * open) as u8)),
+                        egui::Shape::rect_filled(hl, Rounding::same(10.0), pal().card_hi.gamma_multiply(open)),
+                        egui::Shape::rect_stroke(hl, Rounding::same(10.0), Stroke::new(1.0_f32, pal().border.gamma_multiply(open))),
+                        egui::Shape::rect_filled(bar.translate(vec2(-1.5, 0.0)), Rounding::same(2.0), pal().accent.gamma_multiply(open)),
+                    ] } else { Vec::new() };
                 ui.painter().set(highlight, egui::Shape::Vec(shapes));
             }
             // Where the list runs on past its edge, it fades out there to say so.

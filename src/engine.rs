@@ -642,15 +642,11 @@ fn run(shared: Arc<Shared>) {
     let mut virt = Virtual::default();
     let mut kbm = crate::mapping::KbmRuntime::default();
     let mut hider = crate::hidhide::Hider::default();
-    let mut light_at = Instant::now() - Duration::from_secs(10);
-    // The colour the light bar was last set to, the set last named on screen, and which half of a low-battery pulse is showing.
-    let mut light_colour = [0u8; 3];
+    // The set last named on screen.
     let mut shown_set: Option<usize> = None;
-    let mut pulse_dim = false;
     let mut clip_score_on = false;
     let mut low = false;
     let mut low_checked = Instant::now();
-    let lighting = Arc::new(std::sync::atomic::AtomicBool::new(false));
     crate::hidhide::cleanup_stale();
 
     lock(&shared.status).running = true;
@@ -887,7 +883,7 @@ fn run(shared: Arc<Shared>) {
         test_until = test_until.filter(|t| now_i < *t);
         buzzes.retain(|_, (_, until)| now_i < *until);
         let mut haptic_pads: Vec<(u16, haptics::Output)> = Vec::new();
-        let mut set_light: Option<[u8; 3]> = None;
+        let mut set_light: Option<([u8; 3], crate::model::LightFx)> = None;
         crate::toast::set_enabled(config.notes);
         let switch_to = shared.switch_set.swap(u8::MAX, Ordering::AcqRel);
         for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
@@ -934,7 +930,10 @@ fn run(shared: Arc<Shared>) {
                     }
                     shown_set = Some(set_now);
                     if vendor == Some(SONY) {
-                        set_light = p.sets[set_now].light;
+                        set_light = p.sets[set_now].light.map(|c| (c, p.sets[set_now].light_fx));
+                        // For the effects that follow the buttons, triggers and stick.
+                        let pressed = prev_snap.is_some_and(|was| snap.buttons.iter().zip(was.buttons).any(|(now, before)| *now && !before));
+                        crate::lighting::feed(pressed, snap.triggers, snap.sticks[0]);
                     }
                     if let Some((side, slot)) = rt.radial_shown.filter(|_| mapped) {
                         let name = p.sets[set_now].sticks[side].radial_names[slot].trim();
@@ -1031,26 +1030,13 @@ fn run(shared: Arc<Shared>) {
         // ourselves every few seconds; that also catches a replug.
         // A set with a colour of its own lights it too, hidden or not. And while a controller's
         // battery is low the light pulses red, if that is wanted.
-        let colour = set_light.or(hiding.then_some(crate::lighting::COLOUR));
-        let since_light = now_i.duration_since(light_at);
+        let light = set_light.or(hiding.then_some((crate::lighting::COLOUR, crate::model::LightFx::default())));
         if now_i.duration_since(low_checked) >= Duration::from_secs(2) {
             low_checked = now_i;
             low = config.haptics.low_pulse && crate::battery::snapshot().devices.iter().any(|d| d.connected && d.kind == crate::battery::Kind::Gamepad && !d.charging() && d.percent().is_some_and(|p| p <= config.battery.low_at));
         }
-        let due = (low && since_light >= Duration::from_millis(700)) || since_light >= Duration::from_secs(3) || colour.is_some_and(|c| c != light_colour);
-        if let Some(c) = colour.or(low.then_some([0xFF, 0x30, 0x30])).filter(|_| due) {
-            if !lighting.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                light_at = now_i;
-                light_colour = c;
-                pulse_dim = low && !pulse_dim;
-                let send = if low { if pulse_dim { [0x30, 0x04, 0x04] } else { [0xFF, 0x30, 0x30] } } else { c };
-                let busy = lighting.clone();
-                std::thread::spawn(move || {
-                    crate::lighting::light_all(send);
-                    busy.store(false, std::sync::atomic::Ordering::Release);
-                });
-            }
-        }
+        let (base, fx) = light.unwrap_or_default();
+        crate::lighting::show((light.is_some() || low).then_some(crate::lighting::Show { base, fx, low }));
 
         if now_i.duration_since(publish) >= Duration::from_millis(15) {
             publish = now_i;
