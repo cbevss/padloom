@@ -1664,5 +1664,7 @@
 "Relógio",
 "Mostrar o relógio do jogo",
 "O tempo do relógio do próprio jogo ao lado do placar, e se é prorrogação. Lido da tela: desenhe uma caixa em volta do relógio abaixo",
-"Em qualquer linha: {game} é o jogo em execução, {score} o placar que o Padloom lê em \"Minha partida\" (\"3 – 1\"), {mine} e {theirs} os dois lados dele, {time} o relógio do jogo quando o Padloom o lê, {profile} seu perfil do Padloom."
+"Em qualquer linha: {game} é o jogo em execução, {score} o placar que o Padloom lê em \"Minha partida\" (\"3 – 1\"), {mine} e {theirs} os dois lados dele, {time} o relógio do jogo quando o Padloom o lê, {profile} seu perfil do Padloom.",
+"Relógio do jogo agora: {}",
+"Counter-Strike 2, Dota 2, League of Legends e Rocket League informam o placar ao Padloom, e Rocket League também o relógio. Os outros jogos são lidos da tela, abaixo"
 ]

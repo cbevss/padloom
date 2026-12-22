@@ -52,6 +52,9 @@ fn live_score_notes(ui: &mut egui::Ui) {
     if let Some(e) = listen_error {
         lines.push((tf!("Padloom {e}, so Counter-Strike 2 and Dota 2 can't reach it."), true));
     }
+    if let Some(c) = crate::livescore::current_clock() {
+        lines.push((tf!("Clock from the game now: {}", c.text()), false));
+    }
     if let Some(s) = crate::livescore::current() {
         lines.push((tf!("Score from the game now: {} to {}", s[0], s[1]), false));
     }
@@ -424,7 +427,7 @@ impl App {
         let score = crate::livescore::current().or_else(crate::screenscore::current);
         // The clock moves every second and Discord takes only so many changes: the one shown
         // is renewed every few seconds.
-        let read = crate::screenscore::current_clock();
+        let read = crate::livescore::current_clock().or_else(crate::screenscore::current_clock);
         if self.game_clock.as_ref().is_none_or(|(at, was)| read.is_none() || was.overtime != read.is_some_and(|c| c.overtime) || at.elapsed() >= std::time::Duration::from_secs(6)) {
             self.game_clock = read.map(|c| (std::time::Instant::now(), c));
         }
@@ -494,7 +497,7 @@ impl App {
                             toggle_row(ui, "Show how long you have played", "A clock that starts when the game does", &mut d.show_time);
                             toggle_row(ui, "Show the score", "Under the game's name. Nothing shows until Padloom has a score", &mut d.show_score);
                             if d.show_score {
-                                toggle_row(ui, "Take the score from the game", "Counter-Strike 2, Dota 2 and League of Legends give Padloom the score themselves. Every other game is read off the screen, below", &mut d.live_score);
+                                toggle_row(ui, "Take the score from the game", "Counter-Strike 2, Dota 2, League of Legends and Rocket League give Padloom the score themselves, Rocket League its clock too. Every other game is read off the screen, below", &mut d.live_score);
                                 if d.live_score {
                                     live_score_notes(ui);
                                 }
@@ -561,7 +564,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "How it will look");
                     ui.add_space(6.0);
-                    let vars = Vars { game: game.as_deref(), score: if snapshot { Some([3, 1]) } else { crate::livescore::current().or_else(crate::screenscore::current) }, score_line: crate::livescore::current_line(), clock: crate::screenscore::current_clock(), profile: &status.effective_profile };
+                    let vars = Vars { game: game.as_deref(), score: if snapshot { Some([3, 1]) } else { crate::livescore::current().or_else(crate::screenscore::current) }, score_line: crate::livescore::current_line(), clock: crate::livescore::current_clock().or_else(crate::screenscore::current_clock), profile: &status.effective_profile };
                     let shown = discord::activity(d, &vars).map(|x| x.1);
                     let title = if d.mode == PresenceMode::Game && !discord::PADLOOM_APP_ID.is_empty() { "Padloom" } else { "your application's name" };
                     let why_not = if discord::app_id(d).is_none() { "Add an Application ID to see it" } else { "Nothing shows until a game is running" };

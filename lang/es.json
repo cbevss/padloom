@@ -1664,5 +1664,7 @@
 "Reloj",
 "Mostrar el reloj del juego",
 "El tiempo del propio reloj del juego junto al marcador, y si hay prórroga. Se lee de la pantalla: dibuja un recuadro alrededor del reloj abajo",
-"En cualquier línea: {game} es el juego en ejecución, {score} el marcador que Padloom lee en \"Mi partida\" (\"3 – 1\"), {mine} y {theirs} sus dos lados, {time} el reloj del juego cuando Padloom lo lee, {profile} tu perfil de Padloom."
+"En cualquier línea: {game} es el juego en ejecución, {score} el marcador que Padloom lee en \"Mi partida\" (\"3 – 1\"), {mine} y {theirs} sus dos lados, {time} el reloj del juego cuando Padloom lo lee, {profile} tu perfil de Padloom.",
+"Reloj del juego ahora: {}",
+"Counter-Strike 2, Dota 2, League of Legends y Rocket League dan el marcador a Padloom, y Rocket League también su reloj. Los demás juegos se leen de la pantalla, abajo"
 ]

@@ -1664,5 +1664,7 @@
 "Clock",
 "Show the game's clock",
 "The time on the game's own clock beside the score, and whether it is overtime. Read off the screen: draw a box round the clock below",
-"In any line: {game} is the game running, {score} the score Padloom reads under \"My game\" (\"3 – 1\"), {mine} and {theirs} its two sides, {time} the game's clock where Padloom reads one, {profile} your Padloom profile."
+"In any line: {game} is the game running, {score} the score Padloom reads under \"My game\" (\"3 – 1\"), {mine} and {theirs} its two sides, {time} the game's clock where Padloom reads one, {profile} your Padloom profile.",
+"Clock from the game now: {}",
+"Counter-Strike 2, Dota 2, League of Legends and Rocket League give Padloom the score themselves, Rocket League its clock too. Every other game is read off the screen, below"
 ]

@@ -1664,5 +1664,7 @@
 "Uhr",
 "Spieluhr anzeigen",
 "Die Zeit der spieleigenen Uhr neben dem Spielstand und ob Verlängerung läuft. Wird vom Bildschirm gelesen: Ziehe unten einen Rahmen um die Uhr",
-"In jeder Zeile: {game} ist das laufende Spiel, {score} der Spielstand, den Padloom unter \"Mein Spiel\" liest (\"3 – 1\"), {mine} und {theirs} dessen beide Seiten, {time} die Spieluhr, wo Padloom eine liest, {profile} dein Padloom-Profil."
+"In jeder Zeile: {game} ist das laufende Spiel, {score} der Spielstand, den Padloom unter \"Mein Spiel\" liest (\"3 – 1\"), {mine} und {theirs} dessen beide Seiten, {time} die Spieluhr, wo Padloom eine liest, {profile} dein Padloom-Profil.",
+"Uhr vom Spiel: {}",
+"Counter-Strike 2, Dota 2, League of Legends und Rocket League liefern Padloom den Stand selbst, Rocket League auch seine Uhr. Alle anderen Spiele werden unten vom Bildschirm gelesen"
 ]

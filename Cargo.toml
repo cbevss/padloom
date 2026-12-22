@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "padloom"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Padloom - map game controllers to keyboard and mouse"
