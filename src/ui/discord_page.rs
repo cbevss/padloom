@@ -60,16 +60,130 @@ fn live_score_notes(ui: &mut egui::Ui) {
     }
 }
 
-/// A key to press, with its name.
-fn key_row(ui: &mut egui::Ui, name: &str, about: &str, slot: &mut Option<crate::scripts::Hotkey>, id: &str) {
+/// What is being drawn on the picture of the game.
+struct Pick {
+    tex: Option<(u64, egui::TextureHandle)>,
+    theirs: bool,
+    zoom: u8,
+    /// Where the box being drawn began, as shares of the picture.
+    from: Option<[f32; 2]>,
+}
+
+static PICK: std::sync::Mutex<Pick> = std::sync::Mutex::new(Pick { tex: None, theirs: false, zoom: 1, from: None });
+
+/// Reading the score off the screen: a picture of the game to draw the two areas on, and what
+/// Padloom reads in them.
+fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: Option<&str>, snapshot: bool) {
+    use crate::model::{Area, ScoreAreas};
+    use crate::screenscore;
+    let note = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(col)).wrap());
+    };
+    ui.add_space(6.0);
+    ui.label(RichText::new("Read the score off the screen").color(pal().text));
+    note(ui, "For every other game. Show Padloom where the game puts each team's number, and it reads them there every couple of seconds while the game is in front. It only looks at those two spots of the screen: the game isn't touched, and nothing is saved or sent.".into(), pal().faint);
+    if let Some(why) = screenscore::trouble() {
+        note(ui, why, pal().danger);
+    }
+    ui.add_space(4.0);
+    let left = screenscore::picture_in();
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(name).color(pal().text));
-            ui.label(RichText::new(about).size(11.5).color(pal().faint));
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| App::hotkey_chip(ui, egui::Id::new(("discord-key", id)), slot));
+        let text = left.map_or("Take a picture of the game in 5 seconds".to_string(), |s| format!("Taking the picture in {}…", s.ceil().max(1.0) as u32));
+        if ui.add_enabled(left.is_none() && !snapshot, primary_button(&text)).clicked() {
+            screenscore::take_picture_in(std::time::Duration::from_secs(5));
+        }
+        ui.label(RichText::new("Click, switch to the game, and have the score showing.").size(11.5).color(pal().faint));
     });
+    if left.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    let set: Vec<String> = d.score_areas.iter().filter(|a| a.mine.is_set() && a.theirs.is_set()).map(|a| a.game.clone()).collect();
+    if !set.is_empty() {
+        note(ui, format!("Set up for: {}.", set.join(", ")), pal().faint);
+    }
+    if let (Some(g), Some(s)) = (game, screenscore::current()) {
+        note(ui, format!("Reading from {g} now: you {}, them {}.", s[0], s[1]), pal().teal);
+    } else if let Some(g) = game.filter(|g| set.iter().any(|s| s == g)) {
+        note(ui, format!("Nothing read from {g} yet. It reads while the game is in front and the score is showing, and waits to see the same numbers twice."), pal().faint);
+    }
+    let Some(still) = screenscore::still() else { return };
+    let Some(pictured) = still.game.clone() else {
+        note(ui, "No game was running when that picture was taken. Start the game and take it again.".into(), pal().danger);
+        return;
+    };
+    let mut pick = PICK.lock().unwrap_or_else(|e| e.into_inner());
+    if pick.tex.as_ref().is_none_or(|t| t.0 != still.id) {
+        let image = egui::ColorImage::from_rgba_unmultiplied([still.shot.w, still.shot.h], &still.shot.rgba);
+        pick.tex = Some((still.id, ui.ctx().load_texture("score-picture", image, egui::TextureOptions::LINEAR)));
+    }
+    let at = match d.score_areas.iter().position(|a| a.game == pictured) {
+        Some(i) => i,
+        None => {
+            d.score_areas.push(ScoreAreas { game: pictured.clone(), ..Default::default() });
+            d.score_areas.len() - 1
+        }
+    };
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{pictured}: drag a box round")).color(pal().text));
+        segmented(ui, &mut pick.theirs, &[(false, "Your score"), (true, "Their score")]);
+        ui.add_space(10.0);
+        ui.label(RichText::new("Size").color(pal().muted));
+        segmented(ui, &mut pick.zoom, &[(1, "Fit"), (2, "2×"), (4, "4×")]);
+    });
+    note(ui, "Keep the box close round the digits with a little room, and leave out anything beside them. If the picture is black, set the game to borderless or windowed and take it again.".into(), pal().faint);
+    ui.add_space(4.0);
+    let wide = ui.available_width() * pick.zoom as f32;
+    let size = vec2(wide, wide * still.shot.h as f32 / still.shot.w.max(1) as f32);
+    let Some(tex) = pick.tex.as_ref().map(|t| t.1.id()) else { return };
+    egui::ScrollArea::both().id_salt("score-picture").max_height(380.0).drag_to_scroll(false).show(ui, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
+        let p = ui.painter_at(rect);
+        p.image(tex, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        let share = |pos: egui::Pos2| [((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0)];
+        if resp.drag_started() {
+            pick.from = resp.interact_pointer_pos().map(share);
+        }
+        if let (Some(a), Some(b)) = (pick.from, resp.interact_pointer_pos().map(share)) {
+            if resp.dragged() || resp.drag_stopped() {
+                let area = Area { x: a[0].min(b[0]), y: a[1].min(b[1]), w: (a[0] - b[0]).abs(), h: (a[1] - b[1]).abs() };
+                let slot = &mut d.score_areas[at];
+                *(if pick.theirs { &mut slot.theirs } else { &mut slot.mine }) = area;
+            }
+        }
+        if resp.drag_stopped() {
+            pick.from = None;
+        }
+        for (area, name, col) in [(d.score_areas[at].mine, "You", pal().teal), (d.score_areas[at].theirs, "Them", pal().face_y)] {
+            if area.is_set() {
+                let r = egui::Rect::from_min_size(rect.min + vec2(area.x * rect.width(), area.y * rect.height()), vec2(area.w * rect.width(), area.h * rect.height()));
+                p.rect_stroke(r, Rounding::same(2.0), Stroke::new(2.0_f32, col));
+                p.text(r.left_top() - vec2(0.0, 2.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::new(12.0, semibold()), col);
+            }
+        }
+    });
+    let areas = [d.score_areas[at].mine, d.score_areas[at].theirs];
+    if areas.iter().any(|a| a.is_set()) && pick.from.is_none() {
+        screenscore::check(areas);
+        match screenscore::checked(areas) {
+            Some(read) => {
+                let say = |set: bool, n: Option<u32>| match (set, n) {
+                    (false, _) => "no box yet".to_string(),
+                    (_, Some(n)) => n.to_string(),
+                    (_, None) => "no number found".to_string(),
+                };
+                let good = read.iter().all(|n| n.is_some());
+                note(ui, format!("In this picture Padloom reads: you {}, them {}.{}", say(areas[0].is_set(), read[0]), say(areas[1].is_set(), read[1]), if good { " If that's right, you're done." } else { "" }), if good { pal().teal } else { pal().face_y });
+            }
+            None => {
+                note(ui, "Reading…".into(), pal().faint);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+    if ui.add(ghost_button("Forget this game's boxes")).clicked() {
+        d.score_areas.remove(at);
+    }
 }
 
 /// How the status will look on Discord, near enough: the title, the picture, the lines, the
@@ -188,9 +302,11 @@ impl App {
             return;
         }
         let game = if cfg.discord.enabled { crate::platform::running_game() } else { None };
-        // The game's own score, where it gives one, comes before the one kept by hand.
+        // The game's own score, where it gives one, comes before the one read off the screen.
         crate::livescore::sync(cfg.discord.enabled && cfg.discord.live_score, game.as_deref());
-        let score = crate::livescore::current().unwrap_or_else(discord::score);
+        let wanted = cfg.discord.enabled && cfg.discord.show_score;
+        crate::screenscore::sync(game.as_deref().filter(|_| wanted).and_then(|g| cfg.discord.score_areas.iter().find(|a| a.game == g).cloned()));
+        let score = crate::livescore::current().or_else(crate::screenscore::current);
         discord::set(discord::activity(&cfg.discord, &Vars { game: game.as_deref(), score, score_line: crate::livescore::current_line(), profile: &status.effective_profile }));
     }
 
@@ -206,7 +322,8 @@ impl App {
                 demo.mode = PresenceMode::Custom;
                 demo.custom = crate::model::CustomPresence { kind: ActivityKind::Competing, details: "Ranked in {game}".into(), state: "Score {score}".into(), large_image: "https://example.com/me.png".into(), large_text: "Diamond II".into(), small_image: "https://example.com/rank.png".into(), buttons: [crate::model::PresenceButton { label: "Watch me live".into(), url: "https://twitch.tv/example".into() }, crate::model::PresenceButton { label: "My clips".into(), url: "https://youtube.com/@example".into() }], ..Default::default() };
             }
-            let d = if self.snapshot.is_some() { &mut demo } else { &mut cfg.discord };
+            let snapshot = self.snapshot.is_some();
+            let d = if snapshot { &mut demo } else { &mut cfg.discord };
             let game = if self.snapshot.is_some() { Some("Rocket League".to_string()) } else { crate::platform::running_game() };
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 card().show(ui, |ui| {
@@ -253,14 +370,14 @@ impl App {
                         PresenceMode::Game => {
                             toggle_row(ui, "Only while a game is running", "Off = shows \"Not in a game\" the rest of the time", &mut d.only_in_game);
                             toggle_row(ui, "Show how long you have played", "A clock that starts when the game does", &mut d.show_time);
-                            toggle_row(ui, "Show the score", "Most games don't give out their score, so you keep it: with the keys below, or here", &mut d.show_score);
+                            toggle_row(ui, "Show the score", "Under the game's name. Nothing shows until Padloom has a score", &mut d.show_score);
                             if d.show_score {
-                                toggle_row(ui, "Take the score from the game", "Counter-Strike 2, Dota 2 and League of Legends give Padloom the score themselves. Every other game uses the score you keep", &mut d.live_score);
+                                toggle_row(ui, "Take the score from the game", "Counter-Strike 2, Dota 2 and League of Legends give Padloom the score themselves. Every other game is read off the screen, below", &mut d.live_score);
                                 if d.live_score {
                                     live_score_notes(ui);
                                 }
                                 ui.add_space(6.0);
-                                for (name, about, colour) in [("Your team's colour", "For games with coloured teams: a square of it shows beside your score", &mut d.my_colour), ("Their team's colour", "The same, beside their score", &mut d.their_colour)] {
+                                for (name, about, colour) in [("Your team's colour", "For a score read off the screen: a square of it shows beside your number", &mut d.my_colour), ("Their team's colour", "The same, beside their score", &mut d.their_colour)] {
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 1.0;
@@ -273,27 +390,7 @@ impl App {
                                     });
                                     ui.add_space(4.0);
                                 }
-                                let score = discord::score();
-                                ui.horizontal(|ui| {
-                                    for (side, name) in [(0usize, "You"), (1, "Them")] {
-                                        ui.label(RichText::new(name).color(pal().muted));
-                                        if ui.add(ghost_button("−")).clicked() {
-                                            discord::bump(side, -1);
-                                        }
-                                        ui.label(RichText::new(score[side].to_string()).size(18.0).family(semibold()));
-                                        if ui.add(ghost_button("+")).clicked() {
-                                            discord::bump(side, 1);
-                                        }
-                                        ui.add_space(14.0);
-                                    }
-                                    if ui.add(ghost_button("Reset")).clicked() {
-                                        discord::reset_score();
-                                    }
-                                });
-                                ui.add_space(6.0);
-                                key_row(ui, "You scored", "A key that adds one to your side", &mut d.mine_key, "mine");
-                                key_row(ui, "They scored", "A key that adds one to their side", &mut d.theirs_key, "theirs");
-                                key_row(ui, "New match", "A key that sets both back to nothing", &mut d.reset_key, "reset");
+                                screen_score_rows(ui, d, game.as_deref(), snapshot);
                             }
                         }
                         PresenceMode::Custom => {
@@ -307,7 +404,7 @@ impl App {
                             ui.add_space(6.0);
                             field(ui, "First line", "At least two letters", &mut c.details, "Ranked in {game}");
                             field(ui, "Second line", "At least two letters", &mut c.state, "Score {score}");
-                            ui.label(RichText::new("In any line: {game} is the game running, {score} the score you keep under \"My game\" (\"3 – 1\"), {mine} and {theirs} its two sides, {profile} your Padloom profile.").size(11.5).color(pal().faint));
+                            ui.label(RichText::new("In any line: {game} is the game running, {score} the score Padloom reads under \"My game\" (\"3 – 1\"), {mine} and {theirs} its two sides, {profile} your Padloom profile.").size(11.5).color(pal().faint));
                             ui.add_space(8.0);
                             section_title(ui, "Pictures");
                             field(ui, "Large picture", "A link to a picture", &mut c.large_image, "https://… ending in .png, .jpg or .gif");
@@ -341,7 +438,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "How it will look");
                     ui.add_space(6.0);
-                    let vars = Vars { game: game.as_deref(), score: crate::livescore::current().unwrap_or_else(discord::score), score_line: crate::livescore::current_line(), profile: &status.effective_profile };
+                    let vars = Vars { game: game.as_deref(), score: if snapshot { Some([3, 1]) } else { crate::livescore::current().or_else(crate::screenscore::current) }, score_line: crate::livescore::current_line(), profile: &status.effective_profile };
                     let shown = discord::activity(d, &vars).map(|x| x.1);
                     let title = if d.mode == PresenceMode::Game && !discord::PADLOOM_APP_ID.is_empty() { "Padloom" } else { "your application's name" };
                     let why_not = if discord::app_id(d).is_none() { "Add an Application ID to see it" } else { "Nothing shows until a game is running" };

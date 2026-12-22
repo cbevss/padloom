@@ -643,6 +643,13 @@ fn run(shared: Arc<Shared>) {
     let mut kbm = crate::mapping::KbmRuntime::default();
     let mut hider = crate::hidhide::Hider::default();
     let mut light_at = Instant::now() - Duration::from_secs(10);
+    // The colour the light bar was last set to, the set last named on screen, and which half of a low-battery pulse is showing.
+    let mut light_colour = [0u8; 3];
+    let mut shown_set: Option<usize> = None;
+    let mut pulse_dim = false;
+    let mut clip_score_on = false;
+    let mut low = false;
+    let mut low_checked = Instant::now();
     let lighting = Arc::new(std::sync::atomic::AtomicBool::new(false));
     crate::hidhide::cleanup_stale();
 
@@ -763,14 +770,20 @@ fn run(shared: Arc<Shared>) {
             if switches.any() {
                 crate::kbm::observe();
             }
-            let score_keys = crate::discord::has_keys(&config.discord);
-            if score_keys {
+            // Clips: the recorder is told the settings, and its keys are looked at.
+            crate::clips::sync(&config.clips);
+            let clip_keys = crate::clips::has_keys(&config.clips);
+            if clip_keys {
                 crate::kbm::observe();
             }
             let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
             let inp = crate::scripts::Inputs { key: &key, pad: prev_snap };
-            if score_keys {
-                crate::discord::poll_keys(&config.discord, &inp, fg_padloom);
+            if clip_keys {
+                crate::clips::poll_keys(&config.clips, &inp, fg_padloom);
+            }
+            if config.clips.on_score || clip_score_on {
+                clip_score_on = config.clips.on_score;
+                crate::clips::watch_score(&config.clips, crate::livescore::current().or_else(crate::screenscore::current));
             }
             let (switched, flips) = switches.apply(profile, &inp, fg_padloom || !active);
             if !flips.is_empty() {
@@ -832,6 +845,13 @@ fn run(shared: Arc<Shared>) {
                 raw_pressed: p.input.pressed,
             });
         }
+        // Motion aiming: how far each PlayStation controller has turned, while a set that aims by it is there.
+        if profile.as_ref().is_some_and(|p| p.sets.iter().any(|s| s.gyro.enabled)) {
+            crate::motion::want();
+            for p in inputs.iter_mut().filter(|p| p.vendor == Some(SONY)) {
+                p.snap.gyro = p.product.map(crate::motion::take).unwrap_or_default();
+            }
+        }
         // The DualSense's mute button switches its orange light on and off, as it does on a PS5.
         crate::mutelight::pressed(inputs.iter().any(|p| p.vendor == Some(SONY) && p.product.is_some_and(|id| [0x0CE6, 0x0DF2].contains(&id)) && p.snap.buttons[Btn::Misc1.index()]));
         // Directly read controllers have no disconnect event, so let go of any that have gone.
@@ -867,6 +887,8 @@ fn run(shared: Arc<Shared>) {
         test_until = test_until.filter(|t| now_i < *t);
         buzzes.retain(|_, (_, until)| now_i < *until);
         let mut haptic_pads: Vec<(u16, haptics::Output)> = Vec::new();
+        let mut set_light: Option<[u8; 3]> = None;
+        crate::toast::set_enabled(config.notes);
         let switch_to = shared.switch_set.swap(u8::MAX, Ordering::AcqRel);
         for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
             let kind = ControllerKind::detect(vendor, product, &name);
@@ -900,6 +922,25 @@ fn run(shared: Arc<Shared>) {
                 if let Some(p) = &profile {
                     rt.tick(&snap, p, now, dt, &mut mux);
                     mapped = true;
+                }
+            }
+            // The first controller speaks for the screen and the light: a set switched to is named
+            // in a note, a radial menu shows what it points at, and the set's colour goes to the light bar.
+            if statuses.is_empty() {
+                if let Some(p) = &profile {
+                    let set_now = rt.current_set().min(p.sets.len().saturating_sub(1));
+                    if mapped && shown_set.is_some_and(|s| s != set_now) {
+                        crate::toast::show(&crate::model::set_title(&p.sets[set_now].name, set_now));
+                    }
+                    shown_set = Some(set_now);
+                    if vendor == Some(SONY) {
+                        set_light = p.sets[set_now].light;
+                    }
+                    if let Some((side, slot)) = rt.radial_shown.filter(|_| mapped) {
+                        let name = p.sets[set_now].sticks[side].radial_names[slot].trim();
+                        let way = ["Up", "Up right", "Right", "Down right", "Down", "Down left", "Left", "Up left"][slot];
+                        crate::toast::hold(if name.is_empty() { way } else { name });
+                    }
                 }
             }
             if config.virtual_pad {
@@ -983,13 +1024,27 @@ fn run(shared: Arc<Shared>) {
         hider.sync(hide_ids);
         // Hidden PlayStation controllers go dark (Steam and games can't light them), so light them
         // ourselves every few seconds; that also catches a replug.
-        if hiding && now_i.duration_since(light_at) >= Duration::from_secs(3) && !lighting.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            light_at = now_i;
-            let busy = lighting.clone();
-            std::thread::spawn(move || {
-                crate::lighting::light_all();
-                busy.store(false, std::sync::atomic::Ordering::Release);
-            });
+        // A set with a colour of its own lights it too, hidden or not. And while a controller's
+        // battery is low the light pulses red, if that is wanted.
+        let colour = set_light.or(hiding.then_some(crate::lighting::COLOUR));
+        let since_light = now_i.duration_since(light_at);
+        if now_i.duration_since(low_checked) >= Duration::from_secs(2) {
+            low_checked = now_i;
+            low = config.haptics.low_pulse && crate::battery::snapshot().devices.iter().any(|d| d.connected && d.kind == crate::battery::Kind::Gamepad && !d.charging() && d.percent().is_some_and(|p| p <= config.battery.low_at));
+        }
+        let due = (low && since_light >= Duration::from_millis(700)) || since_light >= Duration::from_secs(3) || colour.is_some_and(|c| c != light_colour);
+        if let Some(c) = colour.or(low.then_some([0xFF, 0x30, 0x30])).filter(|_| due) {
+            if !lighting.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                light_at = now_i;
+                light_colour = c;
+                pulse_dim = low && !pulse_dim;
+                let send = if low { if pulse_dim { [0x30, 0x04, 0x04] } else { [0xFF, 0x30, 0x30] } } else { c };
+                let busy = lighting.clone();
+                std::thread::spawn(move || {
+                    crate::lighting::light_all(send);
+                    busy.store(false, std::sync::atomic::Ordering::Release);
+                });
+            }
         }
 
         if now_i.duration_since(publish) >= Duration::from_millis(15) {

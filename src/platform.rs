@@ -551,6 +551,14 @@ pub fn open_script_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Scripts (*.luau;*.lua;*.py;*.js;*.mjs;*.ps1;*.mcfunction;*.cfg;*.txt)\0*.luau;*.lua;*.py;*.js;*.mjs;*.ps1;*.mcfunction;*.cfg;*.txt\0All files (*.*)\0*.*\0\0", "lua")
 }
 
+pub fn save_backup_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
+    file_dialog(true, owner, default_name, "Padloom backup (*.padloom-backup)\0*.padloom-backup\0\0", "padloom-backup")
+}
+
+pub fn open_backup_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Padloom backup (*.padloom-backup)\0*.padloom-backup\0All files (*.*)\0*.*\0\0", "padloom-backup")
+}
+
 pub fn save_padloom_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
     file_dialog(true, owner, default_name, "Padloom profile (*.padloom)\0*.padloom\0\0", "padloom")
 }

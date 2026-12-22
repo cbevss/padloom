@@ -178,6 +178,9 @@ enum Phase {
     Idle,
     Pending,
     Active { hold: bool },
+    /// Let go after one short press, waiting to see whether a second follows.
+    WaitDouble,
+    ActiveDouble,
 }
 
 /// One digital input (a button, a trigger stage or a stick direction) driving one binding.
@@ -194,6 +197,7 @@ pub struct VInput {
     turbo_clicks: u32,
     tap_release_at: Option<f64>,
     tap_actions: Vec<Action>,
+    double_until: f64,
 }
 
 const TAP_LENGTH: f64 = 0.04;
@@ -207,6 +211,7 @@ impl VInput {
         match (self.phase, &self.bound) {
             (Phase::Active { hold: true }, Some(b)) => &b.hold_actions,
             (Phase::Active { hold: false }, Some(b)) => &b.actions,
+            (Phase::ActiveDouble, Some(b)) => &b.double_actions,
             _ => &[],
         }
     }
@@ -246,11 +251,26 @@ impl VInput {
             }
         }
 
+        // No second press came: the first one was a tap after all.
+        if self.phase == Phase::WaitDouble && !pressed && now > self.double_until {
+            let acts = self.bound.as_ref().map(|b| b.actions.clone()).unwrap_or_default();
+            pulse_down(&acts, ctx, true);
+            self.tap_actions = acts;
+            self.tap_release_at = Some(now + TAP_LENGTH);
+            self.phase = Phase::Idle;
+        }
+
         if pressed && !self.pressed {
             self.pressed = true;
             self.since = now;
             self.flush_tap(ctx);
-            if self.toggled {
+            if self.phase == Phase::WaitDouble {
+                // The second press of a double-tap: its own actions, held for as long as it is.
+                self.phase = Phase::ActiveDouble;
+                self.turbo_down = true;
+                let acts = self.engaged_actions().to_vec();
+                pulse_down(&acts, ctx, true);
+            } else if self.toggled {
                 self.deactivate(ctx);
                 self.toggled = false;
                 self.bound = None;
@@ -259,7 +279,7 @@ impl VInput {
                 if b.toggle {
                     self.activate(false, now, ctx);
                     self.toggled = true;
-                } else if !b.hold_actions.is_empty() {
+                } else if !b.hold_actions.is_empty() || !b.double_actions.is_empty() {
                     self.phase = Phase::Pending;
                 } else {
                     self.activate(false, now, ctx);
@@ -268,6 +288,10 @@ impl VInput {
         } else if !pressed && self.pressed {
             self.pressed = false;
             match self.phase {
+                Phase::Pending if self.bound.as_ref().is_some_and(|b| !b.double_actions.is_empty()) => {
+                    self.phase = Phase::WaitDouble;
+                    self.double_until = now + self.bound.as_ref().map_or(250, |b| b.double_ms.clamp(80, 1000)) as f64 / 1000.0;
+                }
                 Phase::Pending => {
                     let acts = self.bound.as_ref().map(|b| b.actions.clone()).unwrap_or_default();
                     pulse_down(&acts, ctx, true);
@@ -275,13 +299,16 @@ impl VInput {
                     self.tap_release_at = Some(now + TAP_LENGTH);
                     self.phase = Phase::Idle;
                 }
-                Phase::Active { .. } if !self.toggled => self.deactivate(ctx),
+                Phase::Active { .. } | Phase::ActiveDouble if !self.toggled => self.deactivate(ctx),
                 _ => {}
             }
         } else if pressed && self.phase == Phase::Pending {
-            let hold_s = self.bound.as_ref().map(|b| b.hold_ms).unwrap_or(350) as f64 / 1000.0;
-            if now - self.since >= hold_s {
-                self.activate(true, now, ctx);
+            // With a hold action, holding past its time fires it. With only a double-tap action,
+            // holding past the double-tap's time is an ordinary press, so held keys still hold.
+            let has_hold = self.bound.as_ref().is_some_and(|b| !b.hold_actions.is_empty());
+            let wait = self.bound.as_ref().map(|b| if has_hold { b.hold_ms } else { b.double_ms.clamp(80, 1000) }).unwrap_or(350) as f64 / 1000.0;
+            if now - self.since >= wait {
+                self.activate(has_hold, now, ctx);
             }
         }
 
@@ -308,7 +335,7 @@ impl VInput {
 
     fn force_release<S: Sink>(&mut self, ctx: &mut Ctx<S>) {
         self.flush_tap(ctx);
-        if matches!(self.phase, Phase::Active { .. }) {
+        if matches!(self.phase, Phase::Active { .. } | Phase::ActiveDouble) {
             self.deactivate(ctx);
         }
         *self = VInput::default();
@@ -501,6 +528,9 @@ pub struct PadSnapshot {
     pub triggers: [f32; 2],
     /// [x, y] per stick, +y up.
     pub sticks: [[f32; 2]; 2],
+    /// How far the controller itself turned since the last look, in degrees: aiming up, turning
+    /// right, and rolling to the right. Zero for controllers with no motion sensor.
+    pub gyro: [f32; 3],
 }
 
 /// Keyboard and mouse rebinding: each bound key runs through the same press logic as a controller
@@ -596,6 +626,16 @@ pub struct PadRuntime {
     scroll_acc: [[f32; 2]; 2],
     ramp: [f32; 2],
     spring_active: [bool; 2],
+    /// Flick stick: where the stick pointed last (radians clockwise from up) while out at its
+    /// edge, and the turn still owed to the view with the time left to give it in.
+    flick_at: [Option<f32>; 2],
+    flick_owed: [(f32, f32); 2],
+    /// Radial: the slot each stick points at, and the slot being fired with when its press ends.
+    radial_at: [Option<usize>; 2],
+    radial_fire: [Option<(usize, f64)>; 2],
+    radials: [VInput; 2],
+    /// The radial slot a stick points at right now, for the on-screen note: (stick, slot).
+    pub radial_shown: Option<(usize, usize)>,
     fx: Vec<SetEffect>,
     /// Ignore stick dead zones (Settings → raw sticks).
     pub raw_sticks: bool,
@@ -686,8 +726,28 @@ impl PadRuntime {
                     let b = Some(binds[d]).filter(|b| !b.is_empty());
                     self.dirs[side][d].update(dirs[d], b, now, &mut ctx);
                 }
+                // Radial: pushing the stick out picks the slot it points at; letting it spring
+                // back fires that slot, as one short press.
+                if cfg.mode == StickMode::Radial {
+                    let (ux, uy, n) = radial(x, y, cfg.deadzone.max(0.3), cfg.outer);
+                    if n > 0.0 {
+                        let turn = ux.atan2(uy).rem_euclid(std::f32::consts::TAU);
+                        self.radial_at[side] = Some(((turn / (std::f32::consts::TAU / 8.0)).round() as usize) % 8);
+                    } else if let Some(slot) = self.radial_at[side].take() {
+                        self.radial_fire[side] = Some((slot, now + TAP_LENGTH));
+                    }
+                } else {
+                    self.radial_at[side] = None;
+                }
+                let firing = self.radial_fire[side].filter(|f| now < f.1);
+                if firing.is_none() {
+                    self.radial_fire[side] = None;
+                }
+                let bind = firing.map(|f| &cfg.radial[f.0]).filter(|b| !b.is_empty());
+                self.radials[side].update(bind.is_some(), bind, now, &mut ctx);
             }
         }
+        self.radial_shown = (0..2).find_map(|side| self.radial_at[side].map(|slot| (side, slot)));
 
         let mut move_x = 0.0f32;
         let mut move_y = 0.0f32;
@@ -741,7 +801,64 @@ impl PadRuntime {
                         self.spring_active[side] = false;
                     }
                 }
-                StickMode::Off | StickMode::Keys => {}
+                StickMode::Flick => {
+                    use std::f32::consts::{PI, TAU};
+                    // The stick counts as pushed from 85% out, and as let go under 70%.
+                    let raw = (x * x + y * y).sqrt();
+                    let out = if self.flick_at[side].is_some() { raw > 0.7 } else { raw > 0.85 };
+                    let turn_counts = cfg.flick_turn.clamp(200.0, 200_000.0);
+                    if out {
+                        let at = x.atan2(y);
+                        match self.flick_at[side] {
+                            // The flick itself: the whole way round to where the stick points, given over a tenth of a second.
+                            None => self.flick_owed[side] = (self.flick_owed[side].0 + at / TAU * turn_counts, 0.1),
+                            // Turning the stick round its edge turns the view by as much.
+                            Some(was) => {
+                                let d = (at - was + PI).rem_euclid(TAU) - PI;
+                                move_x += d / TAU * turn_counts;
+                            }
+                        }
+                        self.flick_at[side] = Some(at);
+                    } else {
+                        self.flick_at[side] = None;
+                    }
+                    let (owed, left) = self.flick_owed[side];
+                    if left > 0.0 {
+                        let step = owed * (dt / left).min(1.0);
+                        move_x += step;
+                        self.flick_owed[side] = (owed - step, (left - dt).max(0.0));
+                    }
+                }
+                StickMode::Off | StickMode::Keys | StickMode::Radial => {}
+            }
+        }
+        // Motion aiming: the controller's own turning moves the mouse.
+        let g = &set.gyro;
+        if g.enabled {
+            let held = match g.key {
+                GyroKey::LeftTrigger => snap.triggers[0] > 0.15,
+                GyroKey::RightTrigger => snap.triggers[1] > 0.15,
+                GyroKey::Button(b) => snap.buttons[b.index()],
+            };
+            let on = match g.when {
+                GyroWhen::Always => true,
+                GyroWhen::WhileHeld => held,
+                GyroWhen::UnlessHeld => !held,
+            };
+            if on && dt > 0.0 {
+                let [up, right, roll] = snap.gyro;
+                let side = match g.turn {
+                    GyroTurn::Yaw => right,
+                    GyroTurn::Roll => roll,
+                    GyroTurn::Both => right + roll,
+                };
+                // Slow turning is mostly shaky hands: it is damped, the more the slower it is.
+                let speed = (side * side + up * up).sqrt() / dt;
+                let steady = g.steady.clamp(0.0, 10.0);
+                let keep = if steady > 0.0 && speed < steady { speed / steady } else { 1.0 };
+                let k = g.sensitivity.clamp(1.0, 500.0) * keep;
+                move_x += side * k * if g.invert_x { -1.0 } else { 1.0 };
+                move_y += -up * k * g.vertical.clamp(0.0, 3.0) * if g.invert_y { -1.0 } else { 1.0 };
             }
         }
         self.mouse_acc[0] += move_x;
@@ -774,6 +891,7 @@ impl PadRuntime {
             let unbound = match c.mode {
                 StickMode::Off => true,
                 StickMode::Keys => [&c.up, &c.down, &c.left, &c.right].iter().all(|b| b.is_empty()),
+                StickMode::Radial => c.radial.iter().all(|b| b.is_empty()),
                 _ => false,
             };
             if unbound {
@@ -803,6 +921,10 @@ impl PadRuntime {
                 v.force_release(&mut ctx);
             }
         }
+        for v in self.radials.iter_mut() {
+            v.force_release(&mut ctx);
+        }
+        (self.radial_at, self.radial_fire, self.flick_at, self.flick_owed) = Default::default();
         self.sets.drop_temporary();
         self.mouse_acc = [0.0; 2];
         self.scroll_acc = [[0.0; 2]; 2];
@@ -1161,5 +1283,77 @@ mod tests {
         rt.release_all(&mut mux);
         assert_eq!(mux.held_keys(), 0);
         assert_eq!(mux.sink.log, vec!["+65", "-65"]);
+    }
+
+    #[test]
+    fn a_double_tap_has_its_own_action_and_one_tap_still_taps() {
+        let mut bind = key(65);
+        bind.double_actions = vec![Action::Key { vk: 66 }];
+        let p = profile_with(Btn::A, bind);
+        let (down, up) = (snap_btn(Btn::A, true), snap_btn(Btn::A, false));
+        // One short press: nothing until the wait for a second press runs out, then a tap.
+        let log = run(&p, &[(0.0, down), (0.05, up), (0.2, up), (0.31, up), (0.4, up)]);
+        assert_eq!(log, ["+65", "-65"]);
+        // Two short presses: the double-tap's key, down for as long as the second press is.
+        let log = run(&p, &[(0.0, down), (0.05, up), (0.15, down), (0.3, down), (0.35, up)]);
+        assert_eq!(log, ["+66", "-66"]);
+        // Held: it is the ordinary key, down until let go.
+        let log = run(&p, &[(0.0, down), (0.3, down), (0.5, down), (0.6, up)]);
+        assert_eq!(log, ["+65", "-65"]);
+    }
+
+    #[test]
+    fn a_flick_turns_to_where_the_stick_points_and_follows_it_round() {
+        let mut p = Profile::default();
+        p.sets[0].sticks[1].mode = StickMode::Flick;
+        p.sets[0].sticks[1].flick_turn = 8000.0;
+        let at = |x: f32, y: f32| PadSnapshot { sticks: [[0.0, 0.0], [x, y]], ..Default::default() };
+        let moved = |log: &[String]| log.iter().filter_map(|l| l.strip_prefix('m')).map(|l| l.split(',').next().unwrap().parse::<i32>().unwrap()).sum::<i32>();
+        // Straight right is a quarter turn: 2000 counts, given over the next tenth of a second.
+        let mut seq = vec![(0.0, at(0.0, 0.0))];
+        seq.extend((1..=40).map(|i| (i as f64 * 0.004, at(1.0, 0.0))));
+        let log = run(&p, &seq);
+        assert!((moved(&log) - 2000).abs() <= 2, "{}", moved(&log));
+        // Then round to straight down is another quarter turn, as the stick moves.
+        seq.extend((41..=80).map(|i| {
+            let a = std::f32::consts::FRAC_PI_2 * (1.0 + (i - 40) as f32 / 40.0);
+            (i as f64 * 0.004, at(a.sin(), a.cos()))
+        }));
+        let log = run(&p, &seq);
+        assert!((moved(&log) - 4000).abs() <= 3, "{}", moved(&log));
+        // Up is where you already look: no turn at all.
+        let log = run(&p, &[(0.0, at(0.0, 0.0)), (0.004, at(0.0, 1.0)), (0.2, at(0.0, 1.0))]);
+        assert_eq!(moved(&log), 0);
+    }
+
+    #[test]
+    fn motion_aims_only_while_its_button_is_held() {
+        let mut p = Profile::default();
+        p.sets[0].gyro = GyroCfg { enabled: true, sensitivity: 10.0, vertical: 0.5, steady: 0.0, ..Default::default() };
+        // A tenth of a degree a pass to the right and up, with and without the left trigger.
+        let turn = |lt: f32| PadSnapshot { triggers: [lt, 0.0], gyro: [0.1, 0.1, 0.0], ..Default::default() };
+        let seq: Vec<(f64, PadSnapshot)> = (0..100).map(|i| (i as f64 * 0.004, turn(1.0))).collect();
+        let log = run(&p, &seq);
+        let sum = |k: usize| log.iter().filter_map(|l| l.strip_prefix('m')).map(|l| l.split(',').nth(k).unwrap().parse::<i32>().unwrap()).sum::<i32>();
+        // Ten degrees right at ten counts a degree, and half that upwards (up is minus on screen).
+        assert!((sum(0) - 100).abs() <= 1 && (sum(1) + 50).abs() <= 1, "{} {}", sum(0), sum(1));
+        let seq: Vec<(f64, PadSnapshot)> = (0..100).map(|i| (i as f64 * 0.004, turn(0.0))).collect();
+        assert!(run(&p, &seq).is_empty());
+    }
+
+    #[test]
+    fn a_radial_menu_fires_what_the_stick_pointed_at_when_it_is_let_go() {
+        let mut p = Profile::default();
+        p.sets[0].sticks[0].mode = StickMode::Radial;
+        p.sets[0].sticks[0].radial[2] = key(70);
+        p.sets[0].sticks[0].radial[5] = key(71);
+        let at = |x: f32, y: f32| PadSnapshot { sticks: [[x, y], [0.0, 0.0]], ..Default::default() };
+        // Out to the right (slot 2) and back: one press of its key. Nothing while it is still out.
+        assert!(run(&p, &[(0.0, at(1.0, 0.0)), (0.1, at(1.0, 0.0))]).is_empty());
+        let log = run(&p, &[(0.0, at(1.0, 0.0)), (0.1, at(0.0, 0.0)), (0.2, at(0.0, 0.0))]);
+        assert_eq!(log, ["+70", "-70"]);
+        // Down and to the left is slot 5.
+        let log = run(&p, &[(0.0, at(-0.7, -0.7)), (0.1, at(0.0, 0.0)), (0.2, at(0.0, 0.0))]);
+        assert_eq!(log, ["+71", "-71"]);
     }
 }

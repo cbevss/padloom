@@ -1,11 +1,10 @@
 //! Discord Rich Presence: what shows under your name on Discord while Padloom runs. Either the
-//! game you are playing (with a score you keep), or a status of your own making.
+//! game you are playing (with its score), or a status of your own making.
 //!
 //! Padloom talks to the Discord app on this PC over its local pipe, and to nothing else. What
 //! shows as the title ("Playing ...") is the name of the Discord application whose ID is used.
 
 use crate::model::{ActivityKind, DiscordCfg, PresenceMode};
-use crate::scripts::{Hotkey, Inputs};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -38,7 +37,8 @@ pub struct Activity {
 /// What can be written into a line with braces: {game}, {score}, {mine}, {theirs}, {profile}.
 pub struct Vars<'a> {
     pub game: Option<&'a str>,
-    pub score: [u32; 2],
+    /// Yours, then theirs: from the game itself, or read off the screen. None until one is read.
+    pub score: Option<[u32; 2]>,
     /// The score as the game itself gives it, with its teams and their colours, when it does.
     pub score_line: Option<String>,
     pub profile: &'a str,
@@ -48,7 +48,7 @@ pub fn score_text(score: [u32; 2]) -> String {
     format!("{} \u{2013} {}", score[0], score[1])
 }
 
-/// The score kept by hand with each team's coloured square beside its number, yours first:
+/// A score read off the screen with each team's coloured square beside its number, yours first:
 /// "🟦 3 – 1 🟧". None when no colour is chosen.
 pub fn colour_line(cfg: &DiscordCfg, score: [u32; 2]) -> Option<String> {
     let (mine, theirs) = (cfg.my_colour.square(), cfg.their_colour.square());
@@ -59,7 +59,7 @@ pub fn colour_line(cfg: &DiscordCfg, score: [u32; 2]) -> Option<String> {
 }
 
 pub fn fill(text: &str, v: &Vars) -> String {
-    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &v.score_line.clone().unwrap_or_else(|| score_text(v.score))).replace("{mine}", &v.score[0].to_string()).replace("{theirs}", &v.score[1].to_string()).replace("{profile}", v.profile)
+    text.replace("{game}", v.game.unwrap_or("")).replace("{score}", &v.score_line.clone().unwrap_or_else(|| score_text(v.score.unwrap_or_default()))).replace("{mine}", &v.score.unwrap_or_default()[0].to_string()).replace("{theirs}", &v.score.unwrap_or_default()[1].to_string()).replace("{profile}", v.profile)
 }
 
 /// A line as Discord takes it: trimmed, no longer than `max`, and nothing at all under `min`.
@@ -97,7 +97,7 @@ pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Ac
                 kind: ActivityKind::Playing,
                 details: clip(&v.game.map_or("Not in a game".to_string(), |g| format!("Playing {g} with Padloom")), 2, 128),
                 state: if cfg.show_score && v.game.is_some() {
-                    Some(v.score_line.clone().or_else(|| colour_line(cfg, v.score)).unwrap_or_else(|| format!("Score: {}", score_text(v.score))))
+                    v.score_line.clone().or_else(|| v.score.map(|s| colour_line(cfg, s).unwrap_or_else(|| format!("Score: {}", score_text(s)))))
                 } else {
                     None
                 },
@@ -180,45 +180,6 @@ fn read_frame(pipe: &mut std::fs::File) -> std::io::Result<(u32, Value)> {
     let mut body = vec![0u8; len];
     pipe.read_exact(&mut body)?;
     Ok((op, serde_json::from_slice(&body).unwrap_or(Value::Null)))
-}
-
-// ---- The score, kept by hand ----
-
-static SCORE: Mutex<[u32; 2]> = Mutex::new([0, 0]);
-static KEYS_WAS: Mutex<[Option<bool>; 3]> = Mutex::new([None; 3]);
-
-pub fn score() -> [u32; 2] {
-    *SCORE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Adds to (or takes from) your side, 0, or theirs, 1.
-pub fn bump(side: usize, by: i32) {
-    let mut s = SCORE.lock().unwrap_or_else(|e| e.into_inner());
-    s[side] = (s[side] as i64 + by as i64).clamp(0, 9999) as u32;
-}
-
-pub fn reset_score() {
-    *SCORE.lock().unwrap_or_else(|e| e.into_inner()) = [0, 0];
-}
-
-pub fn has_keys(cfg: &DiscordCfg) -> bool {
-    cfg.enabled && (cfg.mine_key.is_some() || cfg.theirs_key.is_some() || cfg.reset_key.is_some())
-}
-
-/// The score keys, looked at by the engine on every pass. `quiet` presses nothing.
-pub fn poll_keys(cfg: &DiscordCfg, inp: &Inputs, quiet: bool) {
-    let mut was = KEYS_WAS.lock().unwrap_or_else(|e| e.into_inner());
-    let keys: [&Option<Hotkey>; 3] = [&cfg.mine_key, &cfg.theirs_key, &cfg.reset_key];
-    for (i, key) in keys.into_iter().enumerate() {
-        match key {
-            Some(k) if crate::scripts::just_pressed(k, inp, quiet, &mut was[i]) => match i {
-                0 | 1 => bump(i, 1),
-                _ => reset_score(),
-            },
-            Some(_) => {}
-            None => was[i] = None,
-        }
-    }
 }
 
 // ---- When the thing shown began ----
@@ -383,7 +344,7 @@ fn run() {
 /// For `--discord-test`: puts the game status up for a few seconds and says how Discord took it.
 pub fn test_run(secs: u64) -> String {
     let cfg = DiscordCfg { enabled: true, ..Default::default() };
-    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: [3, 1], score_line: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
+    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: Some([3, 1]), score_line: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
     set(Some(want));
     let mut seen = Vec::new();
     for _ in 0..secs * 2 {
@@ -406,7 +367,7 @@ mod tests {
     const ID: &str = "123456789012345678";
 
     fn vars(game: Option<&'static str>) -> Vars<'static> {
-        Vars { game, score: [3, 1], score_line: None, profile: "Desktop" }
+        Vars { game, score: Some([3, 1]), score_line: None, profile: "Desktop" }
     }
 
     fn game_cfg() -> DiscordCfg {
@@ -492,7 +453,7 @@ mod tests {
         assert_eq!(activity_at(&cfg, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1 \u{1F7E7}"));
         let one = DiscordCfg { their_colour: crate::model::TeamColour::None, ..cfg.clone() };
         assert_eq!(activity_at(&one, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1"));
-        // What the game itself says comes before anything kept by hand.
+        // What the game itself says comes before anything read off the screen.
         let live = Vars { score_line: Some("\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)".into()), ..vars(Some("Counter-Strike 2")) };
         assert_eq!(activity_at(&cfg, &live, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)"));
         assert_eq!(fill("Now {score}", &live), "Now \u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)");
@@ -507,15 +468,9 @@ mod tests {
     }
 
     #[test]
-    fn the_score_is_kept_by_hand() {
-        reset_score();
-        bump(0, 1);
-        bump(0, 1);
-        bump(1, 1);
-        bump(1, -5);
-        assert_eq!(score(), [2, 0]);
-        assert_eq!(score_text(score()), "2 \u{2013} 0");
-        reset_score();
-        assert_eq!(score(), [0, 0]);
+    fn no_score_line_shows_until_a_score_is_read() {
+        let unread = Vars { score: None, ..vars(Some("Rocket League")) };
+        assert_eq!(activity_at(&game_cfg(), &unread, 0).unwrap().1.state, None);
+        assert_eq!(fill("{mine} to {theirs}, {score}", &unread), "0 to 0, 0 \u{2013} 0");
     }
 }

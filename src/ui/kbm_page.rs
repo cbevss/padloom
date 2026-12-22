@@ -36,7 +36,7 @@ impl App {
         if full {
             return false;
         }
-        let plus = egui::Button::new(RichText::new("+").size(16.0).color(pal().muted)).min_size(vec2(32.0, 28.0)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
+        let plus = egui::Button::new(RichText::new("+").size(16.0).color(pal().muted)).min_size(vec2(32.0, CTL_H)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
         if !ui.add(plus).on_hover_text("Add a set").clicked() {
             return false;
         }
@@ -63,7 +63,7 @@ impl App {
             (None, Some(hk)) => RichText::new(hk.label()).color(pal().text),
             (None, None) => RichText::new("Set key").color(pal().muted),
         };
-        let chip = egui::Button::new(text).min_size(vec2(0.0, 26.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+        let chip = egui::Button::new(text).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
         if ui.add(chip).on_hover_text("Click, then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.").clicked() {
             pick = if pick.is_some() { None } else { Some((crate::scripts::Picker::default(), std::time::Instant::now())) };
         }
@@ -95,7 +95,7 @@ impl App {
             _ => format!("Set {}", i + 1),
         };
         ui.add_space(2.0);
-        let button = egui::Button::new("").min_size(vec2(32.0, 28.0)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
+        let button = egui::Button::new("").min_size(vec2(32.0, CTL_H)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
         let games = cfg.known_games.clone();
         let game_name = |exe: &str| games.iter().find(|g| g.0.eq_ignore_ascii_case(exe)).map_or_else(|| exe.to_string(), |g| g.1.clone());
         let row = if kbm { &mut cfg.kbm_row } else { &mut cfg.pad_row };
@@ -200,7 +200,7 @@ impl App {
         ui.painter().circle_stroke(c, 5.0, Stroke::new(2.0_f32, col));
         menu.response.on_hover_text(format!("Options for the {what}'s sets"));
         if self.shared.paused[which].load(std::sync::atomic::Ordering::Relaxed) {
-            let chip = egui::Button::new(RichText::new("Paused").color(pal().danger)).min_size(vec2(0.0, 28.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().danger)).rounding(Rounding::same(7.0));
+            let chip = egui::Button::new(RichText::new("Paused").color(pal().danger)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().danger)).rounding(Rounding::same(7.0));
             if ui.add(chip).on_hover_text("This row's rebinds are paused by the pause key. Click, or press the key again, to carry on.").clicked() {
                 self.shared.paused[which].store(false, std::sync::atomic::Ordering::Relaxed);
             }
@@ -227,11 +227,27 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for i in 0..shown {
                         let sel = self.kbm_set == i;
+                        let rename_id = egui::Id::new("kbm-set-rename");
+                        if ui.data(|d| d.get_temp::<usize>(rename_id)) == Some(i) {
+                            // Renaming in place: Enter or clicking away saves.
+                            let r = ui.add(egui::TextEdit::singleline(&mut self.edit.sets[i].kbm_name).hint_text(format!("Configuration {}", i + 1)).desired_width(130.0));
+                            changed |= r.changed();
+                            if !r.has_focus() && ui.data(|d| d.get_temp::<bool>(rename_id.with("focused")).unwrap_or(false)) {
+                                ui.data_mut(|d| {
+                                    d.remove::<usize>(rename_id);
+                                    d.remove::<bool>(rename_id.with("focused"));
+                                });
+                            } else if !r.has_focus() {
+                                r.request_focus();
+                                ui.data_mut(|d| d.insert_temp(rename_id.with("focused"), true));
+                            }
+                            continue;
+                        }
                         let s = &self.edit.sets[i];
-                        let label = format!("{}", i + 1);
+                        let label = crate::model::set_title(&s.kbm_name, i);
                         let col = if sel { pal().text } else if s.keys.is_empty() && s.key_pad.is_empty() { pal().faint } else { pal().muted };
                         let btn = egui::Button::new(RichText::new(label).family(semibold()).color(col))
-                            .min_size(vec2(32.0, 28.0))
+                            .min_size(vec2(32.0, CTL_H))
                             .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0_f32, if sel { pal().accent } else { pal().border }))
                             .rounding(Rounding::same(7.0));
@@ -239,15 +255,22 @@ impl App {
                         if live_set == i {
                             ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                         }
-                        let r = r.on_hover_text("Switch the keyboard and mouse to this set. These sets are the keyboard and mouse's own: the controller has its own row. Right-click the last one to remove it.");
+                        let r = r.on_hover_text("Switch the keyboard and mouse to this configuration. These are the keyboard and mouse's own: the controller has its own row. Double-click or right-click to rename it.");
+                        if r.double_clicked() {
+                            ui.data_mut(|d| d.insert_temp(rename_id, i));
+                        }
                         r.context_menu(|ui| {
+                            if ui.button("Rename").clicked() {
+                                ui.data_mut(|d| d.insert_temp(rename_id, i));
+                                ui.close_menu();
+                            }
                             if i + 1 == shown && shown > 1 {
                                 if ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and the keys bound in it").clicked() {
                                     remove_last = true;
                                     ui.close_menu();
                                 }
                             } else {
-                                ui.label(RichText::new(if shown > 1 { "Only the last set can be removed" } else { "The first set always stays" }).color(pal().faint));
+                                ui.label(RichText::new(if shown > 1 { "Only the last one can be removed" } else { "The first one always stays" }).color(pal().faint));
                             }
                         });
                         if r.clicked() {
@@ -281,18 +304,19 @@ impl App {
                 // The live keyboard and mouse.
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        section_title(ui, "Keyboard and mouse");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            segmented(ui, &mut cfg.kbm_view, &[(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Compact"), (KbmSize::Complete, "Full size")]);
-                        });
-                    });
+                    section_title(ui, "Keyboard and mouse");
                     ui.label(RichText::new("Keys light up as you press them, and the wheel lights at the top or bottom as you scroll. Click a key or mouse button to choose what it does. Outlined keys already do something in this set.").size(12.0).color(pal().muted));
                     // Which keyboard this is, which picture stands for it, and how it is shown.
                     crate::keyboards::start();
                     crate::keyboards::set_choice(&cfg.keyboard_pic);
+                    use crate::keyboards::KeyboardLook as Look;
+                    // Sizes are for Padloom's own drawing; a real keyboard's picture has the size it has.
+                    let sizes = cfg.keyboard_look == Look::Standard || crate::keyboards::shown().is_none();
+                    let roomy = ui.available_width() >= 780.0;
+                    let size_picker = |ui: &mut egui::Ui, view: &mut KbmSize| {
+                        segmented(ui, view, &[(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Compact"), (KbmSize::Complete, "Full size")]);
+                    };
                     ui.horizontal(|ui| {
-                        use crate::keyboards::KeyboardLook as Look;
                         let chosen = crate::keyboards::pic(&cfg.keyboard_pic);
                         let text = match (chosen, crate::keyboards::detected()) {
                             (Some(pic), _) => format!("Showing the {}.", pic.name),
@@ -301,9 +325,10 @@ impl App {
                             (None, None) => "No keyboard found yet. Pick yours to see it here.".to_string(),
                         };
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::keyboards::shown().is_some() {
-                                segmented(ui, &mut cfg.keyboard_look, &[(Look::Standard, "Standard"), (Look::Basic, "Basic"), (Look::Realistic, "Realistic")]);
+                            if sizes && roomy {
+                                size_picker(ui, &mut cfg.kbm_view);
                             }
+                            segmented(ui, &mut cfg.keyboard_look, &[(Look::Standard, "Standard"), (Look::Basic, "Basic"), (Look::Realistic, "Realistic")]);
                             let label = chosen.map_or("Automatic", |p| p.name);
                             egui::ComboBox::from_id_salt("keyboard-pic").width(230.0).height(320.0).selected_text(label).show_ui(ui, |ui| {
                                 if ui.selectable_label(chosen.is_none(), "Automatic").clicked() {
@@ -322,8 +347,13 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().muted)).truncate());
                         });
                         crate::keyboards::set_look(cfg.keyboard_look);
+                        crate::mice::set_look(cfg.keyboard_look);
                         crate::keyboards::set_choice(&cfg.keyboard_pic);
                     });
+                    // In a narrow window the sizes get a row of their own.
+                    if sizes && !roomy {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| size_picker(ui, &mut cfg.kbm_view));
+                    }
                     ui.add_space(6.0);
                     let w = ui.available_width();
                     let h = (w / kbm_overlay::aspect_page(cfg.kbm_view)).clamp(150.0, 360.0);
@@ -352,9 +382,6 @@ impl App {
                             report_link(ui, crate::report::Kind::Mouse);
                         }
                         ui.add_space(6.0);
-                        toggle_row(ui, "Mouse design", "Its own colours and markings. Off is plain grey. The overlay follows.", &mut cfg.mouse_design);
-                        crate::mice::set_design(cfg.mouse_design);
-                        ui.add_space(6.0);
                         let mut remove = None;
                         for vk in MOUSE_INPUTS {
                             let on = selected == Some(vk);
@@ -374,7 +401,7 @@ impl App {
                                 if ui.add(btn).clicked() {
                                     selected = Some(vk);
                                 }
-                                if what.is_some() && ui.add(egui::Button::new("✕").min_size(vec2(28.0, 28.0))).on_hover_text("Clear this bind").clicked() {
+                                if what.is_some() && ui.add(egui::Button::new("✕").min_size(vec2(28.0, CTL_H))).on_hover_text("Clear this bind").clicked() {
                                     remove = Some(vk);
                                 }
                             });
@@ -388,8 +415,8 @@ impl App {
                         // For keys that aren't on the picture (media keys, F13 and up).
                         if self.cap.is_capturing(add_id) {
                             let dots = ".".repeat(1 + (ui.input(|i| i.time) * 3.0) as usize % 3);
-                            ui.add(egui::Button::new(RichText::new(format!("Press a key or click{dots}")).color(pal().teal)).min_size(vec2(180.0, 28.0)).fill(pal().capture).stroke(Stroke::new(1.5_f32, pal().teal)));
-                        } else if ui.add(egui::Button::new("Find a key by pressing it").min_size(vec2(180.0, 28.0))).on_hover_text("Click, then press the key or mouse button, including ones not on the picture").clicked() {
+                            ui.add(egui::Button::new(RichText::new(format!("Press a key or click{dots}")).color(pal().teal)).min_size(vec2(180.0, CTL_H)).fill(pal().capture).stroke(Stroke::new(1.5_f32, pal().teal)));
+                        } else if ui.add(egui::Button::new("Find a key by pressing it").min_size(vec2(180.0, CTL_H))).on_hover_text("Click, then press the key or mouse button, including ones not on the picture").clicked() {
                             self.cap.start(add_id);
                         }
                     });

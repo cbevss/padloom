@@ -448,6 +448,9 @@ pub struct Binding {
     /// Fired instead of `actions` when the input is held longer than `hold_ms`.
     pub hold_actions: Vec<Action>,
     pub hold_ms: u32,
+    /// Fired instead of `actions` when the input is pressed twice within `double_ms`.
+    pub double_actions: Vec<Action>,
+    pub double_ms: u32,
     pub toggle: bool,
     /// Turbo: keeps pressing and releasing the actions while held (or while toggled on).
     pub turbo: bool,
@@ -475,6 +478,8 @@ impl Default for Binding {
             actions: Vec::new(),
             hold_actions: Vec::new(),
             hold_ms: 350,
+            double_actions: Vec::new(),
+            double_ms: 250,
             toggle: false,
             turbo: false,
             turbo_gap: true,
@@ -492,7 +497,7 @@ impl Default for Binding {
 
 impl Binding {
     pub fn is_empty(&self) -> bool {
-        self.actions.is_empty() && self.hold_actions.is_empty()
+        self.actions.is_empty() && self.hold_actions.is_empty() && self.double_actions.is_empty()
     }
 }
 
@@ -503,6 +508,76 @@ pub enum StickMode {
     Mouse,
     Scroll,
     Spring,
+    /// Flick stick: pointing the stick turns the view to face that way, and turning the stick
+    /// round its edge turns the view with it.
+    Flick,
+    /// A wheel of up to eight actions: point at one and let go.
+    Radial,
+}
+
+/// When motion aiming moves the mouse.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GyroWhen {
+    Always,
+    /// Only while the button is held (aim down sights, say).
+    WhileHeld,
+    /// Always, except while the button is held (to re-centre your hands).
+    UnlessHeld,
+}
+
+/// The button that switches motion aiming on or off while held.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GyroKey {
+    LeftTrigger,
+    RightTrigger,
+    Button(Btn),
+}
+
+impl GyroKey {
+    pub fn all() -> Vec<GyroKey> {
+        [GyroKey::LeftTrigger, GyroKey::RightTrigger].into_iter().chain(Btn::ALL.into_iter().map(GyroKey::Button)).collect()
+    }
+    pub fn label(self, kind: ControllerKind) -> String {
+        match self {
+            GyroKey::LeftTrigger => Element::Trigger(Side::Left).label(kind).to_string(),
+            GyroKey::RightTrigger => Element::Trigger(Side::Right).label(kind).to_string(),
+            GyroKey::Button(b) => kind.label(b).to_string(),
+        }
+    }
+}
+
+/// Which way you turn the controller to look left and right.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GyroTurn {
+    /// Turning it like a steering wheel lying flat: the natural one when held level.
+    Yaw,
+    /// Tilting it like a steering wheel held upright.
+    Roll,
+    Both,
+}
+
+/// Motion aiming: the controller's own turning moves the mouse. PlayStation controllers only.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct GyroCfg {
+    pub enabled: bool,
+    /// Mouse counts for each degree the controller turns.
+    pub sensitivity: f32,
+    /// Up and down, as a share of side to side.
+    pub vertical: f32,
+    pub when: GyroWhen,
+    pub key: GyroKey,
+    pub turn: GyroTurn,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    /// Turning slower than this many degrees a second is taken for shaky hands and damped.
+    pub steady: f32,
+}
+
+impl Default for GyroCfg {
+    fn default() -> Self {
+        Self { enabled: false, sensitivity: 30.0, vertical: 0.7, when: GyroWhen::WhileHeld, key: GyroKey::LeftTrigger, turn: GyroTurn::Yaw, invert_x: false, invert_y: false, steady: 1.0 }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -549,6 +624,11 @@ pub struct StickCfg {
     /// Wheel notches per second at full deflection.
     pub scroll_speed: f32,
     pub spring_radius: f32,
+    /// Flick stick: the mouse counts that turn your view once right round in the game.
+    pub flick_turn: f32,
+    /// Radial: what each of the eight directions does, clockwise from up, and what each is called.
+    pub radial: [Binding; 8],
+    pub radial_names: [String; 8],
     /// Advanced stick processing. Kept when switched off, so turning it back on restores it.
     pub adv: AdvStick,
 }
@@ -677,6 +757,9 @@ impl Default for StickCfg {
             invert_y: false,
             scroll_speed: 18.0,
             spring_radius: 300.0,
+            flick_turn: 8000.0,
+            radial: Default::default(),
+            radial_names: Default::default(),
             adv: AdvStick::default(),
         }
     }
@@ -701,7 +784,10 @@ impl Default for TriggerCfg {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Set {
+    /// The name given to this set on the controller's row; empty shows "Configuration 1" and so on.
     pub name: String,
+    /// The same on the keyboard and mouse's row, which is named apart.
+    pub kbm_name: String,
     pub buttons: BTreeMap<Btn, Binding>,
     pub triggers: [TriggerCfg; 2],
     pub sticks: [StickCfg; 2],
@@ -710,6 +796,10 @@ pub struct Set {
     /// Keys and mouse buttons that press a controller input: the key then does whatever that
     /// input is bound to in this set, or presses it on the virtual controller if nothing is.
     pub key_pad: BTreeMap<u16, PadTarget>,
+    /// Motion aiming in this set.
+    pub gyro: GyroCfg,
+    /// The light bar's colour while this set is in use (PlayStation controllers). None leaves it alone.
+    pub light: Option<[u8; 3]>,
 }
 
 /// A controller input a key can stand in for.
@@ -738,15 +828,23 @@ impl PadTarget {
     }
 }
 
+/// What a set is called until it is given a name: "Configuration 1", "Configuration 2"…
+pub fn set_title(name: &str, index: usize) -> String {
+    if name.trim().is_empty() { format!("Configuration {}", index + 1) } else { name.trim().to_string() }
+}
+
 impl Default for Set {
     fn default() -> Self {
         Self {
             name: String::new(),
+            kbm_name: String::new(),
             buttons: BTreeMap::new(),
             triggers: [TriggerCfg::default(), TriggerCfg::default()],
             sticks: [StickCfg::default(), StickCfg::default()],
             keys: BTreeMap::new(),
             key_pad: BTreeMap::new(),
+            gyro: GyroCfg::default(),
+            light: None,
         }
     }
 }
@@ -784,7 +882,7 @@ impl Set {
     /// Whether the controller's side of this set has anything in it.
     pub fn pad_used(&self) -> bool {
         let d = Set::default();
-        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks
+        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks || self.gyro != d.gyro || self.light.is_some()
     }
 
     /// Whether the keyboard and mouse's side has.
@@ -822,6 +920,7 @@ impl Profile {
             if let Some(s) = self.sets.get_mut(n - 1) {
                 s.keys.clear();
                 s.key_pad.clear();
+                s.kbm_name.clear();
             }
             self.kbm_set_count = n as u8 - 1;
         }
@@ -1012,13 +1111,16 @@ pub struct Config {
     pub overlay: OverlayCfg,
     /// How much keyboard the Keyboard & mouse page shows.
     pub kbm_view: KbmSize,
-    /// Draw mice with their own colours and markings, rather than as plain grey shapes.
-    pub mouse_design: bool,
     /// How the connected keyboard is shown on the Keyboard & mouse page; the overlay copies its keycaps.
     pub keyboard_look: crate::keyboards::KeyboardLook,
     /// The keyboard picture picked by hand (its slug); empty shows the connected keyboard's.
     pub keyboard_pic: String,
     pub battery: BatteryCfg,
+    /// The sections of the side bar that are shut, by name.
+    pub nav_shut: Vec<String>,
+    /// Notes on screen while you play: a clip saved, a configuration switched to.
+    pub notes: bool,
+    pub clips: ClipsCfg,
     pub discord: DiscordCfg,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
@@ -1054,11 +1156,13 @@ pub struct PadHaptics {
     /// DualSense trigger effects: [L2, R2].
     pub triggers: [TriggerFx; 2],
     pub trigger_level: Level,
+    /// Pulse the light bar red while the controller's battery is low.
+    pub low_pulse: bool,
 }
 
 impl Default for PadHaptics {
     fn default() -> Self {
-        Self { vibration: Level::Strong, triggers: [TriggerFx::Off; 2], trigger_level: Level::Medium }
+        Self { vibration: Level::Strong, triggers: [TriggerFx::Off; 2], trigger_level: Level::Medium, low_pulse: true }
     }
 }
 
@@ -1297,7 +1401,7 @@ impl TeamColour {
 /// What a Discord status is about.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PresenceMode {
-    /// The game being played, with a score kept by hand.
+    /// The game being played, with its score.
     #[default]
     Game,
     /// A status made up by the user.
@@ -1364,6 +1468,68 @@ impl Default for CustomPresence {
     }
 }
 
+/// How good a clip looks, against how big its file is.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ClipQuality {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+/// Clips: the game recorded as it is played, with the last stretch saved at a key press.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct ClipsCfg {
+    pub enabled: bool,
+    /// How much of the game a clip holds, in seconds.
+    pub seconds: u32,
+    pub fps: u32,
+    /// The tallest a clip is made, in dots; 0 keeps the screen's own size.
+    pub max_height: u32,
+    pub quality: ClipQuality,
+    /// Record what the PC plays, with the picture.
+    pub sound: bool,
+    /// Play Windows' sound when a clip is saved.
+    pub beep: bool,
+    pub save_key: Option<crate::scripts::Hotkey>,
+    /// Starts a recording of everything from then on, and ends it.
+    pub record_key: Option<crate::scripts::Hotkey>,
+    /// Save a clip by itself when your side of the score goes up.
+    pub on_score: bool,
+}
+
+impl Default for ClipsCfg {
+    fn default() -> Self {
+        Self { enabled: false, seconds: 30, fps: 60, max_height: 1080, on_score: false, quality: ClipQuality::Medium, sound: true, beep: true, save_key: None, record_key: None }
+    }
+}
+
+/// A part of the screen, as shares of its width and height, so it holds at any size of screen.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Area {
+    pub fn is_set(&self) -> bool {
+        self.w > 0.0 && self.h > 0.0
+    }
+}
+
+/// Where one game shows the two scores on screen.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct ScoreAreas {
+    pub game: String,
+    pub mine: Area,
+    pub theirs: Area,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct DiscordCfg {
@@ -1374,22 +1540,20 @@ pub struct DiscordCfg {
     pub show_score: bool,
     /// Take the score from the game itself where it offers one (see `livescore`).
     pub live_score: bool,
-    /// Each team's colour, for the score kept by hand: shown as a coloured square beside its number.
+    /// Where each game shows its score on screen, for Padloom to read it there (see `screenscore`).
+    pub score_areas: Vec<ScoreAreas>,
+    /// Each team's colour, for a score read off the screen: shown as a coloured square beside its number.
     pub my_colour: TeamColour,
     pub their_colour: TeamColour,
     /// Show nothing unless a game is running.
     pub only_in_game: bool,
     pub show_time: bool,
-    /// Keys that add one to your score, to theirs, and that set both back to nothing.
-    pub mine_key: Option<crate::scripts::Hotkey>,
-    pub theirs_key: Option<crate::scripts::Hotkey>,
-    pub reset_key: Option<crate::scripts::Hotkey>,
     pub custom: CustomPresence,
 }
 
 impl Default for DiscordCfg {
     fn default() -> Self {
-        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
+        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, score_areas: Vec::new(), custom: CustomPresence::default() }
     }
 }
 
@@ -1555,10 +1719,12 @@ impl Default for Config {
             check_updates: true,
             overlay: OverlayCfg::default(),
             kbm_view: KbmSize::Complete,
-            mouse_design: true,
             keyboard_look: Default::default(),
             keyboard_pic: String::new(),
             battery: BatteryCfg::default(),
+            nav_shut: Vec::new(),
+            notes: true,
+            clips: ClipsCfg::default(),
             discord: DiscordCfg::default(),
             theme: ThemeMode::Default,
             christmas_given: false,

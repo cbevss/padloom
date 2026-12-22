@@ -19,6 +19,11 @@ mod scripts;
 mod keys;
 mod lighting;
 mod livescore;
+mod backup;
+mod clips;
+mod motion;
+mod toast;
+mod screenscore;
 mod mice;
 mod mapping;
 mod model;
@@ -43,6 +48,18 @@ use std::time::{Duration, Instant};
 pub const APP_NAME: &str = "Padloom";
 
 /// Saves everything, stops the engine (which releases every held key) and exits.
+/// Stops everything and exits without writing settings out: for right after a backup has been
+/// restored, when what is in memory is the old state.
+pub fn exit_without_saving(shared: &Shared) -> ! {
+    output::cancel_all_and_wait(std::time::Duration::from_millis(300));
+    shared.stop.store(true, Ordering::Relaxed);
+    let t = Instant::now();
+    while shared.status().running && t.elapsed() < Duration::from_millis(800) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::process::exit(0)
+}
+
 pub fn shutdown_and_exit(shared: &Shared) -> ! {
     output::cancel_all_and_wait(std::time::Duration::from_millis(300));
     let profiles: Vec<_> = shared.profiles.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
@@ -86,8 +103,6 @@ fn main() -> eframe::Result<()> {
         let view = args.get(i + 2).cloned().unwrap_or_else(|| "controller".into());
         let mut cfg = model::Config::default();
         cfg.overlay.kbm = view.starts_with("overlay-kbm");
-        // PADLOOM_SNAPSHOT_PLAIN_MOUSE draws the mouse without its design.
-        cfg.mouse_design = std::env::var("PADLOOM_SNAPSHOT_PLAIN_MOUSE").is_err();
         cfg.overlay.kbm_size = match view.as_str() { "overlay-kbm-small" => model::KbmSize::Small, "overlay-kbm-gaming" => model::KbmSize::Gaming, _ => model::KbmSize::Full };
         // PADLOOM_SNAPSHOT_SKIN=name: that built-in controller skin, switched on.
         if let Ok(skin) = std::env::var("PADLOOM_SNAPSHOT_SKIN") {
@@ -178,7 +193,7 @@ fn main() -> eframe::Result<()> {
         let viewport = egui::ViewportBuilder::default()
             .with_title("Padloom snapshot")
             // PADLOOM_SNAPSHOT_HEIGHT makes the window taller, to capture long pages.
-            .with_inner_size([1280.0, std::env::var("PADLOOM_SNAPSHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(800.0)])
+            .with_inner_size([std::env::var("PADLOOM_SNAPSHOT_WIDTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1280.0), std::env::var("PADLOOM_SNAPSHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(800.0)])
             .with_position([-6000.0, 100.0])
             .with_active(false);
         let options = eframe::NativeOptions { viewport, ..Default::default() };
@@ -206,6 +221,66 @@ fn main() -> eframe::Result<()> {
     }
 
     // Puts the game status on Discord for a few seconds and prints how Discord answered.
+    if let Some(i) = args.iter().position(|a| a == "--read-score") {
+        // Dev aid: what the screen reader makes of part of a picture: file, then x y w h as shares.
+        let n = |k: usize, or: f32| args.get(i + 1 + k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(or);
+        let area = model::Area { x: n(1, 0.0), y: n(2, 0.0), w: n(3, 1.0), h: n(4, 1.0) };
+        println!("{}", screenscore::describe(args.get(i + 1).map_or("", |s| s), area));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--motion-test") {
+        // Dev aid: reads the controller's motion sensor for two seconds and says what it saw.
+        let mut seen = 0;
+        for _ in 0..20 {
+            motion::want();
+            std::thread::sleep(Duration::from_millis(100));
+            if let Some(s) = motion::speed() {
+                seen += 1;
+                println!("speed {:+.2} {:+.2} {:+.2} deg/s", s[0], s[1], s[2]);
+            }
+        }
+        println!("readings in {seen} of 20 looks");
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--note-test") {
+        // Dev aid: draws an on-screen note to a PNG; with PADLOOM_NOTE_SHOW also shows it for real.
+        let text = args.get(i + 2).cloned().unwrap_or_else(|| "Clip saved".into());
+        let (w, h, mut dots) = toast::render(&text, 1.5);
+        for d in dots.chunks_mut(4) {
+            d.swap(0, 2);
+        }
+        if let (Some(path), Some(img)) = (args.get(i + 1), image::RgbaImage::from_raw(w as u32, h as u32, dots)) {
+            let _ = img.save(path);
+        }
+        if std::env::var("PADLOOM_NOTE_SHOW").is_ok() {
+            toast::show(&text);
+            std::thread::sleep(Duration::from_secs(4));
+        }
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--clip-run") {
+        // Dev aid: runs the clip recorder as the app does for some seconds, saves a clip, and
+        // says what the recorder reported along the way. Needs a game in front.
+        let secs = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(10u64);
+        let cfg = model::ClipsCfg { enabled: true, seconds: 15, beep: false, ..Default::default() };
+        clips::sync(&cfg);
+        for _ in 0..secs {
+            std::thread::sleep(Duration::from_secs(1));
+            let s = clips::state();
+            println!("{:?} {:?} ready {:.1}s trouble {:?}", s.doing, s.game, s.ready, s.trouble);
+        }
+        clips::save();
+        std::thread::sleep(Duration::from_secs(2));
+        let s = clips::state();
+        println!("saved {:?} trouble {:?}", s.saved.map(|x| x.0), s.trouble);
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--clip-test") {
+        // Dev aid: records the screen for some seconds into a file and says how it went.
+        let secs = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+        println!("{}", clips::test_record(secs, std::path::Path::new(args.get(i + 2).map_or("clip-test.mp4", |s| s))));
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--live-score-paths") {
         // Dev aid: where each game's settings file would go. Writes nothing.
         println!("{}", livescore::describe());
@@ -317,7 +392,7 @@ fn main() -> eframe::Result<()> {
         .with_title(APP_NAME)
         .with_decorations(false)
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([1040.0, 640.0])
+        .with_min_inner_size([900.0, 580.0])
         .with_icon(egui::IconData { rgba: icon::render(icon_size), width: icon_size, height: icon_size });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
 

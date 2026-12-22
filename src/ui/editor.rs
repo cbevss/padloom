@@ -93,6 +93,10 @@ pub fn binding_summary(b: &Binding) -> String {
         let h = b.hold_actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
         s = if s.is_empty() { format!("Hold: {h}") } else { format!("{s} · hold: {h}") };
     }
+    if !b.double_actions.is_empty() {
+        let d = b.double_actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
+        s = if s.is_empty() { format!("Double-tap: {d}") } else { format!("{s} · double-tap: {d}") };
+    }
     let mut tags = Vec::new();
     if b.toggle {
         tags.push("toggle");
@@ -131,6 +135,8 @@ pub fn element_summary(set: &Set, e: Element) -> String {
                 StickMode::Mouse => format!("Mouse · {} · {:.0} px/s", c.curve.label(), c.sensitivity),
                 StickMode::Scroll => format!("Scroll · {:.0}/s", c.scroll_speed),
                 StickMode::Spring => format!("Spring · {:.0} px", c.spring_radius),
+                StickMode::Flick => format!("Flick stick · {:.0} a turn", c.flick_turn),
+                StickMode::Radial => format!("Radial menu · {} of 8 set", c.radial.iter().filter(|b| !b.is_empty()).count()),
             }
         }
     }
@@ -151,7 +157,7 @@ pub fn key_field(ui: &mut egui::Ui, cap: &mut Capture, vk: &mut u16, id: egui::I
         RichText::new(keys::name(*vk)).family(semibold())
     };
     let btn = egui::Button::new(text)
-        .min_size(vec2(150.0, 28.0))
+        .min_size(vec2(150.0, CTL_H))
         .fill(if capturing { pal().capture } else { pal().card })
         .stroke(if capturing { Stroke::new(1.5_f32, pal().teal) } else { Stroke::new(1.0_f32, pal().border) });
     let r = ui.add(btn).on_hover_text("Click, then press the key or mouse button to bind");
@@ -509,6 +515,12 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
         changed |= ui.add(egui::Slider::new(&mut b.hold_ms, 100..=2000).suffix(" ms")).changed();
         changed |= actions_editor(ui, cap, &mut b.hold_actions, id.with("hold"));
     });
+    let hdr = if b.double_actions.is_empty() { "Double-tap".to_string() } else { format!("Double-tap ({})", b.double_actions.len()) };
+    egui::CollapsingHeader::new(RichText::new(hdr).color(pal().muted)).id_salt(id.with("doublehdr")).default_open(!b.double_actions.is_empty()).show(ui, |ui| {
+        ui.label(RichText::new("Runs instead of the press actions when you press twice within the time below. With this set, one short press acts as it is let go, once Padloom knows no second press is coming; holding acts as before.").size(12.0).color(pal().muted));
+        changed |= ui.add(egui::Slider::new(&mut b.double_ms, 120..=600).suffix(" ms")).changed();
+        changed |= actions_editor(ui, cap, &mut b.double_actions, id.with("double"));
+    });
     changed
 }
 
@@ -543,7 +555,7 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
     changed |= segmented(
         ui,
         &mut cfg.mode,
-        &[(StickMode::Off, "Off"), (StickMode::Keys, "Keys"), (StickMode::Mouse, "Mouse"), (StickMode::Scroll, "Scroll"), (StickMode::Spring, "Spring")],
+        &[(StickMode::Off, "Off"), (StickMode::Keys, "Keys"), (StickMode::Mouse, "Mouse"), (StickMode::Scroll, "Scroll"), (StickMode::Spring, "Spring"), (StickMode::Flick, "Flick"), (StickMode::Radial, "Radial")],
     );
     ui.add_space(4.0);
     let xy = live.map(|s| s.sticks[side.idx()]).unwrap_or([0.0, 0.0]);
@@ -561,6 +573,9 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
                 changed |= ui.add(egui::Slider::new(&mut cfg.outer, lo..=1.0).max_decimals(2)).changed();
             }
             ui.label(RichText::new(format!("x {:+.2}   y {:+.2}", xy[0], xy[1])).monospace().color(pal().faint).size(12.0));
+            if !cfg.adv.enabled {
+                changed |= drift_test(ui, cfg, xy, live.is_some(), id.with("drift"));
+            }
         });
     });
     ui.add_space(6.0);
@@ -610,7 +625,7 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
                     }
                 }
             });
-            curve_plot(ui, cfg.curve);
+            curve_plot(ui, cfg.curve, mapping::radial(xy[0], xy[1], cfg.deadzone, cfg.outer).2);
             ui.label(RichText::new("Acceleration at full tilt").color(pal().muted).size(12.0));
             changed |= ui.add(egui::Slider::new(&mut cfg.accel, 0.0..=3.0).max_decimals(2).suffix("×")).changed();
             changed |= toggle_row(ui, "Invert Y", "", &mut cfg.invert_y);
@@ -636,11 +651,72 @@ pub fn stick_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut StickCfg, li
             changed |= ui.add(egui::Slider::new(&mut cfg.spring_radius, 20.0..=2000.0).suffix(" px").max_decimals(0)).changed();
             changed |= toggle_row(ui, "Invert Y", "", &mut cfg.invert_y);
         }
+        StickMode::Flick => {
+            ui.add(egui::Label::new(RichText::new("Point the stick and your view turns to face that way: up is where you already look, right is a quarter turn right, down is right round. Then turn the stick round its edge and the view turns with it. For shooters that take mouse aiming; use the other stick or motion aiming for small corrections.").size(12.0).color(pal().muted)).wrap());
+            ui.label(RichText::new("One full turn").color(pal().muted).size(12.0));
+            changed |= ui.add(egui::Slider::new(&mut cfg.flick_turn, 500.0..=40000.0).suffix(" counts").logarithmic(true).max_decimals(0)).changed();
+            ui.add(egui::Label::new(RichText::new("Set this so that pointing the stick straight down turns you exactly round in your game. If you turn too far, lower it; not far enough, raise it. It depends on the game's own mouse sensitivity.").size(12.0).color(pal().faint)).wrap());
+        }
+        StickMode::Radial => {
+            ui.add(egui::Label::new(RichText::new("Eight actions on one stick: push it towards one and let go, and that one is pressed once. While the stick is out, a note on screen names the one it points at (with In-game notes on, in Settings).").size(12.0).color(pal().muted)).wrap());
+            for (i, way) in ["Up", "Up right", "Right", "Down right", "Down", "Down left", "Left", "Up left"].into_iter().enumerate() {
+                let named = if cfg.radial_names[i].trim().is_empty() { String::new() } else { format!("{} · ", cfg.radial_names[i].trim()) };
+                let title = format!("{way}   {named}{}", binding_summary(&cfg.radial[i]));
+                egui::CollapsingHeader::new(title).id_salt(id.with(("radial", i))).show(ui, |ui| {
+                    changed |= ui.add(egui::TextEdit::singleline(&mut cfg.radial_names[i]).hint_text("What to call it on screen").desired_width(220.0)).changed();
+                    changed |= binding_editor(ui, cap, &mut cfg.radial[i], id.with(("radial", i, "b")));
+                });
+            }
+        }
     }
     changed
 }
 
-fn curve_plot(ui: &mut egui::Ui, c: Curve) {
+/// Measures how far a stick sits from its centre when nobody is touching it, and offers a dead
+/// zone that covers it.
+fn drift_test(ui: &mut egui::Ui, cfg: &mut StickCfg, xy: [f32; 2], connected: bool, id: egui::Id) -> bool {
+    let mut changed = false;
+    let mut run: Option<(f64, f32)> = ui.data(|d| d.get_temp(id));
+    let now = ui.input(|i| i.time);
+    let off = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
+    match run {
+        Some((started, worst)) if now - started < 3.0 => {
+            run = Some((started, worst.max(off)));
+            ui.label(RichText::new(format!("Keep your thumb off the stick… {:.0}", (3.0 - (now - started)).ceil())).size(12.0).color(pal().teal));
+            ui.ctx().request_repaint();
+        }
+        Some((_, worst)) => {
+            // A little over what was seen, so the stick's worst rest is still covered.
+            let want = ((worst + 0.03) * 100.0).ceil() / 100.0;
+            let verdict = if worst < 0.02 { "No drift to speak of".to_string() } else { format!("It rests up to {:.0}% off centre", worst * 100.0) };
+            ui.label(RichText::new(verdict).size(12.0).color(if worst < 0.08 { pal().teal } else { pal().face_y }));
+            ui.horizontal(|ui| {
+                if want.clamp(0.02, 0.6) != cfg.deadzone && ui.add(ghost_button(&format!("Set dead zone to {:.2}", want.clamp(0.02, 0.6)))).clicked() {
+                    cfg.deadzone = want.clamp(0.02, 0.6);
+                    cfg.outer = cfg.outer.max(cfg.deadzone + 0.05).min(1.0);
+                    changed = true;
+                    run = None;
+                }
+                if ui.add(ghost_button("Done")).clicked() {
+                    run = None;
+                }
+            });
+        }
+        None => {
+            if ui.add_enabled(connected, ghost_button("Test for drift")).on_hover_text("Let go of the stick, click, and wait three seconds: Padloom measures how far it rests from the centre and offers a dead zone that covers it").clicked() {
+                run = Some((now, 0.0));
+            }
+        }
+    }
+    ui.data_mut(|d| match run {
+        Some(r) => d.insert_temp(id, r),
+        None => d.remove::<(f64, f32)>(id),
+    });
+    changed
+}
+
+/// The response curve, with a dot where the stick is on it right now.
+fn curve_plot(ui: &mut egui::Ui, c: Curve, at: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(260.0), 70.0), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, Rounding::same(8.0), pal().inset);
@@ -651,6 +727,12 @@ fn curve_plot(ui: &mut egui::Ui, c: Curve) {
         })
         .collect();
     p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, pal().accent)));
+    if at > 0.0 {
+        let at = at.clamp(0.0, 1.0);
+        let dot = pos2(rect.left() + 8.0 + at * (rect.width() - 16.0), rect.bottom() - 8.0 - mapping::curve(c, at) * (rect.height() - 16.0));
+        p.vline(dot.x, rect.top() + 6.0..=rect.bottom() - 6.0, Stroke::new(1.0_f32, pal().border));
+        p.circle_filled(dot, 5.0, pal().teal);
+    }
 }
 
 pub fn trigger_editor(ui: &mut egui::Ui, cap: &mut Capture, cfg: &mut TriggerCfg, live: Option<&PadSnapshot>, side: Side, id: egui::Id) -> bool {

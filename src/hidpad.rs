@@ -69,7 +69,7 @@ impl Input {
 
 /// Product ID of a controller this module can read. The first-version DualShock 4 (05C4) is left out:
 /// Padloom's own virtual PS4 controller has the same ID.
-fn product(path: &str) -> Option<u16> {
+pub(crate) fn product(path: &str) -> Option<u16> {
     let p = path.to_ascii_lowercase();
     // USB paths say vid_054c&pid_0ce6; Bluetooth ones say vid&0002054c_pid&0ce6.
     if !p.contains("vid_054c") && !p.contains("vid&0002054c") {
@@ -123,6 +123,26 @@ fn parse(pid: u16, bluetooth: bool, r: &[u8]) -> Option<Input> {
         sticks: [[axis(d[0]), -axis(d[1])], [axis(d[2]), -axis(d[3])]],
         triggers: [lt as f32 / 255.0, rt as f32 / 255.0],
     })
+}
+
+/// How fast the controller is turning, read from the same reports: degrees a second aiming up,
+/// turning right, and rolling to the right. None for a report that carries no motion.
+pub(crate) fn gyro(pid: u16, bluetooth: bool, r: &[u8]) -> Option<[f32; 3]> {
+    let dualsense = pid != DS4_V2;
+    // Where the three speeds start: after the sticks, buttons and counters.
+    let at = match (*r.first()?, dualsense, bluetooth) {
+        (0x01, true, false) => 16,
+        (0x31, true, true) => 17,
+        (0x01, false, false) => 13,
+        (0x11, false, true) => 15,
+        _ => return None,
+    };
+    let d = r.get(at..at + 6)?;
+    let v = |i: usize| i16::from_le_bytes([d[i], d[i + 1]]) as f32;
+    // The sensor counts about 16.4 to a degree a second. It reads turning about the axis to the
+    // right (which aims up), the axis out of the top (which turns left) and the axis towards you.
+    const PER_DEGREE: f32 = 16.4;
+    Some([v(0) / PER_DEGREE, -v(2) / PER_DEGREE, -v(4) / PER_DEGREE])
 }
 
 /// A controller being read directly.
@@ -220,16 +240,23 @@ fn scan(weak: Weak<Mutex<State>>) {
     }
 }
 
-struct Handle(HANDLE);
+pub(crate) struct Handle(HANDLE);
 // A device handle can be used from any thread.
 unsafe impl Send for Handle {}
+impl Handle {
+    /// Waits for the next report. None once the controller has gone.
+    pub(crate) fn read(&self, buf: &mut [u8]) -> Option<usize> {
+        let mut n = 0u32;
+        (unsafe { ReadFile(self.0, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) } != 0).then_some(n as usize)
+    }
+}
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
     }
 }
 
-fn open(path: &str) -> Option<Handle> {
+pub(crate) fn open(path: &str) -> Option<Handle> {
     let wide: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(Some(0)).collect();
     let h = unsafe { CreateFileW(wide.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
     (h != INVALID_HANDLE_VALUE).then_some(Handle(h))

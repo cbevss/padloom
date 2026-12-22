@@ -55,7 +55,23 @@ impl App {
         if !is_padloom {
             return self.import_amgp_text(cfg, path, &text, &names);
         }
-        let mut file = match bundle::parse(&text) {
+        self.import_padloom_text(cfg, &text);
+    }
+
+    /// Imports a share code from the clipboard: a profile somebody copied as one line of text.
+    pub(super) fn import_code(&mut self, cfg: &mut Config) {
+        let pasted = platform::clipboard_text().unwrap_or_default();
+        match bundle::from_code(&pasted) {
+            Some(text) => self.import_padloom_text(cfg, &text),
+            None if pasted.trim().starts_with(bundle::CODE_PREFIX) => self.notify("That share code is damaged or cut short. Ask for it again.", true),
+            None => self.notify("Copy a share code first: it starts with padloom:", true),
+        }
+    }
+
+    /// Imports a profile from a .padloom file's text and makes it the active profile.
+    pub(super) fn import_padloom_text(&mut self, cfg: &mut Config, text: &str) {
+        let names = self.profile_names();
+        let mut file = match bundle::parse(text) {
             Ok(f) => f,
             Err(e) => return self.notify(e, true),
         };
@@ -238,7 +254,7 @@ impl App {
                             toggle_row(ui, "Saved macros it uses", &plural(used.len(), "macro", "macros"), &mut d.include.macros);
                         }
                         if setup > 0 {
-                            toggle_row(ui, "Button setup", &format!("{} from Set up buttons", plural(setup, "recorded button", "recorded buttons")), &mut d.include.button_setup);
+                            toggle_row(ui, "Button setup", &format!("{} this PC learnt for your controller", plural(setup, "button", "buttons")), &mut d.include.button_setup);
                         }
                         if rules > 0 {
                             toggle_row(ui, "Auto-switch rules", &plural(rules, "rule", "rules"), &mut d.include.auto_rules);
@@ -264,6 +280,14 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.add(primary_button("Export…")).clicked() {
                                 export = true;
+                            }
+                            if d.format == Format::Padloom && ui.add(ghost_button("Copy share code")).on_hover_text("One line of text to paste to a friend. They choose Paste code on the Profiles page").clicked() {
+                                let lib = self.shared.macros.lock().map(|m| m.clone()).unwrap_or_default();
+                                // A code is for somebody else: what this PC learnt and its own rules stay out.
+                                let inc = bundle::Include { macros: d.include.macros, button_setup: false, auto_rules: false };
+                                ui.ctx().copy_text(bundle::to_code(&bundle::export(&prof, &lib, cfg, inc, updater::current_version())));
+                                self.notify(format!("Copied a share code for {}", d.profile), false);
+                                close = true;
                             }
                             if ui.add(ghost_button("Cancel")).clicked() {
                                 close = true;

@@ -189,14 +189,9 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
     if let Some(d) = &design {
         super::designer::paint_design(ui, &ui.painter_at(rect), img, d, model);
     }
-    let click = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }).filter(|p| rect.contains(*p) && opts.slot == "main");
     for e in pictures::markable(model) {
         let Some(m) = pic.marks.get(&pictures::element_key(e)) else { continue };
         let (c, r) = spot(img, m);
-        if click.is_some_and(|pt| pt.distance(c) <= r.max(10.0)) {
-            // Clicking a part of the controller opens its settings.
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("picture-picked"), e));
-        }
         let a = element_active(set, snap, e);
         if let Element::Stick(s) = e {
             // Tilting only moves the cap; clicking (L3/R3) pushes it in slightly and lights it up.

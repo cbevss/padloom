@@ -10,12 +10,13 @@ mod kbm_page;
 mod battery_page;
 mod battery_dock;
 mod discord_page;
+mod clips_page;
 mod kbm_overlay;
 mod game_macros;
 mod macros;
 mod overlay;
 mod picture;
-mod setup;
+mod controller_options;
 mod chrome;
 mod theme;
 mod transfer;
@@ -35,12 +36,24 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use theme::*;
 
+/// The parts of the Controller page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PadTab {
+    /// What each button, stick and trigger does.
+    Buttons,
+    /// Motion aiming and the light bar, which each configuration sets for itself.
+    Motion,
+    /// Everything else about the controller.
+    Options,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Controller,
     Kbm,
     Battery,
     Discord,
+    Clips,
     Designer,
     Profiles,
     Macros,
@@ -98,7 +111,10 @@ pub struct App {
     intro_start: Option<Instant>,
     intro_done: bool,
     mac: macros::MacroUi,
-    setup: Option<setup::SetupWizard>,
+    /// Which part of the Controller page is showing.
+    pad_tab: PadTab,
+    /// A backup that was picked to restore, waiting for a yes.
+    restore: Option<crate::backup::Backup>,
     game_sel: usize,
     overlay_proc: overlay::OverlayProc,
     battery_dock: battery_dock::DockProc,
@@ -114,7 +130,7 @@ pub struct SnapshotJob {
     page: Page,
     selected: Element,
     frame: u32,
-    setup: bool,
+    options: bool,
     export: bool,
     /// Controller page without the settings popup.
     closed: bool,
@@ -137,15 +153,16 @@ impl SnapshotJob {
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
             "battery" => (Page::Battery, Element::Button(Btn::A)),
             "discord" => (Page::Discord, Element::Button(Btn::A)),
+            "clips" => (Page::Clips, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
-            "setup" => (Page::Controller, Element::Button(Btn::A)),
+            "controller-options" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
             "stick" | "stick-full" => (Page::Controller, Element::Stick(Side::Left)),
             "button" | "button-full" => (Page::Controller, Element::Button(Btn::A)),
             "trigger" => (Page::Controller, Element::Trigger(Side::Right)),
             _ => (Page::Controller, Element::Button(Btn::A)),
         };
-        Self { path, page, selected, frame: 0, setup: view == "setup", export: view == "export", closed: view == "controller", snapshot_extras: view.ends_with("-full") }
+        Self { path, page, selected, frame: 0, options: view == "controller-options", export: view == "export", closed: view == "controller" || view == "controller-options", snapshot_extras: view.ends_with("-full") }
     }
 }
 
@@ -173,7 +190,7 @@ impl App {
         if let Some(j) = &app.snapshot {
             app.page = j.page;
             app.selected = j.selected;
-            app.editor_open = j.page == Page::Controller && !j.setup && !j.closed;
+            app.editor_open = j.page == Page::Controller && !j.closed;
             if j.snapshot_extras {
                 let set = &mut app.edit.sets[0];
                 let mut b = set.buttons.get(&Btn::A).cloned().unwrap_or_default();
@@ -183,9 +200,13 @@ impl App {
                 set.sticks[0].adv.enabled = true;
                 set.sticks[0].mode = StickMode::Mouse;
             }
-            if j.setup {
-                let kind = app.shared.config().last_kind;
-                app.setup = Some(setup::SetupWizard::new(kind, Vec::new()));
+            if j.options {
+                app.pad_tab = if std::env::var("PADLOOM_SNAPSHOT_MOTION").is_ok() { PadTab::Motion } else { PadTab::Options };
+                if app.pad_tab == PadTab::Motion {
+                    // The picture shows the settings, not the edge of an empty card.
+                    app.edit.sets[0].gyro.enabled = true;
+                    app.edit.sets[0].light = Some([0x1F, 0xC8, 0xE0]);
+                }
             }
             if j.export {
                 app.export_dlg = Some(transfer::ExportDialog::new(&app.edit.name.clone()));
@@ -232,7 +253,8 @@ impl App {
             intro_start: None,
             intro_done: false,
             mac: macros::MacroUi::default(),
-            setup: None,
+            pad_tab: PadTab::Buttons,
+            restore: None,
             game_sel: 0,
             overlay_proc: overlay::OverlayProc::default(),
             battery_dock: battery_dock::DockProc::default(),
@@ -308,6 +330,16 @@ impl App {
         self.dirty_since = Some(Instant::now());
     }
 
+    /// Writes everything that is only in memory to its file, so a backup holds what is on screen.
+    fn save_everything(&mut self, cfg: &Config) {
+        self.dirty_since.get_or_insert_with(Instant::now);
+        self.flush_save(true);
+        let _ = storage::save_config(cfg);
+        if let Ok(m) = self.shared.macros.lock() {
+            let _ = storage::save_macros(&m);
+        }
+    }
+
     fn flush_save(&mut self, force: bool) {
         if let Some(t) = self.dirty_since {
             if force || t.elapsed() > Duration::from_millis(600) {
@@ -351,80 +383,187 @@ impl App {
                 let r = ui.cursor();
                 festive_lights(ui.painter(), egui::Rect::from_min_size(egui::pos2(r.left() + 4.0, r.top() + 4.0), vec2(ui.available_width() - 8.0, 16.0)));
             }
-            ui.add_space(26.0);
+            // In a short window the footer keeps to its two rows, so the pages get the room.
+            let short = ctx.screen_rect().height() < 700.0;
+            ui.add_space(if short { 10.0 } else { 26.0 });
             // Footer: its own panel sized to its contents, laid out top-down. It takes its room first, so
             // the update card is always on screen; the pages above share what is left. Everything in it must fit the
             // sidebar's width; anything wider would stretch the whole column and clip the edge.
             egui::TopBottomPanel::bottom("nav_footer").frame(egui::Frame::none()).show_separator_line(false).resizable(false).show_inside(ui, |ui| {
                 ui.set_max_width(ui.available_width());
-                card().inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                ui.add_space(8.0);
+                card().inner_margin(egui::Margin::same(0.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Mapping").family(semibold()));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            toggle(ui, &mut cfg.enabled);
-                        });
-                    });
-                    ui.add_space(2.0);
                     let (dot, text) = match status.pads.first() {
                         Some(p) if status.pads.len() > 1 => (pal().teal, format!("{} (+{})", crate::pictures::PictureModel::from_kind(p.kind, p.edge).label(), status.pads.len() - 1)),
                         Some(p) => (pal().teal, crate::pictures::PictureModel::from_kind(p.kind, p.edge).label().to_string()),
                         None => (pal().faint, "No controller".to_string()),
                     };
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(r.center(), 4.0, dot);
-                        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().muted)).truncate());
+                    // The controller, with a light that is lit while one is connected.
+                    egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 11.0, bottom: 9.0 }).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                            ui.painter().circle_filled(r.center(), 6.0, dot.gamma_multiply(0.22));
+                            ui.painter().circle_filled(r.center(), 3.5, dot);
+                            ui.add(egui::Label::new(RichText::new(text).size(12.5).family(semibold()).color(pal().text)).truncate());
+                        });
+                        if !short {
+                        ui.add_space(5.0);
+                        // The profile in use, as a tag that fills the row.
+                        let (tag, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::hover());
+                        let p = ui.painter_at(tag);
+                        p.rect_filled(tag, Rounding::same(6.0), pal().card_hi);
+                        p.text(tag.left_center() + vec2(9.0, 0.0), egui::Align2::LEFT_CENTER, "Profile", egui::FontId::proportional(11.5), pal().faint);
+                        let name = p.layout_no_wrap(status.effective_profile.clone(), egui::FontId::new(12.0, semibold()), pal().text);
+                        let room = tag.width() - 62.0;
+                        let at = egui::pos2(tag.right() - 9.0 - name.size().x.min(room), tag.center().y - name.size().y / 2.0);
+                        p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(tag.right() - 9.0 - room, tag.top()), tag.max)).galley(at, name, pal().text);
+                        }
+                        if let Some(m) = &status.auto_matched {
+                            ui.add_space(3.0);
+                            ui.add(egui::Label::new(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(pal().teal)).truncate());
+                        }
+                        if let Some(e) = &status.error {
+                            ui.add_space(3.0);
+                            ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
+                        }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Profile").size(12.0).color(pal().faint));
-                        ui.add(egui::Label::new(RichText::new(&status.effective_profile).size(12.0)).truncate());
+                    let line = ui.cursor();
+                    ui.painter().hline(line.left()..=line.left() + ui.available_width(), line.top(), Stroke::new(1.0_f32, pal().border));
+                    // The one switch for everything Padloom maps.
+                    egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: 9.0 }).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(RichText::new("Mapping").size(12.5).family(semibold()));
+                                ui.label(RichText::new(if cfg.enabled { "On" } else { "Paused" }).size(11.0).color(if cfg.enabled { pal().teal } else { pal().faint }));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                toggle(ui, &mut cfg.enabled);
+                            });
+                        });
                     });
-                    if let Some(m) = &status.auto_matched {
-                        ui.add(egui::Label::new(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(pal().teal)).truncate());
-                    }
-                    if let Some(e) = &status.error {
-                        ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
-                    }
                 });
             });
 
-            // The highlight slides to the selected page; it's painted under the items afterwards.
-            let highlight = ui.painter().add(egui::Shape::Noop);
+            // The pages, in sections that slide open and shut. A section's name is a button like the
+            // pages are; which ones are shut is remembered.
+            let sections: [(&str, &[(Page, &str)]); 5] = [
+                ("Devices", &[(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery")]),
+                ("Automation", &[(Page::Profiles, "Profiles"), (Page::AutoSwitch, "Auto-switch"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution")]),
+                ("Appearance", &[(Page::Designer, "Designer"), (Page::Overlay, "Overlay")]),
+                ("Sharing", &[(Page::Discord, "Discord"), (Page::Clips, "Clips")]),
+                ("Padloom", &[(Page::Settings, "Settings")]),
+            ];
             let mut target = None;
-            let pages = [(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery"), (Page::Discord, "Discord"), (Page::Designer, "Designer"), (Page::Profiles, "Profiles"), (Page::Macros, "Macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution"), (Page::GameMacros, "Game macros"), (Page::Overlay, "Overlay"), (Page::AutoSwitch, "Auto-switch"), (Page::Settings, "Settings")];
-            // Rows close up when the window is short, so every page stays in reach.
-            let row_h = ((ui.available_height() + ui.spacing().item_spacing.y) / pages.len() as f32 - ui.spacing().item_spacing.y).floor().clamp(22.0, 36.0);
-            for (page, label) in pages {
+            let mut highlight = None;
+            let nav = egui::ScrollArea::vertical().id_salt("nav-pages").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            // The highlight slides to the selected page; it's painted under the items afterwards.
+            highlight = Some(ui.painter().add(egui::Shape::Noop));
+            // Rows close up when the window is short, so every page stays in reach without scrolling.
+            let n_pages: usize = sections.iter().map(|s| s.1.len()).sum();
+            #[allow(non_snake_case)]
+            let ROW_H = ((ui.available_height() - sections.len() as f32 * 30.0) / n_pages as f32 - 2.0).floor().clamp(22.0, 32.0);
+            for (name, pages) in sections {
+                let shut = cfg.nav_shut.iter().any(|s| s == name);
+                let holds = pages.iter().any(|(p, _)| *p == self.page);
+                let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
+                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+                let open = ui.ctx().animate_bool_with_time(egui::Id::new(("nav-open", name)), !shut, 0.2);
+                let open = open * open * (3.0 - 2.0 * open);
+                {
+                    let p = ui.painter();
+                    if hover > 0.0 {
+                        p.rect_filled(head, Rounding::same(8.0), pal().card.gamma_multiply(hover));
+                    }
+                    // A shut section that holds the page in view says so with the accent.
+                    // The section holding the page in view is named in the text colour; the rest are quiet.
+                    let ink = if holds { pal().text } else { lerp_color(pal().faint, pal().text, hover) };
+                    let mut title = egui::text::LayoutJob::default();
+                    title.append(&name.to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::new(10.5, semibold()), color: ink, extra_letter_spacing: 1.2, ..Default::default() });
+                    let title = p.layout_job(title);
+                    p.galley(egui::pos2(head.left() + 6.0, head.center().y - title.size().y / 2.0), title, ink);
+                    // The logo in grey, which turns once round as the section opens, and back as it shuts.
+                    // It is the logo's two linked rings, drawn here so they stay sharp this small.
+                    let c = head.right_center() - vec2(14.0, 0.0);
+                    let arm = egui::emath::Rot2::from_angle(open * std::f32::consts::TAU) * vec2(2.9, 0.0);
+                    let grey = Stroke::new(1.6_f32, lerp_color(pal().faint, pal().muted, (open + hover).min(1.0)));
+                    p.circle_stroke(c - arm, 4.3, grey);
+                    p.circle_stroke(c + arm, 4.3, grey);
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if shut {
+                        cfg.nav_shut.retain(|s| s != name);
+                    } else {
+                        cfg.nav_shut.push(name.to_string());
+                    }
+                }
+                if open <= 0.0 {
+                    continue;
+                }
+                // The pages slide down from under the section's name, and back up under it.
+                let full = pages.len() as f32 * (ROW_H + 2.0);
+                let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), full * open - 2.0_f32.min(full * open)), egui::Sense::hover());
+                let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(space.min - vec2(0.0, full * (1.0 - open)), vec2(space.width(), full))));
+                rows.set_clip_rect(space.intersect(ui.clip_rect()));
+                rows.spacing_mut().item_spacing.y = 2.0;
+                // A guide line runs down the left of a section's pages.
+                ui.painter().with_clip_rect(space).vline(space.left() + 9.0, space.top() + 2.0..=space.bottom() - 2.0, Stroke::new(1.0_f32, pal().border.gamma_multiply(open)));
+                let ui = &mut rows;
+            for &(page, label) in pages {
+                let row_h = ROW_H;
                 let sel = self.page == page;
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
+                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), if open >= 1.0 { egui::Sense::click() } else { egui::Sense::hover() });
+                let rect = egui::Rect::from_min_max(row.min + vec2(18.0, 0.0), row.max);
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !sel, 0.12);
                 let p = ui.painter();
                 if hover > 0.0 {
                     p.rect_filled(rect, Rounding::same(8.0), pal().card.gamma_multiply(hover));
                 }
-                if sel {
+                if sel && open >= 1.0 {
                     target = Some(rect);
+                    // The page just opened is brought into view if the list has scrolled past it.
+                    if self.page_changed.is_some() {
+                        ui.scroll_to_rect(row, None);
+                    }
                 }
-                let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) };
-                nav_icon(p, rect.left_center() + vec2(18.0, 0.0), page, if sel { pal().accent } else { ink });
-                p.text(rect.left_center() + vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
+                let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) }.gamma_multiply(open);
+                nav_icon(p, rect.left_center() + vec2(17.0, 0.0), page, if sel { pal().accent.gamma_multiply(open) } else { ink });
+                p.text(rect.left_center() + vec2(35.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                     self.page = page;
                     self.page_changed = Some(Instant::now());
                 }
             }
-            if let Some(r) = target {
+            }
+            });
+            if let (Some(r), Some(highlight)) = (target, highlight) {
                 let y = ui.ctx().animate_value_with_time(egui::Id::new("nav-highlight"), r.top(), 0.18);
                 let hl = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
                 let bar = egui::Rect::from_center_size(hl.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0));
-                ui.painter().set(
-                    highlight,
-                    egui::Shape::Vec(vec![
-                        egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi),
-                        egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent),
-                    ]),
-                );
+                // Only where it is inside the list: scrolled out of it, it must not show over the footer.
+                let shapes = if nav.inner_rect.contains_rect(hl) { vec![egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi), egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent)] } else { Vec::new() };
+                ui.painter().set(highlight, egui::Shape::Vec(shapes));
+            }
+            // Where the list runs on past its edge, it fades out there to say so.
+            let fade = |top: bool| {
+                let r = nav.inner_rect;
+                let (near, far) = if top { (r.top(), r.top() + 18.0) } else { (r.bottom(), r.bottom() - 18.0) };
+                let mut mesh = egui::Mesh::default();
+                let (solid, clear) = (pal().sidebar, pal().sidebar.gamma_multiply(0.0));
+                for (x, y, c) in [(r.left(), near, solid), (r.right(), near, solid), (r.right(), far, clear), (r.left(), far, clear)] {
+                    mesh.colored_vertex(egui::pos2(x, y), c);
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                ui.painter().add(egui::Shape::mesh(mesh));
+            };
+            if nav.state.offset.y > 1.0 {
+                fade(true);
+            }
+            if nav.content_size.y - nav.state.offset.y - nav.inner_rect.height() > 1.0 {
+                fade(false);
             }
 
         });
@@ -574,24 +713,9 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, title: &str, cfg: &mut Config) {
-        ui.horizontal(|ui| {
-            ui.heading(title);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let names = self.profile_names();
-                let mut pick = None;
-                egui::ComboBox::from_id_salt("active_profile").width(190.0).selected_text(RichText::new(&cfg.active_profile).family(semibold())).show_ui(ui, |ui| {
-                    for n in &names {
-                        if ui.selectable_label(*n == cfg.active_profile, n).clicked() {
-                            pick = Some(n.clone());
-                        }
-                    }
-                });
-                ui.label(RichText::new("Profile").color(pal().muted));
-                if let Some(n) = pick {
-                    self.switch_profile(cfg, &n);
-                }
-            });
-        });
+        // Just the page's name: profiles are chosen on their own page.
+        let _ = cfg;
+        ui.heading(title);
         ui.add_space(6.0);
     }
 
@@ -663,7 +787,10 @@ impl App {
                 let set = &mut self.edit.sets[self.edit_set];
                 let id = egui::Id::new(("ed", self.edit_set, format!("{:?}", self.selected)));
                 if let Element::Button(b) = self.selected {
-                    if b.needs_learning() {
+                    // A PlayStation controller's touchpad and mute buttons are at known places
+                    // (codes 13 and 14), so there is nothing to learn unless it was taught otherwise.
+                    let known = matches!(self.kind, ControllerKind::PlayStation | ControllerKind::PlayStation4) && crate::hidpad::default_code(b).is_some();
+                    if b.needs_learning() && !(known && !cfg.extra_codes.contains_key(b.key()) && self.learning.is_none()) {
                         let learned = cfg.extra_codes.get(b.key()).copied();
                         let learning_this = self.learning.as_ref().is_some_and(|(lb, _, _)| *lb == b);
                         egui::Frame::none().fill(pal().card).stroke(Stroke::new(1.0_f32, if learned.is_some() { pal().border } else { pal().accent })).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
@@ -736,9 +863,17 @@ impl App {
         self.editor_open = open;
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
-            self.header(ui, "Controller", cfg);
+            ui.horizontal(|ui| {
+                ui.heading("Controller");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Motion, "Motion & light"), (PadTab::Buttons, "Buttons")]);
+                });
+            });
+            ui.add_space(6.0);
             let shown = self.edit.shown_sets();
             self.edit_set = self.edit_set.min(shown - 1);
+            // Configurations belong to the buttons; the options are the same in all of them.
+            if self.pad_tab != PadTab::Options {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for i in 0..shown {
@@ -751,7 +886,7 @@ impl App {
                     if ui.data(|d| d.get_temp::<usize>(rename_id)) == Some(i) {
                         // Renaming in place: Enter or clicking away saves.
                         let name = &mut self.edit.sets[i].name;
-                        let r = ui.add(egui::TextEdit::singleline(name).hint_text(format!("Set {}", i + 1)).desired_width(110.0));
+                        let r = ui.add(egui::TextEdit::singleline(name).hint_text(format!("Configuration {}", i + 1)).desired_width(130.0));
                         changed |= r.changed();
                         if !r.has_focus() && ui.data(|d| d.get_temp::<bool>(rename_id.with("focused")).unwrap_or(false)) {
                             ui.data_mut(|d| {
@@ -764,10 +899,10 @@ impl App {
                         }
                         continue;
                     }
-                    let label = if self.edit.sets[i].name.is_empty() { format!("{}", i + 1) } else { format!("{}  {}", i + 1, self.edit.sets[i].name) };
+                    let label = crate::model::set_title(&self.edit.sets[i].name, i);
                     let text = RichText::new(label).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
                     let btn = egui::Button::new(text)
-                        .min_size(vec2(32.0, 28.0))
+                        .min_size(vec2(32.0, CTL_H))
                         .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                         .stroke(if sel { Stroke::new(1.0_f32, pal().accent) } else { Stroke::new(1.0_f32, pal().border) })
                         .rounding(Rounding::same(7.0));
@@ -775,7 +910,7 @@ impl App {
                     if live_set == Some(i) {
                         ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                     }
-                    let r = r.on_hover_text("Click to switch to this set. Double-click or right-click to rename it.");
+                    let r = r.on_hover_text("Click to switch to this configuration. Double-click or right-click to rename it.");
                     if r.double_clicked() {
                         ui.data_mut(|d| d.insert_temp(rename_id, i));
                     } else if r.clicked() {
@@ -811,10 +946,6 @@ impl App {
                         }
                     }
                 });
-                if ui.add(ghost_button("Set up buttons")).on_hover_text("Press each button once so Padloom reads every one, even ones Windows doesn't name").clicked() {
-                    let pressed = status.pads.get(self.selected_pad).map(|p| p.raw_pressed.clone()).unwrap_or_default();
-                    self.setup = Some(setup::SetupWizard::new(self.kind, pressed));
-                }
                 if status.pads.len() > 1 {
                     egui::ComboBox::from_id_salt("pad").selected_text(format!("Pad {}", self.selected_pad + 1)).show_ui(ui, |ui| {
                         for (i, p) in status.pads.iter().enumerate() {
@@ -830,25 +961,24 @@ impl App {
                 }
             }
 
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let target = self.setup_card(ui, status, cfg);
+                if self.pad_tab == PadTab::Options {
+                    changed |= self.controller_options(ui, cfg);
+                    return;
+                }
+                if self.pad_tab == PadTab::Motion {
+                    changed |= self.controller_motion(ui);
+                    return;
+                }
+                let target = None;
                 // The stage matches the pictures' own backdrop so they sit seamlessly in it.
                 let stage = if pal().light { pal().card } else { Color32::from_rgb(17, 17, 20) };
                 card().fill(stage).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind, self.edge);
-                    if let Some(e) = ui.ctx().data_mut(|d| {
-                        let id = egui::Id::new("picture-picked");
-                        let v = d.get_temp::<Element>(id);
-                        d.remove::<Element>(id);
-                        v
-                    }) {
-                        if !self.editor_open {
-                            self.selected = e;
-                            self.editor_open = true;
-                        }
-                    }
-                    let hint = if snap.is_some() { "Click a button here or in the list to change what it does." } else { "Click a button here or in the list to change what it does. Connect a controller to see presses light up." };
+                    // The picture only shows what is pressed; buttons are chosen in the list below.
+                    let hint = if snap.is_some() { "Pick a button in the list below to change what it does." } else { "Pick a button in the list below to change what it does. Connect a controller to see presses light up here." };
                     ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(pal().faint)));
                 });
                 ui.add_space(12.0);
@@ -910,7 +1040,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 section_title(ui, "New profile");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Profile name").desired_width(240.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Profile name").desired_width((ui.available_width() - 470.0).clamp(110.0, 240.0)));
                     let create = |app: &mut App, cfg: &mut Config| {
                         let name = unique_name(&names, &app.new_name);
                         let mut p = Profile::default();
@@ -933,12 +1063,15 @@ impl App {
                             let _ = std::fs::create_dir_all(&dir);
                             platform::open_folder(&dir);
                         }
+                        if ui.add(ghost_button("Paste code")).on_hover_text("Import a profile from a share code you copied").clicked() {
+                            self.import_code(cfg);
+                        }
                         if ui.add(ghost_button("Import")).on_hover_text("Import a .padloom or AntiMicroX .amgp profile").clicked() {
                             self.import_dialog(cfg);
                         }
                     });
                 });
-                ui.label(RichText::new("Export as .padloom to keep everything, or as .amgp to open the layout in AntiMicroX. Import takes either.").size(12.0).color(pal().faint));
+                ui.add(egui::Label::new(RichText::new("Export as .padloom to keep everything, as .amgp to open the layout in AntiMicroX, or copy a share code to paste to a friend. Import takes either file; Paste code takes a code.").size(12.0).color(pal().faint)).wrap());
             });
             ui.add_space(12.0);
 
@@ -1109,7 +1242,6 @@ impl App {
     }
 
     fn settings_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
-        let mut profile_changed = false;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Settings", cfg);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1123,13 +1255,9 @@ impl App {
                             ui.label(RichText::new(text).size(12.0).color(pal().muted));
                         });
                     };
-                    ui.horizontal(|ui| {
-                        hint(ui, "Theme", "Graphite or black, or light");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // Right-to-left row: list in reverse so it reads Default, Dark, Light.
-                            let opts: Vec<(ThemeMode, &str)> = ThemeMode::ALL.iter().rev().map(|m| (*m, m.label())).collect();
-                            segmented(ui, &mut cfg.theme, &opts);
-                        });
+                    setting_row(ui, "Theme", "Graphite or black, or light", |ui| {
+                        let opts: Vec<(ThemeMode, &str)> = ThemeMode::ALL.iter().rev().map(|m| (*m, m.label())).collect();
+                        segmented(ui, &mut cfg.theme, &opts);
                     });
                     ui.add_space(4.0);
                     hint(ui, "Accent colour", "Buttons, toggles, selection and highlights");
@@ -1142,7 +1270,7 @@ impl App {
                         .collect();
                     swatches(ui, &mut cfg.accent, &accents);
                     ui.add_space(4.0);
-                    hint(ui, "Input light-up colour", "What pressed buttons glow in on the Controller tab");
+                    hint(ui, "Input light-up colour", "What pressed buttons and keys glow in on the Controller and Keyboard & mouse pages");
                     let glows: Vec<Swatch<InputGlow>> = InputGlow::all()
                         .into_iter()
                         .map(|g| {
@@ -1181,207 +1309,14 @@ impl App {
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    section_title(ui, "Input");
+                    section_title(ui, "Mapping");
+                    toggle_row(ui, "Notes on screen", "A small banner over your game when a clip is saved or a configuration is switched to. It never takes the keyboard or mouse. Games in exclusive full screen hide it", &mut cfg.notes);
                     toggle_row(
                         ui,
                         "Only in games",
                         "Rebinds, macro hotkeys and scripts only work while a game is the window in front. Tab out and everything goes back to normal",
                         &mut cfg.only_in_game,
                     );
-                    toggle_row(
-                        ui,
-                        "Turn off Padloom dead zone",
-                        "Sticks are read raw: no Padloom dead zone or filtering, only the controller's own",
-                        &mut cfg.raw_sticks,
-                    );
-                    toggle_row(
-                        ui,
-                        "Virtual controller",
-                        "Games see a virtual controller. Unbound buttons pass through, and turbo on an unbound button repeats that button",
-                        &mut cfg.virtual_pad,
-                    );
-                    if cfg.virtual_pad {
-                        toggle_row(
-                            ui,
-                            "PlayStation controllers as PS4",
-                            "DualSense and DualShock 4 show up as a virtual PS4 controller, so games show PlayStation buttons. Others show up as Xbox",
-                            &mut cfg.virtual_ps4,
-                        );
-                        let progress = self.drivers.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                        if self.driver_status.is_none() || progress == crate::drivers::Progress::Done {
-                            self.driver_status = Some(crate::drivers::status());
-                            if progress == crate::drivers::Progress::Done {
-                                *self.drivers.lock().unwrap_or_else(|e| e.into_inner()) = crate::drivers::Progress::Idle;
-                                // Retry the driver now that it's installed.
-                                self.shared.set_config(cfg.clone());
-                            }
-                        }
-                        let (vigem, hidhide) = self.driver_status.unwrap_or_default();
-                        let (text, colour) = match (&self.shared.status().virt, vigem) {
-                            (_, false) => ("The drivers aren't installed yet.", pal().danger),
-                            (crate::engine::VirtState::NoDriver, true) => ("ViGEmBus is installed but not running. Restart your PC, then try again.", pal().danger),
-                            (crate::engine::VirtState::On(0), _) => ("Ready. Connect a controller.", pal().muted),
-                            (crate::engine::VirtState::On(_), _) if !hidhide => ("Running. Install HidHide too so games don't see your controller twice.", pal().muted),
-                            (crate::engine::VirtState::On(_), _) => match &self.shared.status().hide {
-                                crate::hidhide::HideState::Hidden(n) if *n > 0 => ("Running. Your real controller is hidden from games (replug it once if a game still sees it).", pal().muted),
-                                crate::hidhide::HideState::Failed(_) => ("Running, but your real controller couldn't be hidden.", pal().danger),
-                                crate::hidhide::HideState::Working => ("Running. Hiding your real controller…", pal().muted),
-                                _ => ("Running.", pal().muted),
-                            },
-                            (crate::engine::VirtState::Off, _) => ("Starting…", pal().muted),
-                        };
-                        ui.label(RichText::new(text).size(12.0).color(colour));
-                        if let crate::hidhide::HideState::Failed(e) = &self.shared.status().hide {
-                            ui.label(RichText::new(e).size(12.0).color(pal().faint));
-                        }
-                        ui.horizontal(|ui| {
-                            match &progress {
-                                crate::drivers::Progress::Working(m) => {
-                                    ui.spinner();
-                                    ui.label(RichText::new(m).size(12.0).color(pal().muted));
-                                }
-                                _ if vigem && hidhide => {
-                                    ui.label(RichText::new("ViGEmBus and HidHide are installed.").size(12.0).color(pal().faint));
-                                }
-                                _ => {
-                                    let missing = match (vigem, hidhide) {
-                                        (false, false) => "Install drivers",
-                                        (false, true) => "Install ViGEmBus",
-                                        _ => "Install HidHide",
-                                    };
-                                    if ui.button(missing).on_hover_text("Downloads the official installers from GitHub and runs them. Windows asks once for admin permission.").clicked() {
-                                        crate::drivers::install(self.drivers.clone(), ui.ctx().clone());
-                                    }
-                                    if let crate::drivers::Progress::Failed(e) = &progress {
-                                        ui.label(RichText::new(e).size(12.0).color(pal().danger));
-                                    }
-                                }
-                            }
-                        });
-                    }
-                    {
-                        let st = self.shared.status();
-                        let (vigem, hidhide) = *self.driver_status.get_or_insert_with(crate::drivers::status);
-                        let progress = guide::Progress {
-                            vigem,
-                            hidhide,
-                            running: cfg.virtual_pad && matches!(st.virt, crate::engine::VirtState::On(n) if n > 0),
-                            hidden: matches!(st.hide, crate::hidhide::HideState::Hidden(n) if n > 0),
-                            ps4_output: cfg.virtual_ps4,
-                            game: crate::platform::running_game(),
-                        };
-                        ui.add_space(4.0);
-                        guide::virtual_guide(ui, st.pads.first().map(|p| p.kind), &progress);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Polling rate");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            segmented(ui, &mut cfg.poll_hz, &[(1000, "1000 Hz"), (500, "500 Hz"), (250, "250 Hz"), (125, "125 Hz")]);
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Wheel repeat ({})", self.edit.name));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            profile_changed |= ui.add(egui::Slider::new(&mut self.edit.wheel_rate, 1.0..=60.0).suffix(" notches/s").max_decimals(0)).changed();
-                        });
-                    });
-                });
-                ui.add_space(12.0);
-                card().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    section_title(ui, "PlayStation vibration and triggers");
-                    let row = |ui: &mut egui::Ui, label: &str, text: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(label);
-                                ui.label(RichText::new(text).size(12.0).color(pal().muted));
-                            });
-                            // Right-to-left rows: options are listed in reverse so they read in order.
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(ui));
-                        });
-                    };
-                    let h = &mut cfg.haptics;
-                    row(ui, "Vibration intensity", "Vibration from games using the virtual controller", &mut |ui| {
-                        segmented(ui, &mut h.vibration, &[(Level::Strong, "Strong"), (Level::Medium, "Medium"), (Level::Weak, "Weak"), (Level::Off, "Off")]);
-                        if ui.add_enabled(h.vibration != Level::Off, ghost_button("Test")).clicked() {
-                            self.shared.test_vibration.store(true, Ordering::Relaxed);
-                        }
-                    });
-                    for (i, name) in ["L2 effect", "R2 effect"].into_iter().enumerate() {
-                        let text = match h.triggers[i] {
-                            TriggerFx::Off => "Left to the game",
-                            TriggerFx::Resistance => "Steady push back",
-                            TriggerFx::Click => "Firm, then gives way like a gun trigger",
-                            TriggerFx::Buzz => "Shakes while you pull it",
-                            TriggerFx::Game => "Shakes along with the game's vibration",
-                        };
-                        row(ui, name, text, &mut |ui| {
-                            segmented(
-                                ui,
-                                &mut h.triggers[i],
-                                &[(TriggerFx::Game, "Game"), (TriggerFx::Buzz, "Buzz"), (TriggerFx::Click, "Click"), (TriggerFx::Resistance, "Resistance"), (TriggerFx::Off, "Off")],
-                            );
-                        });
-                    }
-                    if h.triggers != [TriggerFx::Off; 2] {
-                        row(ui, "Trigger intensity", "How strong the L2 and R2 effects are", &mut |ui| {
-                            segmented(ui, &mut h.trigger_level, &[(Level::Strong, "Strong"), (Level::Medium, "Medium"), (Level::Weak, "Weak")]);
-                        });
-                    }
-                    let note = if cfg.virtual_pad {
-                        "Works over USB. Trigger effects need a DualSense. They come from Padloom: games can't send their own through the virtual controller."
-                    } else {
-                        "Works over USB. Trigger effects need a DualSense. Turn on Virtual controller above to get vibration from games here; with it off, games that support your controller handle it themselves."
-                    };
-                    ui.label(RichText::new(note).size(12.0).color(pal().faint));
-                });
-                ui.add_space(12.0);
-                card().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    section_title(ui, "Macros");
-                    let mut limit_passes = cfg.macro_max_passes > 0;
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label("Limit repeats");
-                            ui.label(RichText::new("Most passes a repeated section makes before moving on").size(12.0).color(pal().muted));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if toggle(ui, &mut limit_passes).changed() {
-                                cfg.macro_max_passes = if limit_passes { 10_000 } else { 0 };
-                            }
-                            if limit_passes {
-                                ui.add(egui::DragValue::new(&mut cfg.macro_max_passes).range(1..=1_000_000).suffix(" passes"));
-                            } else {
-                                ui.label(RichText::new("No limit").color(pal().muted));
-                            }
-                        });
-                    });
-                    let mut limit_time = cfg.macro_max_secs > 0;
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label("Limit run time");
-                            ui.label(RichText::new("A macro stops itself after this long").size(12.0).color(pal().muted));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if toggle(ui, &mut limit_time).changed() {
-                                cfg.macro_max_secs = if limit_time { 600 } else { 0 };
-                            }
-                            if limit_time {
-                                let mut mins = (cfg.macro_max_secs as f32 / 60.0).max(0.1);
-                                if ui.add(egui::DragValue::new(&mut mins).range(0.1..=1440.0).speed(0.5).max_decimals(1).suffix(" min")).changed() {
-                                    cfg.macro_max_secs = ((mins * 60.0).round() as u32).max(6);
-                                }
-                            } else {
-                                ui.label(RichText::new("No limit").color(pal().muted));
-                            }
-                        });
-                    });
-                    if cfg.macro_max_passes == 0 || cfg.macro_max_secs == 0 {
-                        ui.label(RichText::new("Without a limit, a repeating macro runs until you press its trigger again, click Stop all in Macros, or turn Mapping off. Held keys are always released when it stops.").size(12.0).color(pal().face_y));
-                    }
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -1396,6 +1331,55 @@ impl App {
                             }
                         }
                     });
+                });
+                ui.add_space(12.0);
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    section_title(ui, "Backup");
+                    let owner = self.hwnd.load(Ordering::Relaxed);
+                    setting_row(ui, "Everything in one file", "Settings, profiles, macros and scripts. For a new PC, or for going back after a mistake", |ui| {
+                        if ui.add(ghost_button("Restore…")).clicked() {
+                            if let Some(path) = platform::open_backup_dialog(owner) {
+                                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::backup::parse(&t)) {
+                                    Ok(b) => self.restore = Some(b),
+                                    Err(e) => self.notify(e, true),
+                                }
+                            }
+                        }
+                        if ui.add(primary_button("Back up…")).clicked() {
+                            self.save_everything(cfg);
+                            if let Some(path) = platform::save_backup_dialog(owner, "Padloom.padloom-backup") {
+                                match crate::backup::make(updater::current_version()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
+                                    Ok(()) => self.notify(format!("Backed up to {}", path.display()), false),
+                                    Err(e) => self.notify(format!("Could not back up: {e}"), true),
+                                }
+                            }
+                        }
+                    });
+                    if let Some(b) = &self.restore {
+                        let profiles = b.files.keys().filter(|k| k.starts_with("profiles/")).count();
+                        ui.add(egui::Label::new(RichText::new(format!("This backup has {profiles} profile{} and was made by Padloom {}. Restoring replaces everything Padloom has now, then restarts it. What you have now is kept beside your settings as before-restore.padloom-backup.", if profiles == 1 { "" } else { "s" }, b.app_version)).size(12.5).color(pal().face_y)).wrap());
+                        let mut go = false;
+                        let mut cancel = false;
+                        ui.horizontal_wrapped(|ui| {
+                            go = ui.add(primary_button("Restore and restart")).clicked();
+                            cancel = ui.add(ghost_button("Cancel")).clicked();
+                        });
+                        if cancel {
+                            self.restore = None;
+                        } else if go {
+                            self.save_everything(cfg);
+                            let kept = crate::backup::make(updater::current_version()).and_then(|t| storage::write_atomic(&storage::root().join("before-restore.padloom-backup"), t.as_bytes()).map_err(|e| e.to_string()));
+                            let done = kept.and_then(|_| self.restore.as_ref().map_or(Ok(0), crate::backup::restore));
+                            match done.and_then(|_| std::env::current_exe().map_err(|e| e.to_string())).and_then(|exe| updater::relaunch(&exe)) {
+                                Ok(()) => crate::exit_without_saving(&self.shared),
+                                Err(e) => {
+                                    self.restore = None;
+                                    self.notify(format!("Could not restore: {e}"), true);
+                                }
+                            }
+                        }
+                    }
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -1442,9 +1426,6 @@ impl App {
                 });
             });
         });
-        if profile_changed {
-            self.commit_profile();
-        }
     }
 
     fn toast_ui(&mut self, ctx: &egui::Context) {
@@ -1583,7 +1564,7 @@ impl eframe::App for App {
         theme::sync(ctx, cfg.theme, cfg.accent, cfg.input_glow);
         crate::design::set_active(cfg.design_on.then_some(&cfg.design));
         cfg.learn_games(&status.games);
-        crate::mice::set_design(cfg.mouse_design);
+        crate::mice::set_look(cfg.keyboard_look);
         crate::keyboards::set_look(cfg.keyboard_look);
         crate::keyboards::set_choice(&cfg.keyboard_pic);
         self.title_bar(ctx);
@@ -1594,6 +1575,7 @@ impl eframe::App for App {
             Page::Kbm => self.kbm_page(ctx, &mut cfg),
             Page::Battery => self.battery_page(ctx, &mut cfg),
             Page::Discord => self.discord_page(ctx, &mut cfg, &status),
+            Page::Clips => self.clips_page(ctx, &mut cfg),
             Page::Designer => self.designer_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
@@ -1705,6 +1687,11 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.line_segment([c + vec2(-4.0, 4.5), c + vec2(-6.0, 7.5)], st);
             p.circle_filled(c + vec2(-3.0, -1.0), 1.3, col);
             p.circle_filled(c + vec2(3.0, -1.0), 1.3, col);
+        }
+        Page::Clips => {
+            // A screen with a play mark in it.
+            p.rect_stroke(r(0.0, 0.0, 16.0, 11.0), Rounding::same(2.5), st);
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(-2.0, -3.0), c + vec2(3.2, 0.0), c + vec2(-2.0, 3.0)], col, Stroke::NONE));
         }
         Page::Battery => {
             p.rect_stroke(r(-1.0, 0.0, 15.0, 9.0), Rounding::same(2.5), st);

@@ -300,6 +300,16 @@ fn publish(key: &str, name: String, model: Option<&'static Model>) {
 }
 
 static DESIGN: AtomicBool = AtomicBool::new(true);
+/// Standard is on: Padloom's own mouse is drawn, whatever is connected.
+static PLAIN: AtomicBool = AtomicBool::new(false);
+
+/// The mouse follows the keyboard's look: Realistic is the connected mouse with its own colours
+/// and markings, Basic is its shape in plain grey, Standard is Padloom's own mouse.
+pub fn set_look(look: crate::keyboards::KeyboardLook) {
+    use crate::keyboards::KeyboardLook as Look;
+    DESIGN.store(look == Look::Realistic, Ordering::Relaxed);
+    PLAIN.store(look == Look::Standard, Ordering::Relaxed);
+}
 
 /// Whether mice are drawn with their own colours and markings (the setting on the Keyboard & mouse page).
 /// See [`Model::shown`].
@@ -307,9 +317,6 @@ pub fn design() -> bool {
     DESIGN.load(Ordering::Relaxed)
 }
 
-pub fn set_design(on: bool) {
-    DESIGN.store(on, Ordering::Relaxed);
-}
 
 /// Dev aid: PADLOOM_SNAPSHOT_MOUSE=<name> draws that mouse whatever is plugged in.
 fn forced() -> Option<&'static Model> {
@@ -328,6 +335,9 @@ fn from_battery() -> Option<&'static Model> {
 
 /// The connected mouse's model, or the plain mouse when it isn't a known one.
 pub fn current() -> &'static Model {
+    if PLAIN.load(Ordering::Relaxed) {
+        return &GENERIC;
+    }
     if let Some(m) = forced() {
         return m;
     }

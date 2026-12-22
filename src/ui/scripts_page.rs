@@ -94,7 +94,7 @@ impl App {
                     let run = scripts::is_running(&s.name);
                     let text = RichText::new(format!("{} {}", if run { "●" } else { "○" }, s.name)).color(if on { pal().text } else { pal().muted });
                     let b = egui::Button::new(text)
-                        .min_size(vec2(0.0, 28.0))
+                        .min_size(vec2(0.0, CTL_H))
                         .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
                         .stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border }))
                         .rounding(Rounding::same(7.0));
@@ -149,7 +149,7 @@ impl App {
                     for (i, hk) in def.hotkeys.iter().enumerate() {
                         let picking = pick.as_ref().is_some_and(|p| p.1 == Some(i));
                         let text = if picking { RichText::new("Press any button…").color(pal().accent) } else { RichText::new(hk.label()).color(pal().text) };
-                        let chip = egui::Button::new(text).min_size(vec2(0.0, 26.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+                        let chip = egui::Button::new(text).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
                         if ui.add(chip).on_hover_text("Click, then press the new button").clicked() && pick.is_none() {
                             pick = Some((sel, Some(i), scripts::Picker::default(), std::time::Instant::now()));
                         }
@@ -159,7 +159,7 @@ impl App {
                         ui.add_space(4.0);
                     }
                     if pick.as_ref().is_some_and(|p| p.1.is_none()) {
-                        let chip = egui::Button::new(RichText::new("Press any button…").color(pal().accent)).min_size(vec2(0.0, 26.0)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
+                        let chip = egui::Button::new(RichText::new("Press any button…").color(pal().accent)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
                         ui.add(chip);
                     }
                     if pick.is_some() {

@@ -129,6 +129,43 @@ pub fn merge_macros(file: &mut PadloomFile, library: &mut Vec<MacroDef>) -> usiz
     added
 }
 
+/// What a share code starts with.
+pub const CODE_PREFIX: &str = "padloom:";
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// A profile's exported text as one line to paste to a friend: squeezed small, then written in
+/// letters, digits, - and _ so chat apps leave it alone.
+pub fn to_code(text: &str) -> String {
+    let small = miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 9);
+    let mut out = String::with_capacity(CODE_PREFIX.len() + small.len() * 4 / 3 + 4);
+    out.push_str(CODE_PREFIX);
+    for chunk in small.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for k in 0..=chunk.len() {
+            out.push(B64[(n >> (18 - 6 * k) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+/// The exported text a share code stands for. None if it isn't one, or is damaged, or would
+/// open out to something far bigger than any profile.
+pub fn from_code(code: &str) -> Option<String> {
+    let body = code.trim().strip_prefix(CODE_PREFIX)?;
+    let mut bytes = Vec::with_capacity(body.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in body.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        acc = acc << 6 | B64.iter().position(|b| *b == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    let text = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes, 4 << 20).ok()?;
+    String::from_utf8(text).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +223,21 @@ mod tests {
     fn rejects_other_json_and_newer_versions() {
         assert!(parse("{\"hello\":1}").is_err());
         assert!(parse("{\"format\":\"padloom-profile\",\"version\":99}").is_err());
+    }
+
+    #[test]
+    fn a_share_code_comes_back_as_the_text_it_was_made_from() {
+        for text in ["", "a", "ab", "abc", "{\"format\":\"padloom\",\"name\":\"Caf\u{e9} \u{1F3AE}\"}", &"profile ".repeat(4000)] {
+            let code = to_code(text);
+            assert!(code.starts_with(CODE_PREFIX) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b)), "{code}");
+            assert_eq!(from_code(&code).as_deref(), Some(text));
+            // Chat apps add spaces and line breaks; those don't matter.
+            let broken: String = code.chars().enumerate().flat_map(|(i, c)| if i % 40 == 39 { vec![c, '\n'] } else { vec![c] }).collect();
+            assert_eq!(from_code(&format!("  {broken}  ")).as_deref(), Some(text));
+        }
+        assert!(to_code(&"profile ".repeat(4000)).len() < 400, "repeats squeeze down");
+        assert_eq!(from_code("not a code"), None);
+        assert_eq!(from_code("padloom:!!!!"), None);
+        assert_eq!(from_code("padloom:AAAA"), None);
     }
 }

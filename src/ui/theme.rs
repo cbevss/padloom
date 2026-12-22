@@ -325,7 +325,7 @@ fn apply_style(ctx: &egui::Context) {
     .into();
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.interact_size = Vec2::new(36.0, 30.0);
+    style.spacing.interact_size = Vec2::new(36.0, CTL_H);
     style.spacing.slider_width = 200.0;
     style.spacing.combo_width = 160.0;
     // Thin floating scroll bars: a faint 3 px line at rest that widens to an 8 px pill on hover.
@@ -433,21 +433,45 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     resp
 }
 
-pub fn toggle_row(ui: &mut egui::Ui, label: &str, hint: &str, on: &mut bool) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
+/// How tall every control that sits in a row is: buttons, pickers, key chips and segmented
+/// controls alike, so things side by side line up.
+pub const CTL_H: f32 = 32.0;
+
+/// One setting: its name and a line about it on the left, its control on the right. The text
+/// wraps in whatever room the control leaves; in a narrow window the control drops under it.
+/// Controls are given right to left, so list a row of them last first.
+pub fn setting_row<R>(ui: &mut egui::Ui, label: &str, hint: &str, control: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let text = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add(egui::Label::new(egui::RichText::new(label).color(pal().text)).wrap());
+        if !hint.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(hint).size(12.0).color(pal().muted)).wrap());
+        }
+    };
+    let out = if ui.available_width() < 420.0 {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(label);
-            if !hint.is_empty() {
-                ui.label(egui::RichText::new(hint).size(12.0).color(pal().muted));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            changed = toggle(ui, on).changed();
-        });
-    });
-    changed
+            text(ui);
+            ui.horizontal_wrapped(control).inner
+        })
+        .inner
+    } else {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let out = control(ui);
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
+                out
+            })
+            .inner
+        })
+        .inner
+    };
+    ui.add_space(2.0);
+    out
+}
+
+pub fn toggle_row(ui: &mut egui::Ui, label: &str, hint: &str, on: &mut bool) -> bool {
+    setting_row(ui, label, hint, |ui| toggle(ui, on).changed())
 }
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -469,7 +493,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
                     .fill(if sel { p.accent_dim } else { Color32::TRANSPARENT })
                     .stroke(if sel { Stroke::new(1.0_f32, p.accent) } else { Stroke::NONE })
                     .rounding(Rounding::same(7.0))
-                    .min_size(Vec2::new(0.0, 26.0));
+                    .min_size(Vec2::new(0.0, CTL_H - 6.0));
                 if ui.add(btn).clicked() && !sel {
                     *value = *v;
                     changed = true;
@@ -528,11 +552,12 @@ pub fn primary_button(text: &str) -> egui::Button<'static> {
         .fill(p.accent)
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(8.0))
+        .min_size(Vec2::new(0.0, CTL_H))
 }
 
 pub fn ghost_button(text: &str) -> egui::Button<'static> {
     let p = pal();
-    egui::Button::new(egui::RichText::new(text.to_string()).color(p.muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, p.border))
+    egui::Button::new(egui::RichText::new(text.to_string()).color(p.muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, p.border)).rounding(Rounding::same(8.0)).min_size(Vec2::new(0.0, CTL_H))
 }
 
 #[cfg(test)]

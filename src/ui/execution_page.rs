@@ -842,7 +842,7 @@ impl App {
                             job.append(&tag(s), 0.0, TextFormat { font_id: FontId::monospace(10.5), color: pal().faint, ..Default::default() });
                             job.append(&s.name, 7.0, TextFormat { font_id: FontId::proportional(13.5), color, ..Default::default() });
                             let b = egui::Button::new(job)
-                                .min_size(vec2(0.0, 28.0))
+                                .min_size(vec2(0.0, CTL_H))
                                 .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
                                 .stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border }))
                                 .rounding(Rounding::same(7.0));
@@ -865,6 +865,10 @@ impl App {
                             if r.lost_focus() && (saved.scripts[sel].name.trim().is_empty() || saved.scripts.iter().filter(|s| s.name == saved.scripts[sel].name).count() > 1) {
                                 saved.scripts[sel].name = old;
                             }
+                            // A label and its box go to the next row together, never apart.
+                            if ui.max_rect().right() - ui.cursor().left() < 230.0 {
+                                ui.end_row();
+                            }
                             ui.label("Language");
                             let lang_name = exec::language(&saved.scripts[sel].language).map_or_else(|| format!("{} (not installed)", saved.scripts[sel].language), |l| l.name.clone());
                             egui::ComboBox::from_id_salt("exec-language").width(150.0).selected_text(lang_name).show_ui(ui, |ui| {
@@ -876,6 +880,9 @@ impl App {
                                     }
                                 }
                             });
+                            if ui.max_rect().right() - ui.cursor().left() < 330.0 {
+                                ui.end_row();
+                            }
                             ui.label("Runs on");
                             let targets = exec::targets(&saved.scripts[sel].language);
                             let target_name = targets.iter().find(|t| t.id == saved.scripts[sel].target).map_or_else(|| "Pick a target".to_string(), |t| t.name.clone());

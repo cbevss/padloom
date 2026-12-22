@@ -180,6 +180,7 @@ impl App {
                     }
                 });
             });
+            egui::menu::menu_custom_button(ui, ghost_button("Limits"), |ui| macro_limits(ui, cfg)).response.on_hover_text("How long a repeating macro may run");
             if let Some(buf) = &mut self.mac.paste {
                 ui.add_space(6.0);
                 ui.add(egui::TextEdit::multiline(buf).hint_text("Press Ctrl+V to paste the macro text here").desired_rows(4).desired_width(f32::INFINITY));
@@ -262,7 +263,9 @@ impl App {
                 // Header: name, repeat, record / test.
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    // In a narrow window the name gets the row to itself and the buttons go under it.
+                    let narrow = ui.available_width() < 560.0;
+                    let head = |ui: &mut egui::Ui| {
                         let current = lib[sel].name.clone();
                         let buf = match &mut self.mac.name_edit {
                             Some((i, b)) if *i == sel => b,
@@ -271,14 +274,14 @@ impl App {
                                 &mut slot.as_mut().unwrap().1
                             }
                         };
-                        let r = ui.add(egui::TextEdit::singleline(buf).font(egui::FontId::new(18.0, semibold())).desired_width(300.0).frame(false));
+                        let r = ui.add(egui::TextEdit::singleline(buf).font(egui::FontId::new(18.0, semibold())).desired_width(if narrow { ui.available_width() } else { (ui.available_width() - 330.0).clamp(110.0, 300.0) }).frame(false));
                         if r.lost_focus() && buf.trim() != current {
                             let new = unique_macro_name(&lib, buf, Some(sel));
                             *buf = new.clone();
                             rename = Some((current, new));
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
+                        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(8.0)).min_size(vec2(0.0, CTL_H))).clicked() {
                                 delete = true;
                             }
                             if ui.add(ghost_button("Duplicate")).clicked() {
@@ -292,10 +295,15 @@ impl App {
                                     copied = true;
                                 }
                             }
-                        });
-                    });
+                        }));
+                    };
+                    if narrow {
+                        ui.vertical(head);
+                    } else {
+                        ui.horizontal(head);
+                    }
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let recording = self.mac.recorder.is_some();
                         if recording {
                             let (secs, n) = self.mac.recorder.as_ref().map(|r| (r.started.elapsed().as_secs_f32(), r.event_count())).unwrap_or_default();
@@ -674,4 +682,41 @@ fn timeline_view(ui: &mut egui::Ui, steps: &[MacroStep]) {
         resp.on_hover_text(text);
     }
     ui.add_space(6.0);
+}
+
+/// The limits that stop a repeating macro running for ever, in the Macros page's Limits menu.
+fn macro_limits(ui: &mut egui::Ui, cfg: &mut Config) {
+    ui.set_width(380.0);
+    let mut limit_passes = cfg.macro_max_passes > 0;
+    setting_row(ui, "Limit repeats", "Most passes a repeated section makes before moving on", |ui| {
+        {
+            if toggle(ui, &mut limit_passes).changed() {
+                cfg.macro_max_passes = if limit_passes { 10_000 } else { 0 };
+            }
+            if limit_passes {
+                ui.add(egui::DragValue::new(&mut cfg.macro_max_passes).range(1..=1_000_000).suffix(" passes"));
+            } else {
+                ui.label(RichText::new("No limit").color(pal().muted));
+            }
+        }
+    });
+    let mut limit_time = cfg.macro_max_secs > 0;
+    setting_row(ui, "Limit run time", "A macro stops itself after this long", |ui| {
+        {
+            if toggle(ui, &mut limit_time).changed() {
+                cfg.macro_max_secs = if limit_time { 600 } else { 0 };
+            }
+            if limit_time {
+                let mut mins = (cfg.macro_max_secs as f32 / 60.0).max(0.1);
+                if ui.add(egui::DragValue::new(&mut mins).range(0.1..=1440.0).speed(0.5).max_decimals(1).suffix(" min")).changed() {
+                    cfg.macro_max_secs = ((mins * 60.0).round() as u32).max(6);
+                }
+            } else {
+                ui.label(RichText::new("No limit").color(pal().muted));
+            }
+        }
+    });
+    if cfg.macro_max_passes == 0 || cfg.macro_max_secs == 0 {
+        ui.label(RichText::new("Without a limit, a repeating macro runs until you press its trigger again, click Stop all in Macros, or turn Mapping off. Held keys are always released when it stops.").size(12.0).color(pal().face_y));
+    }
 }

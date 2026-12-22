@@ -642,6 +642,7 @@ pub fn export(p: &Profile, controller_name: Option<&str>, macros: &[MacroDef]) -
                     }
                     w.warnings.push(format!("{ctx}: scroll speed isn't exported"));
                 }
+                StickMode::Flick | StickMode::Radial => w.warnings.push(format!("{ctx}: flick stick and radial menus aren't exported")),
                 StickMode::Off => {}
             }
             w.line(3, "</stick>");

@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::*;
 use windows_sys::core::GUID;
 
 /// Padloom violet.
-const COLOUR: [u8; 3] = [0x7C, 0x6C, 0xFF];
+pub const COLOUR: [u8; 3] = [0x7C, 0x6C, 0xFF];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pad {
@@ -31,8 +31,8 @@ pub fn pad_kind(path: &str) -> Option<(Pad, u16)> {
 }
 
 /// The USB output report that sets the lightbar and player light, or None if `len` isn't USB.
-fn report(pad: &Pad, len: usize) -> Option<Vec<u8>> {
-    let [r, g, b] = COLOUR;
+fn report(pad: &Pad, len: usize, colour: [u8; 3]) -> Option<Vec<u8>> {
+    let [r, g, b] = colour;
     match pad {
         Pad::DualSense if len == 48 || len == 64 => {
             let mut v = vec![0u8; len];
@@ -179,13 +179,13 @@ pub fn open_output(path: &str) -> Option<(Handle, usize)> {
     }
 }
 
-fn write_light(path: &str, pad: &Pad) -> bool {
-    open_output(path).is_some_and(|(h, len)| report(pad, len).is_some_and(|r| h.write(&r)))
+fn write_light(path: &str, pad: &Pad, colour: [u8; 3]) -> bool {
+    open_output(path).is_some_and(|(h, len)| report(pad, len, colour).is_some_and(|r| h.write(&r)))
 }
 
-/// Sets the light on every connected PlayStation controller. Returns how many were lit.
-pub fn light_all() -> usize {
-    hid_paths().iter().filter_map(|p| pad_kind(p).map(|(k, _)| (p, k))).filter(|(p, k)| write_light(p, k)).count()
+/// Sets the light on every connected PlayStation controller to a colour. Returns how many were lit.
+pub fn light_all(colour: [u8; 3]) -> usize {
+    hid_paths().iter().filter_map(|p| pad_kind(p).map(|(k, _)| (p, k))).filter(|(p, k)| write_light(p, k, colour)).count()
 }
 
 #[cfg(test)]
@@ -197,9 +197,9 @@ mod tests {
         assert_eq!(pad_kind(r"\\?\hid#vid_054c&pid_0ce6&mi_03#8&e7e10de&0&0000#{4d1e55b2}"), Some((Pad::DualSense, 0x0CE6)));
         assert_eq!(pad_kind(r"\\?\hid#vid_054c&pid_05c4#2&18dd2c13#{4d1e55b2}"), None);
         assert_eq!(pad_kind(r"\\?\hid#vid_045e&pid_02ea#x"), None);
-        let r = report(&Pad::DualSense, 48).unwrap();
+        let r = report(&Pad::DualSense, 48, COLOUR).unwrap();
         assert_eq!((r[0], r[45], r[46], r[47]), (0x02, 0x7C, 0x6C, 0xFF));
-        assert!(report(&Pad::DualSense, 547).is_none(), "Bluetooth is left alone");
+        assert!(report(&Pad::DualSense, 547, COLOUR).is_none(), "Bluetooth is left alone");
     }
 }
 
@@ -212,6 +212,6 @@ mod hardware {
         for p in super::hid_paths().iter().filter(|p| p.to_ascii_lowercase().contains("vid_054c")) {
             println!("{p} -> {:?}", super::pad_kind(p));
         }
-        println!("lit {}", super::light_all());
+        println!("lit {}", super::light_all(super::COLOUR));
     }
 }

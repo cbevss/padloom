@@ -1,6 +1,6 @@
 [package]
 name = "padloom-setup"
-version = "1.38.7"
+version = "1.39.0"
 edition = "2024"
 build = "build.rs"
 
