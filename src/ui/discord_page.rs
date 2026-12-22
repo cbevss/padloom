@@ -35,6 +35,31 @@ fn send_soon(what: crate::model::DiscordKey) {
     });
 }
 
+/// How the live score stands for each game, under its switch.
+fn live_score_notes(ui: &mut egui::Ui) {
+    use crate::livescore::{Game, Setup};
+    let (games, listen_error) = crate::livescore::setup();
+    let mut lines: Vec<(String, bool)> = games
+        .iter()
+        .map(|(g, s)| match (g, s) {
+            (Game::Dota2, Setup::Ready) => (format!("{}: set up. In Steam, add -gamestateintegration to its launch options, then start it again.", g.name()), false),
+            (_, Setup::Ready) => (format!("{}: set up. Start the game again for it to begin.", g.name()), false),
+            (_, Setup::NotInstalled) => (format!("{}: not installed.", g.name()), false),
+            (_, Setup::Failed(why)) => (format!("{}: {why}", g.name()), true),
+        })
+        .collect();
+    lines.push(("League of Legends: nothing to set up; it works during a match.".to_string(), false));
+    if let Some(e) = listen_error {
+        lines.push((format!("Padloom {e}, so Counter-Strike 2 and Dota 2 can't reach it."), true));
+    }
+    if let Some(s) = crate::livescore::current() {
+        lines.push((format!("Score from the game now: {}", discord::score_text(s)), false));
+    }
+    for (text, bad) in lines {
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(if bad { pal().face_y } else { pal().faint })).wrap());
+    }
+}
+
 /// A key to press, with its name.
 fn key_row(ui: &mut egui::Ui, name: &str, about: &str, slot: &mut Option<crate::scripts::Hotkey>, id: &str) {
     ui.horizontal(|ui| {
@@ -163,7 +188,10 @@ impl App {
             return;
         }
         let game = if cfg.discord.enabled { crate::platform::running_game() } else { None };
-        discord::set(discord::activity(&cfg.discord, &Vars { game: game.as_deref(), score: discord::score(), profile: &status.effective_profile }));
+        // The game's own score, where it gives one, comes before the one kept by hand.
+        crate::livescore::sync(cfg.discord.enabled && cfg.discord.live_score, game.as_deref());
+        let score = crate::livescore::current().unwrap_or_else(discord::score);
+        discord::set(discord::activity(&cfg.discord, &Vars { game: game.as_deref(), score, profile: &status.effective_profile }));
     }
 
     pub(super) fn discord_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
@@ -226,8 +254,12 @@ impl App {
                             toggle_row(ui, "Only while a game is running", "Off = shows \"Not in a game\" the rest of the time", &mut d.only_in_game);
                             toggle_row(ui, "Show how long you have played", "A clock that starts when the game does", &mut d.show_time);
                             toggle_row(ui, "Add a \"Download Padloom\" button", "Takes people to Padloom's latest release", &mut d.link_button);
-                            toggle_row(ui, "Show the score", "Padloom can't read a game's score, so you keep it: with the keys below, or here", &mut d.show_score);
+                            toggle_row(ui, "Show the score", "Most games don't give out their score, so you keep it: with the keys below, or here", &mut d.show_score);
                             if d.show_score {
+                                toggle_row(ui, "Take the score from the game", "Counter-Strike 2, Dota 2 and League of Legends give Padloom the score themselves. Every other game uses the score you keep", &mut d.live_score);
+                                if d.live_score {
+                                    live_score_notes(ui);
+                                }
                                 ui.add_space(4.0);
                                 let score = discord::score();
                                 ui.horizontal(|ui| {

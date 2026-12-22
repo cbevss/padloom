@@ -1341,6 +1341,8 @@ pub struct DiscordCfg {
     /// The Discord application whose name shows as the title.
     pub app_id: String,
     pub show_score: bool,
+    /// Take the score from the game itself where it offers one (see `livescore`).
+    pub live_score: bool,
     /// Show nothing unless a game is running.
     pub only_in_game: bool,
     pub show_time: bool,
@@ -1355,7 +1357,7 @@ pub struct DiscordCfg {
 
 impl Default for DiscordCfg {
     fn default() -> Self {
-        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, only_in_game: true, show_time: true, link_button: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
+        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, only_in_game: true, show_time: true, link_button: true, mine_key: None, theirs_key: None, reset_key: None, custom: CustomPresence::default() }
     }
 }
 

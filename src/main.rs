@@ -18,6 +18,7 @@ mod keyboards;
 mod scripts;
 mod keys;
 mod lighting;
+mod livescore;
 mod mice;
 mod mapping;
 mod model;
@@ -205,6 +206,11 @@ fn main() -> eframe::Result<()> {
     }
 
     // Puts the game status on Discord for a few seconds and prints how Discord answered.
+    if args.iter().any(|a| a == "--live-score-paths") {
+        // Dev aid: where each game's settings file would go. Writes nothing.
+        println!("{}", livescore::describe());
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--discord-test") {
         println!("{}", discord::test_run(10));
         return Ok(());

@@ -83,7 +83,7 @@ pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Ac
             }
             Activity {
                 kind: ActivityKind::Playing,
-                details: clip(v.game.unwrap_or("Not in a game"), 2, 128),
+                details: clip(&v.game.map_or("Not in a game".to_string(), |g| format!("Playing {g} with Padloom")), 2, 128),
                 state: if cfg.show_score && v.game.is_some() { Some(format!("Score: {}", score_text(v.score))) } else { None },
                 large_image: Some(LOGO.to_string()),
                 large_text: Some("Padloom".to_string()),
@@ -400,7 +400,7 @@ mod tests {
     fn a_game_shows_with_its_score() {
         let (id, a) = activity_at(&game_cfg(), &vars(Some("Rocket League")), 1000).unwrap();
         assert_eq!(id, PADLOOM_APP_ID);
-        assert_eq!((a.details.as_deref(), a.state.as_deref(), a.start), (Some("Rocket League"), Some("Score: 3 \u{2013} 1"), Some(1000)));
+        assert_eq!((a.details.as_deref(), a.state.as_deref(), a.start), (Some("Playing Rocket League with Padloom"), Some("Score: 3 \u{2013} 1"), Some(1000)));
         assert_eq!(a.kind, ActivityKind::Playing);
         // The download button is there unless switched off, and goes to the latest release.
         assert_eq!(a.buttons, vec![("Download Padloom".to_string(), "https://github.com/cbevss/padloom/releases/latest".to_string())]);

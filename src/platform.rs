@@ -159,6 +159,60 @@ pub fn running_game() -> Option<String> {
     found
 }
 
+/// The game's name as its store writes it ("Tom Clancy's Rainbow Six Siege"), where the path
+/// gives a way to find it: Steam keeps it in a small file beside the library, and elsewhere the
+/// game's own folder is used when it reads like a title. None leaves the name made from the exe.
+fn game_title(path: &str) -> Option<String> {
+    use std::sync::Mutex;
+    static FOUND: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+    let p = path.replace('/', "\\");
+    let lower = p.to_lowercase();
+    let (lib, at) = GAME_DIRS.iter().find_map(|d| lower.find(d).map(|i| (*d, i)))?;
+    let rest = &p[at + lib.len()..];
+    let folder = &rest[..rest.find('\\')?];
+    let key = lower[..at + lib.len() + folder.len()].to_string();
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, title)) = found.iter().find(|(k, _)| *k == key) {
+        return title.clone();
+    }
+    let title = (lib == "\\steamapps\\common\\")
+        .then(|| steam_title(std::path::Path::new(&p[..at]).join("steamapps").as_path(), folder))
+        .flatten()
+        .or_else(|| reads_like_a_title(folder).then(|| folder.to_string()))
+        .map(|t| tidy_title(&t));
+    if found.len() >= 32 {
+        found.clear();
+    }
+    found.push((key, title.clone()));
+    title
+}
+
+/// The name Steam gives the game installed in `folder`, from the library's appmanifest files.
+fn steam_title(steamapps: &std::path::Path, folder: &str) -> Option<String> {
+    std::fs::read_dir(steamapps).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("appmanifest_")).find_map(|e| {
+        let text = std::fs::read_to_string(e.path()).ok()?;
+        (acf_value(&text, "installdir")?.eq_ignore_ascii_case(folder)).then(|| acf_value(&text, "name")).flatten()
+    })
+}
+
+/// One value of a Steam manifest: a line of two quoted words, the key then the value.
+fn acf_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let mut parts = l.trim().split('"');
+        (parts.nth(1)? == key).then(|| parts.nth(1).map(str::to_string)).flatten().filter(|v| !v.is_empty())
+    })
+}
+
+/// A folder named the way a title is written, not a short code name like "rocketleague".
+fn reads_like_a_title(folder: &str) -> bool {
+    folder.contains(' ') && folder.chars().any(|c| c.is_uppercase())
+}
+
+/// Trademark signs are dropped: they read oddly in a status.
+fn tidy_title(t: &str) -> String {
+    t.replace(['\u{2122}', '\u{00AE}', '\u{00A9}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn scan_games() -> Option<String> {
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     let mut pids = vec![0u32; 4096];
@@ -182,7 +236,7 @@ fn scan_games() -> Option<String> {
             if ok != 0 && len > 0 && (len as usize) <= buf.len() {
                 let path = OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned();
                 if let Some(g) = game_from_path(&path) {
-                    return Some(g);
+                    return Some(game_title(&path).unwrap_or(g));
                 }
             }
         }
@@ -208,6 +262,18 @@ mod game_tests {
         assert!(fonts.len() > 10, "{}", fonts.len());
         assert!(fonts.windows(2).all(|w| w[0].0.to_lowercase() < w[1].0.to_lowercase()));
         assert!(fonts.iter().filter(|f| f.1.is_file()).count() * 10 >= fonts.len() * 9);
+    }
+
+    #[test]
+    fn a_game_is_called_what_its_store_calls_it() {
+        let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"359550\"\n\t\"name\"\t\t\"Tom Clancy's Rainbow Six\u{00AE} Siege\"\n\t\"installdir\"\t\t\"Tom Clancy's Rainbow Six Siege\"\n}\n";
+        assert_eq!(super::acf_value(acf, "name").map(|n| super::tidy_title(&n)).as_deref(), Some("Tom Clancy's Rainbow Six Siege"));
+        assert_eq!(super::acf_value(acf, "installdir").as_deref(), Some("Tom Clancy's Rainbow Six Siege"));
+        assert_eq!(super::acf_value(acf, "missing"), None);
+        // With no manifest to read, the game's folder is used when it reads like a title.
+        assert_eq!(super::game_title(r"Z:\Nowhere\steamapps\common\Tom Clancy's Rainbow Six Siege\RainbowSix.exe").as_deref(), Some("Tom Clancy's Rainbow Six Siege"));
+        assert_eq!(super::game_title(r"Z:\Epic Games\rocketleague\Binaries\Win64\RocketLeague.exe"), None, "a code name is left to the exe's name");
+        assert_eq!(super::game_title(r"C:\Windows\explorer.exe"), None);
     }
 
     #[test]
