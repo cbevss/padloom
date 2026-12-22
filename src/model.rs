@@ -800,6 +800,8 @@ pub struct Set {
     pub gyro: GyroCfg,
     /// The light bar's colour while this set is in use (PlayStation controllers). None leaves it alone.
     pub light: Option<[u8; 3]>,
+    /// DualSense trigger effects for this set, [L2, R2], in place of the ones on the Options tab.
+    pub trigger_fx: Option<[TriggerFx; 2]>,
 }
 
 /// A controller input a key can stand in for.
@@ -830,7 +832,7 @@ impl PadTarget {
 
 /// What a set is called until it is given a name: "Configuration 1", "Configuration 2"…
 pub fn set_title(name: &str, index: usize) -> String {
-    if name.trim().is_empty() { format!("Configuration {}", index + 1) } else { name.trim().to_string() }
+    if name.trim().is_empty() { tf!("Configuration {}", index + 1) } else { name.trim().to_string() }
 }
 
 impl Default for Set {
@@ -845,6 +847,7 @@ impl Default for Set {
             key_pad: BTreeMap::new(),
             gyro: GyroCfg::default(),
             light: None,
+            trigger_fx: None,
         }
     }
 }
@@ -882,7 +885,7 @@ impl Set {
     /// Whether the controller's side of this set has anything in it.
     pub fn pad_used(&self) -> bool {
         let d = Set::default();
-        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks || self.gyro != d.gyro || self.light.is_some()
+        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks || self.gyro != d.gyro || self.light.is_some() || self.trigger_fx.is_some()
     }
 
     /// Whether the keyboard and mouse's side has.
@@ -1122,6 +1125,8 @@ pub struct Config {
     pub notes: bool,
     pub clips: ClipsCfg,
     pub discord: DiscordCfg,
+    /// The language the app is shown in.
+    pub language: crate::lang::Lang,
     /// App look: the original dark blue, neutral dark, or light.
     pub theme: ThemeMode,
     /// The Christmas theme has been put on once already, so the theme is the user's choice again.
@@ -1497,11 +1502,13 @@ pub struct ClipsCfg {
     pub record_key: Option<crate::scripts::Hotkey>,
     /// Save a clip by itself when your side of the score goes up.
     pub on_score: bool,
+    /// Record your microphone too, as a sound track of its own.
+    pub mic: bool,
 }
 
 impl Default for ClipsCfg {
     fn default() -> Self {
-        Self { enabled: false, seconds: 30, fps: 60, max_height: 1080, on_score: false, quality: ClipQuality::Medium, sound: true, beep: true, save_key: None, record_key: None }
+        Self { enabled: false, seconds: 30, fps: 60, max_height: 1080, on_score: false, mic: false, quality: ClipQuality::Medium, sound: true, beep: true, save_key: None, record_key: None }
     }
 }
 
@@ -1726,6 +1733,7 @@ impl Default for Config {
             notes: true,
             clips: ClipsCfg::default(),
             discord: DiscordCfg::default(),
+            language: crate::lang::Lang::System,
             theme: ThemeMode::Default,
             christmas_given: false,
             known_games: Vec::new(),

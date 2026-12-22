@@ -28,7 +28,7 @@ use crate::engine::{Shared, Status};
 use crate::model::*;
 use crate::updater::{self, SharedUpdate, UpdateState};
 use crate::{icon, platform, storage, tray};
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2, vec2};
+use eframe::egui::{self, Color32, Rounding, Stroke, Vec2, vec2};
 use editor::Capture;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::Arc;
@@ -115,6 +115,9 @@ pub struct App {
     pad_tab: PadTab,
     /// A backup that was picked to restore, waiting for a yes.
     restore: Option<crate::backup::Backup>,
+    /// The game and kind chosen for a starter profile.
+    game_pick: Option<String>,
+    game_kind: Option<crate::games::Kind>,
     game_sel: usize,
     overlay_proc: overlay::OverlayProc,
     battery_dock: battery_dock::DockProc,
@@ -206,6 +209,7 @@ impl App {
                     // The picture shows the settings, not the edge of an empty card.
                     app.edit.sets[0].gyro.enabled = true;
                     app.edit.sets[0].light = Some([0x1F, 0xC8, 0xE0]);
+                    app.edit.sets[0].trigger_fx = Some([TriggerFx::Off, TriggerFx::Click]);
                 }
             }
             if j.export {
@@ -255,6 +259,8 @@ impl App {
             mac: macros::MacroUi::default(),
             pad_tab: PadTab::Buttons,
             restore: None,
+            game_pick: None,
+            game_kind: None,
             game_sel: 0,
             overlay_proc: overlay::OverlayProc::default(),
             battery_dock: battery_dock::DockProc::default(),
@@ -330,6 +336,129 @@ impl App {
         self.dirty_since = Some(Instant::now());
     }
 
+    /// The games found on this PC, looked for once, off the window's thread. None while looking.
+    fn games_found(&self) -> Option<Vec<crate::games::Game>> {
+        use crate::games::{Game, Kind};
+        static FOUND: std::sync::OnceLock<Arc<std::sync::Mutex<Option<Vec<Game>>>>> = std::sync::OnceLock::new();
+        if self.snapshot.is_some() {
+            // Pictures of the app show made-up games, not what this PC has.
+            return Some(vec![Game { name: "Apex Legends".into(), exe: Some("r5apex.exe".into()), kind: Kind::Shooter }, Game { name: "Forza Horizon 5".into(), exe: None, kind: Kind::Driving }]);
+        }
+        let found = FOUND.get_or_init(|| {
+            let slot = Arc::new(std::sync::Mutex::new(None));
+            let to = slot.clone();
+            let _ = std::thread::Builder::new().name("padloom-games".into()).spawn(move || {
+                let games = crate::games::installed();
+                *to.lock().unwrap_or_else(|e| e.into_inner()) = Some(games);
+            });
+            slot
+        });
+        found.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The Profiles page's card that makes a starter profile for a game on this PC.
+    fn starter_card(&mut self, ui: &mut egui::Ui, cfg: &mut Config, names: &[String]) {
+        use crate::games::Kind;
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, "Start from a game");
+            let Some(games) = self.games_found() else {
+                ui.label(rt("Looking for your games…").color(pal().faint));
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                return;
+            };
+            if self.game_pick.as_ref().is_some_and(|p| !games.iter().any(|g| &g.name == p)) {
+                self.game_pick = None;
+            }
+            let picked = games.iter().find(|g| Some(&g.name) == self.game_pick.as_ref()).cloned();
+            if games.is_empty() {
+                ui.add(egui::Label::new(rt("No games from Steam or the Epic Games launcher were found on this PC. You can still make a starter profile for a kind of game.").size(12.0).color(pal().faint)).wrap());
+            } else {
+                let found = tf!("{} found on this PC, through Steam and the Epic Games launcher", games.len());
+                setting_row(ui, "Game", &found, |ui| {
+                    egui::ComboBox::from_id_salt("starter-game").width(230.0).selected_text(tx(self.game_pick.clone().unwrap_or_else(|| "Pick a game".into()))).show_ui(ui, |ui| {
+                        for g in &games {
+                            if ui.selectable_label(Some(&g.name) == self.game_pick.as_ref(), tx(&g.name)).clicked() {
+                                self.game_pick = Some(g.name.clone());
+                                self.game_kind = Some(g.kind);
+                            }
+                        }
+                    });
+                });
+            }
+            let mut kind = self.game_kind.unwrap_or(Kind::Shooter);
+            setting_row(ui, "Plays like", kind.about(), |ui| {
+                segmented(ui, &mut kind, &[(Kind::Driving, Kind::Driving.label()), (Kind::Action, Kind::Action.label()), (Kind::Shooter, Kind::Shooter.label())]);
+            });
+            self.game_kind = Some(kind);
+            let exe = picked.as_ref().and_then(|g| g.exe.clone());
+            let note = match (&picked, &exe) {
+                (Some(g), Some(_)) => tf!("A starting point that follows the usual keys for this kind of game: change any button your game has on another key. Padloom will switch to it by itself while {} is in front.", g.name),
+                _ => "A starting point that follows the usual keys for this kind of game: change any button your game has on another key.".to_string(),
+            };
+            ui.add(egui::Label::new(rt(note).size(12.0).color(pal().faint)).wrap());
+            ui.add_space(2.0);
+            if ui.add_enabled(picked.is_some() || games.is_empty(), primary_button("Create starter profile")).clicked() {
+                let base = picked.as_ref().map_or_else(|| format!("{} starter", kind.label()), |g| g.name.clone());
+                let name = unique_name(names, &base);
+                let p = crate::games::starter(kind, &name);
+                self.flush_save(true);
+                if let Err(e) = storage::save_profile(&p) {
+                    self.notify(tf!("Could not save: {e}"), true);
+                }
+                self.shared.put_profile(p);
+                self.switch_profile(cfg, &name);
+                let ruled = exe.filter(|e| !cfg.rules.iter().any(|r| r.exe.eq_ignore_ascii_case(e))).map(|exe| cfg.rules.push(AutoRule { exe, profile: name.clone() })).is_some();
+                self.notify(if ruled { tf!("Created {name}, with a rule that switches to it in the game") } else { tf!("Created {name}") }, false);
+            }
+        });
+    }
+
+    /// The Profiles page's card of profiles other people have shared.
+    fn gallery_card(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        use crate::gallery::{self, State};
+        let state = if self.snapshot.is_some() { State::NotAsked } else { gallery::state() };
+        let mut add: Option<gallery::Entry> = None;
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, "Shared profiles");
+            let ask = |ui: &mut egui::Ui, label: &str| {
+                if ui.add(ghost_button(label)).clicked() {
+                    let ctx = ui.ctx().clone();
+                    gallery::fetch(move || ctx.request_repaint());
+                }
+            };
+            match &state {
+                State::NotAsked => setting_row(ui, "Profiles other people have made", "The list is kept on Padloom's GitHub page and is fetched when you ask. Nothing about you or this PC is sent", |ui| ask(ui, "Show them")),
+                State::Fetching => {
+                    ui.label(rt("Fetching the list…").color(pal().faint));
+                }
+                State::Failed(why) => setting_row(ui, "The list isn't here", why, |ui| ask(ui, "Try again")),
+                State::Got(list) if list.is_empty() => setting_row(ui, "Nothing has been shared yet", "Be the first: Export a profile and choose Offer to the gallery", |ui| ask(ui, "Look again")),
+                State::Got(list) => {
+                    setting_row(ui, &format!("{} shared", list.len()), "To add yours, Export a profile and choose Offer to the gallery", |ui| ask(ui, "Look again"));
+                    for e in list {
+                        ui.add_space(4.0);
+                        let by = match (e.game.is_empty(), e.author.is_empty()) {
+                            (false, false) => tf!("{} · for {}, by {}", e.name, e.game, e.author),
+                            (false, true) => tf!("{} · for {}", e.name, e.game),
+                            (true, false) => tf!("{} · by {}", e.name, e.author),
+                            (true, true) => e.name.clone(),
+                        };
+                        setting_row(ui, &by, &e.about, |ui| {
+                            if ui.add(primary_button("Add")).on_hover_text(tx("Adds it to your profiles and switches to it")).clicked() {
+                                add = Some(e.clone());
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        if let Some(text) = add.and_then(|e| crate::bundle::from_code(&e.code)) {
+            self.import_padloom_text(cfg, &text);
+        }
+    }
+
     /// Writes everything that is only in memory to its file, so a backup holds what is on screen.
     fn save_everything(&mut self, cfg: &Config) {
         self.dirty_since.get_or_insert_with(Instant::now);
@@ -345,7 +474,7 @@ impl App {
             if force || t.elapsed() > Duration::from_millis(600) {
                 self.dirty_since = None;
                 if let Err(e) = storage::save_profile(&self.edit) {
-                    self.notify(format!("Could not save profile: {e}"), true);
+                    self.notify(tf!("Could not save profile: {e}"), true);
                 }
             }
         }
@@ -375,8 +504,8 @@ impl App {
                     for (part, colour) in [("Pad", pal().text), ("loom", BRAND_VIOLET)] {
                         name.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(17.0, semibold()), color: colour, ..Default::default() });
                     }
-                    ui.label(name);
-                    ui.label(RichText::new("Controller mapper").size(11.5).color(pal().faint));
+                    ui.label(tx(name));
+                    ui.label(rt("Controller mapper").size(11.5).color(pal().faint));
                 });
             });
             if pal().festive {
@@ -405,27 +534,15 @@ impl App {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                             ui.painter().circle_filled(r.center(), 6.0, dot.gamma_multiply(0.22));
                             ui.painter().circle_filled(r.center(), 3.5, dot);
-                            ui.add(egui::Label::new(RichText::new(text).size(12.5).family(semibold()).color(pal().text)).truncate());
+                            ui.add(egui::Label::new(rt(text).size(12.5).family(semibold()).color(pal().text)).truncate());
                         });
-                        if !short {
-                        ui.add_space(5.0);
-                        // The profile in use, as a tag that fills the row.
-                        let (tag, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::hover());
-                        let p = ui.painter_at(tag);
-                        p.rect_filled(tag, Rounding::same(6.0), pal().card_hi);
-                        p.text(tag.left_center() + vec2(9.0, 0.0), egui::Align2::LEFT_CENTER, "Profile", egui::FontId::proportional(11.5), pal().faint);
-                        let name = p.layout_no_wrap(status.effective_profile.clone(), egui::FontId::new(12.0, semibold()), pal().text);
-                        let room = tag.width() - 62.0;
-                        let at = egui::pos2(tag.right() - 9.0 - name.size().x.min(room), tag.center().y - name.size().y / 2.0);
-                        p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(tag.right() - 9.0 - room, tag.top()), tag.max)).galley(at, name, pal().text);
-                        }
                         if let Some(m) = &status.auto_matched {
                             ui.add_space(3.0);
-                            ui.add(egui::Label::new(RichText::new(format!("Auto-switched to {m}")).size(11.0).color(pal().teal)).truncate());
+                            ui.add(egui::Label::new(rt(tf!("Auto-switched to {m}")).size(11.0).color(pal().teal)).truncate());
                         }
                         if let Some(e) = &status.error {
                             ui.add_space(3.0);
-                            ui.add(egui::Label::new(RichText::new(e).size(11.0).color(pal().danger)).wrap());
+                            ui.add(egui::Label::new(rt(e).size(11.0).color(pal().danger)).wrap());
                         }
                     });
                     let line = ui.cursor();
@@ -433,11 +550,8 @@ impl App {
                     // The one switch for everything Padloom maps.
                     egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: 9.0 }).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.label(RichText::new("Mapping").size(12.5).family(semibold()));
-                                ui.label(RichText::new(if cfg.enabled { "On" } else { "Paused" }).size(11.0).color(if cfg.enabled { pal().teal } else { pal().faint }));
-                            });
+                            // The switch beside it says whether it is on.
+                            ui.label(rt("Mapping").size(12.5).family(semibold()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 toggle(ui, &mut cfg.enabled);
                             });
@@ -481,7 +595,7 @@ impl App {
                     // The section holding the page in view is named in the text colour; the rest are quiet.
                     let ink = if holds { pal().text } else { lerp_color(pal().faint, pal().text, hover) };
                     let mut title = egui::text::LayoutJob::default();
-                    title.append(&name.to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::new(10.5, semibold()), color: ink, extra_letter_spacing: 1.2, ..Default::default() });
+                    title.append(&tr(name).to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::new(10.5, semibold()), color: ink, extra_letter_spacing: 1.2, ..Default::default() });
                     let title = p.layout_job(title);
                     p.galley(egui::pos2(head.left() + 6.0, head.center().y - title.size().y / 2.0), title, ink);
                     // The logo in grey, which turns once round as the section opens, and back as it shuts.
@@ -521,8 +635,11 @@ impl App {
                 if hover > 0.0 {
                     p.rect_filled(rect, Rounding::same(8.0), pal().card.gamma_multiply(hover));
                 }
+                if sel {
+                    // While its section slides, the highlight slides with the page's name.
+                    target = Some((rect, space, open));
+                }
                 if sel && open >= 1.0 {
-                    target = Some(rect);
                     // The page just opened is brought into view if the list has scrolled past it.
                     if self.page_changed.is_some() {
                         ui.scroll_to_rect(row, None);
@@ -530,7 +647,7 @@ impl App {
                 }
                 let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) }.gamma_multiply(open);
                 nav_icon(p, rect.left_center() + vec2(17.0, 0.0), page, if sel { pal().accent.gamma_multiply(open) } else { ink });
-                p.text(rect.left_center() + vec2(35.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
+                p.text(rect.left_center() + vec2(35.0, 0.0), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::new(13.5, if sel { semibold() } else { egui::FontFamily::Proportional }), ink);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                     self.page = page;
                     self.page_changed = Some(Instant::now());
@@ -538,12 +655,28 @@ impl App {
             }
             }
             });
-            if let (Some(r), Some(highlight)) = (target, highlight) {
-                let y = ui.ctx().animate_value_with_time(egui::Id::new("nav-highlight"), r.top(), 0.18);
-                let hl = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
-                let bar = egui::Rect::from_center_size(hl.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0));
+            if let (Some((r, space, open)), Some(highlight)) = (target, highlight) {
+                // The highlight glides only when another page is picked: how far it still has to
+                // go eases to nothing. When the list itself moves, as a section above opens or
+                // shuts, it stays exactly on its page's name.
+                let id = egui::Id::new("nav-highlight");
+                let now = ui.input(|i| i.time);
+                let (of, last, mut from, mut since): (Option<Page>, f32, f32, f64) = ui.data(|d| d.get_temp(id)).unwrap_or((None, r.top(), 0.0, 0.0));
+                if of != Some(self.page) {
+                    (from, since) = (if of.is_some() { last - r.top() } else { 0.0 }, now);
+                }
+                let t = (((now - since) / 0.18) as f32).clamp(0.0, 1.0);
+                let y = r.top() + from * (1.0 - t * t * (3.0 - 2.0 * t));
+                if t < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                ui.data_mut(|d| d.insert_temp(id, (Some(self.page), y, from, since)));
+                let whole = egui::Rect::from_min_size(egui::pos2(r.left(), y), r.size());
+                // Inside a section that is sliding, only the part of it that shows.
+                let hl = if open < 1.0 { whole.intersect(egui::Rect::from_x_y_ranges(whole.x_range(), space.y_range())) } else { whole };
+                let bar = egui::Rect::from_center_size(whole.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0)).intersect(hl);
                 // Only where it is inside the list: scrolled out of it, it must not show over the footer.
-                let shapes = if nav.inner_rect.contains_rect(hl) { vec![egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi), egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent)] } else { Vec::new() };
+                let shapes = if nav.inner_rect.contains_rect(hl) && hl.is_positive() { vec![egui::Shape::rect_filled(hl, Rounding::same(8.0), pal().card_hi.gamma_multiply(open)), egui::Shape::rect_filled(bar, Rounding::same(2.0), pal().accent.gamma_multiply(open))] } else { Vec::new() };
                 ui.painter().set(highlight, egui::Shape::Vec(shapes));
             }
             // Where the list runs on past its edge, it fades out there to say so.
@@ -639,34 +772,34 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     match &upd {
                         UpdateState::Available(info) => {
-                            ui.label(RichText::new("Update Padloom").size(20.0).family(semibold()).color(pal().text));
-                            ui.label(RichText::new(format!("Version {} is ready. You have {}.", info.version, updater::current_version())).color(pal().muted));
-                            ui.label(RichText::new("Padloom restarts by itself when it is done. Your profiles and settings are kept.").size(12.0).color(pal().faint));
+                            ui.label(rt("Update Padloom").size(20.0).family(semibold()).color(pal().text));
+                            ui.label(rt(tf!("Version {} is ready. You have {}.", info.version, updater::current_version())).color(pal().muted));
+                            ui.label(rt("Padloom restarts by itself when it is done. Your profiles and settings are kept.").size(12.0).color(pal().faint));
                             if let Some(e) = &error {
-                                ui.add(egui::Label::new(RichText::new(format!("The update didn't go through: {e}")).size(12.0).color(pal().danger)).wrap());
+                                ui.add(egui::Label::new(rt(tf!("The update didn't go through: {e}")).size(12.0).color(pal().danger)).wrap());
                             }
                             ui.add_space(6.0);
                             if ui.add_sized([ui.available_width(), 38.0], primary_button(if error.is_some() { "Try again" } else { "Update now" })).clicked() {
                                 start = Some(info.clone());
                             }
                             if !info.page_url.is_empty() {
-                                let link = ui.add(egui::Label::new(RichText::new("What's new").size(12.0).color(pal().muted)).sense(egui::Sense::click()));
+                                let link = ui.add(egui::Label::new(rt("What's new").size(12.0).color(pal().muted)).sense(egui::Sense::click()));
                                 if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     platform::open_url(&info.page_url);
                                 }
                             }
                             if error.is_some() {
-                                let link = ui.add(egui::Label::new(RichText::new("Carry on without updating for now").size(12.0).color(pal().faint)).sense(egui::Sense::click()));
+                                let link = ui.add(egui::Label::new(rt("Carry on without updating for now").size(12.0).color(pal().faint)).sense(egui::Sense::click()));
                                 if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     skip = true;
                                 }
                             }
                         }
                         UpdateState::Installing(msg) => {
-                            ui.label(RichText::new("Updating Padloom").size(20.0).family(semibold()).color(pal().text));
+                            ui.label(rt("Updating Padloom").size(20.0).family(semibold()).color(pal().text));
                             ui.add_space(4.0);
                             ui.spinner();
-                            ui.add(egui::Label::new(RichText::new(msg).color(pal().muted)).wrap());
+                            ui.add(egui::Label::new(rt(msg).color(pal().muted)).wrap());
                         }
                         _ => {}
                     }
@@ -689,13 +822,13 @@ impl App {
             *s = None;
         }
         if let Ok(mut s) = state.lock() {
-            *s = UpdateState::Installing(format!("Downloading {}…", info.version));
+            *s = UpdateState::Installing(tf!("Downloading {}…", info.version));
         }
         std::thread::spawn(move || {
             // Whatever was on offer may be old by now: install the newest there is.
             let info = updater::latest_of(info);
             if let Ok(mut s) = state.lock() {
-                *s = UpdateState::Installing(format!("Downloading {}…", info.version));
+                *s = UpdateState::Installing(tf!("Downloading {}…", info.version));
             }
             match updater::install(&info).and_then(|exe| updater::relaunch(&exe)) {
                 Ok(()) => crate::shutdown_and_exit(&shared),
@@ -715,7 +848,7 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui, title: &str, cfg: &mut Config) {
         // Just the page's name: profiles are chosen on their own page.
         let _ = cfg;
-        ui.heading(title);
+        ui.heading(rt(title));
         ui.add_space(6.0);
     }
 
@@ -730,7 +863,7 @@ impl App {
             open = false;
         }
         let screen = ctx.screen_rect();
-        let win = egui::Window::new(RichText::new(self.selected.label(self.kind)).size(18.0).family(semibold()))
+        let win = egui::Window::new(rt(self.selected.label(self.kind)).size(18.0).family(semibold()))
             .id(egui::Id::new("button-popup"))
             .open(&mut open)
             .collapsible(false)
@@ -743,15 +876,15 @@ impl App {
             ui.horizontal(|ui| {
                 let live = snap.as_ref().map(|s| controller::element_active(Some(&self.edit.sets[self.edit_set]), s, self.selected)).unwrap_or(0.0) >= 1.0;
                 let (dot, txt) = if live { (pal().teal, "Pressed") } else { (pal().faint, "Not pressed") };
-                ui.label(RichText::new("●").color(dot));
-                ui.label(RichText::new(txt).size(12.0).color(pal().muted));
+                ui.label(rt("●").color(dot));
+                ui.label(rt(txt).size(12.0).color(pal().muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Element::Button(b) = self.selected {
-                        ui.menu_button(RichText::new("Copy to…").color(pal().muted), |ui| {
+                        ui.menu_button(rt("Copy to…").color(pal().muted), |ui| {
                             let set = &mut self.edit.sets[self.edit_set];
                             let src = set.buttons.get(&b).cloned();
                             for other in Btn::ALL.into_iter().filter(|o| *o != b) {
-                                if ui.button(self.kind.label(other)).clicked() {
+                                if ui.button(tx(self.kind.label(other))).clicked() {
                                     match &src {
                                         Some(bind) => {
                                             set.buttons.insert(other, bind.clone());
@@ -766,7 +899,7 @@ impl App {
                             }
                         });
                     }
-                    if ui.add(ghost_button("Clear")).on_hover_text("Remove this mapping").clicked() {
+                    if ui.add(ghost_button("Clear")).on_hover_text(tx("Remove this mapping")).clicked() {
                         let set = &mut self.edit.sets[self.edit_set];
                         match self.selected {
                             Element::Button(b) => {
@@ -779,7 +912,7 @@ impl App {
                     }
                 });
             });
-            ui.label(RichText::new(format!("Set {} · {}", self.edit_set + 1, self.edit.name)).size(12.0).color(pal().faint));
+            ui.label(rt(tf!("Set {} · {}", self.edit_set + 1, self.edit.name)).size(12.0).color(pal().faint));
             ui.add_space(8.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
@@ -799,14 +932,14 @@ impl App {
                                 (true, _) => {
                                     ui.horizontal(|ui| {
                                         ui.spinner();
-                                        ui.label(RichText::new(format!("Press {} on your controller…", self.kind.label(b))).color(pal().teal));
+                                        ui.label(rt(tf!("Press {} on your controller…", self.kind.label(b))).color(pal().teal));
                                     });
                                     if ui.add(ghost_button("Cancel")).clicked() {
                                         self.learning = None;
                                     }
                                 }
                                 (false, None) => {
-                                    ui.label(RichText::new("Padloom needs to learn this button once for your controller.").size(12.0).color(pal().muted));
+                                    ui.label(rt("Padloom needs to learn this button once for your controller.").size(12.0).color(pal().muted));
                                     if ui.add(primary_button("Learn button")).clicked() {
                                         let base = pad.as_ref().map(|p| p.extra_pressed.clone()).unwrap_or_default();
                                         self.learning = Some((b, base, Instant::now()));
@@ -814,8 +947,8 @@ impl App {
                                 }
                                 (false, Some(code)) => {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("Learned (code {code})")).size(12.0).color(pal().faint));
-                                        if ui.small_button("Re-learn").clicked() {
+                                        ui.label(rt(tf!("Learned (code {code})")).size(12.0).color(pal().faint));
+                                        if ui.small_button(tx("Re-learn")).clicked() {
                                             let base = pad.as_ref().map(|p| p.extra_pressed.clone()).unwrap_or_default();
                                             self.learning = Some((b, base, Instant::now()));
                                         }
@@ -844,7 +977,7 @@ impl App {
                         // Pressing the stick in (L3/R3) is a button of its own; edit it here too so turbo is easy to find.
                         let b = if s == Side::Left { Btn::LStick } else { Btn::RStick };
                         ui.add_space(10.0);
-                        section_title(ui, &format!("Press the stick in ({})", self.kind.label(b)));
+                        section_title(ui, &tf!("Press the stick in ({})", self.kind.label(b)));
                         let mut bind = set.buttons.get(&b).cloned().unwrap_or_default();
                         if editor::binding_editor(ui, &mut self.cap, &mut bind, id.with("click")) {
                             if bind.is_empty() && !bind.toggle && !bind.turbo {
@@ -864,9 +997,9 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Controller");
+                ui.heading(rt("Controller"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Motion, "Motion & light"), (PadTab::Buttons, "Buttons")]);
+                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Motion, "Motion & feel"), (PadTab::Buttons, "Buttons")]);
                 });
             });
             ui.add_space(6.0);
@@ -886,7 +1019,7 @@ impl App {
                     if ui.data(|d| d.get_temp::<usize>(rename_id)) == Some(i) {
                         // Renaming in place: Enter or clicking away saves.
                         let name = &mut self.edit.sets[i].name;
-                        let r = ui.add(egui::TextEdit::singleline(name).hint_text(format!("Configuration {}", i + 1)).desired_width(130.0));
+                        let r = ui.add(egui::TextEdit::singleline(name).hint_text(tf!("Configuration {}", i + 1)).desired_width(130.0));
                         changed |= r.changed();
                         if !r.has_focus() && ui.data(|d| d.get_temp::<bool>(rename_id.with("focused")).unwrap_or(false)) {
                             ui.data_mut(|d| {
@@ -900,8 +1033,8 @@ impl App {
                         continue;
                     }
                     let label = crate::model::set_title(&self.edit.sets[i].name, i);
-                    let text = RichText::new(label).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
-                    let btn = egui::Button::new(text)
+                    let text = rt(label).family(semibold()).color(if sel { pal().text } else if used { pal().muted } else { pal().faint });
+                    let btn = egui::Button::new(tx(text))
                         .min_size(vec2(32.0, CTL_H))
                         .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                         .stroke(if sel { Stroke::new(1.0_f32, pal().accent) } else { Stroke::new(1.0_f32, pal().border) })
@@ -910,7 +1043,7 @@ impl App {
                     if live_set == Some(i) {
                         ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                     }
-                    let r = r.on_hover_text("Click to switch to this configuration. Double-click or right-click to rename it.");
+                    let r = r.on_hover_text(tx("Click to switch to this configuration. Double-click or right-click to rename it."));
                     if r.double_clicked() {
                         ui.data_mut(|d| d.insert_temp(rename_id, i));
                     } else if r.clicked() {
@@ -918,12 +1051,12 @@ impl App {
                         self.shared.switch_set.store(i as u8, std::sync::atomic::Ordering::Release);
                     }
                     r.context_menu(|ui| {
-                        if ui.button("Rename").clicked() {
+                        if ui.button(tx("Rename")).clicked() {
                             ui.data_mut(|d| d.insert_temp(rename_id, i));
                             ui.close_menu();
                         }
                         // Only the last can go, so the numbers of the others stay as they are.
-                        if i + 1 == shown && shown > 1 && ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and everything bound in it").clicked() {
+                        if i + 1 == shown && shown > 1 && ui.button(rt("Remove").color(pal().danger)).on_hover_text(tx("Deletes this set and everything bound in it")).clicked() {
                             self.edit.remove_last_set();
                             self.edit_set = self.edit_set.min(shown - 2);
                             self.shared.switch_set.store(self.edit_set as u8, std::sync::atomic::Ordering::Release);
@@ -935,9 +1068,9 @@ impl App {
                 changed |= self.add_set_button(ui, false);
                 self.row_gear(ui, cfg, false);
                 ui.add_space(8.0);
-                ui.menu_button(RichText::new("Copy set to…").color(pal().muted), |ui| {
+                ui.menu_button(rt("Copy set to…").color(pal().muted), |ui| {
                     for i in (0..shown).filter(|i| *i != self.edit_set) {
-                        if ui.button(format!("Set {}", i + 1)).clicked() {
+                        if ui.button(tf!("Set {}", i + 1)).clicked() {
                             let mut copy = self.edit.sets[self.edit_set].clone();
                             copy.name = self.edit.sets[i].name.clone();
                             self.edit.sets[i] = copy;
@@ -947,9 +1080,9 @@ impl App {
                     }
                 });
                 if status.pads.len() > 1 {
-                    egui::ComboBox::from_id_salt("pad").selected_text(format!("Pad {}", self.selected_pad + 1)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("pad").selected_text(tf!("Pad {}", self.selected_pad + 1)).show_ui(ui, |ui| {
                         for (i, p) in status.pads.iter().enumerate() {
-                            ui.selectable_value(&mut self.selected_pad, i, format!("{}: {}", i + 1, p.name));
+                            ui.selectable_value(&mut self.selected_pad, i, tx(format!("{}: {}", i + 1, p.name)));
                         }
                     });
                 }
@@ -957,7 +1090,7 @@ impl App {
             ui.add_space(4.0);
             if let Some(ls) = live_set {
                 if ls != self.edit_set {
-                    ui.label(RichText::new(format!("Controller is currently on set {}", ls + 1)).size(12.0).color(pal().teal));
+                    ui.label(rt(tf!("Controller is currently on set {}", ls + 1)).size(12.0).color(pal().teal));
                 }
             }
 
@@ -979,7 +1112,7 @@ impl App {
                     controller::show(ui, &self.edit.sets[self.edit_set], snap.as_ref(), target, self.kind, self.edge);
                     // The picture only shows what is pressed; buttons are chosen in the list below.
                     let hint = if snap.is_some() { "Pick a button in the list below to change what it does." } else { "Pick a button in the list below to change what it does. Connect a controller to see presses light up here." };
-                    ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.0).color(pal().faint)));
+                    ui.vertical_centered(|ui| ui.label(rt(hint).size(12.0).color(pal().faint)));
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -1009,10 +1142,11 @@ impl App {
                             if sel {
                                 p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 7.0), vec2(3.0, 16.0)), Rounding::same(2.0), pal().accent);
                             }
-                            p.text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, e.label(kind), egui::FontId::new(13.0, if live || sel { semibold() } else { egui::FontFamily::Proportional }), pal().text);
+                            let named = p.text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, ts(e.label(kind)), egui::FontId::new(13.0, if live || sel { semibold() } else { egui::FontFamily::Proportional }), pal().text);
                             let mapped = summary != "—";
-                            let galley = p.layout_no_wrap(summary, egui::FontId::proportional(12.5), if mapped { pal().teal } else { pal().faint });
-                            let gp = egui::pos2(rect.left() + 140.0, rect.center().y - galley.size().y / 2.0);
+                            let galley = p.layout_no_wrap(ts(summary), egui::FontId::proportional(12.5), if mapped { pal().teal } else { pal().faint });
+                            // A long name, as some languages have, pushes what it does along.
+                            let gp = egui::pos2((rect.left() + 140.0).max(named.right() + 10.0), rect.center().y - galley.size().y / 2.0);
                             p.with_clip_rect(rect.shrink(2.0)).galley(gp, galley, pal().text);
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.selected = *e;
@@ -1039,43 +1173,47 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section_title(ui, "New profile");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Profile name").desired_width((ui.available_width() - 470.0).clamp(110.0, 240.0)));
+                // The buttons run on to a second line where they don't fit, as in languages with longer words.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text(tx("Profile name")).desired_width((ui.available_width() - 470.0).clamp(110.0, 240.0)));
                     let create = |app: &mut App, cfg: &mut Config| {
                         let name = unique_name(&names, &app.new_name);
                         let mut p = Profile::default();
                         p.name = name.clone();
                         app.flush_save(true);
                         if let Err(e) = storage::save_profile(&p) {
-                            app.notify(format!("Could not save: {e}"), true);
+                            app.notify(tf!("Could not save: {e}"), true);
                         }
                         app.shared.put_profile(p);
                         app.switch_profile(cfg, &name);
                         app.new_name.clear();
-                        app.notify(format!("Created {name}"), false);
+                        app.notify(tf!("Created {name}"), false);
                     };
-                    if ui.add(primary_button("Create")).clicked() {
+                    if ui.add(primary_button("Create profile")).clicked() {
                         create(self, cfg);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(ghost_button("Open profiles folder")).clicked() {
-                            let dir = storage::profiles_dir();
-                            let _ = std::fs::create_dir_all(&dir);
-                            platform::open_folder(&dir);
-                        }
-                        if ui.add(ghost_button("Paste code")).on_hover_text("Import a profile from a share code you copied").clicked() {
-                            self.import_code(cfg);
-                        }
-                        if ui.add(ghost_button("Import")).on_hover_text("Import a .padloom or AntiMicroX .amgp profile").clicked() {
-                            self.import_dialog(cfg);
-                        }
-                    });
+                    if ui.add(ghost_button("Import")).on_hover_text(tx("Import a .padloom or AntiMicroX .amgp profile")).clicked() {
+                        self.import_dialog(cfg);
+                    }
+                    if ui.add(ghost_button("Paste code")).on_hover_text(tx("Import a profile from a share code you copied")).clicked() {
+                        self.import_code(cfg);
+                    }
+                    if ui.add(ghost_button("Open profiles folder")).clicked() {
+                        let dir = storage::profiles_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        platform::open_folder(&dir);
+                    }
                 });
-                ui.add(egui::Label::new(RichText::new("Export as .padloom to keep everything, as .amgp to open the layout in AntiMicroX, or copy a share code to paste to a friend. Import takes either file; Paste code takes a code.").size(12.0).color(pal().faint)).wrap());
+                ui.add(egui::Label::new(rt("Export as .padloom to keep everything, as .amgp to open the layout in AntiMicroX, or copy a share code to paste to a friend. Import takes either file; Paste code takes a code.").size(12.0).color(pal().faint)).wrap());
             });
             ui.add_space(12.0);
 
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.starter_card(ui, cfg, &names);
+                ui.add_space(12.0);
+                self.gallery_card(ui, cfg);
+                ui.add_space(12.0);
                 for name in &names {
                     let active = *name == cfg.active_profile;
                     let frame = card().stroke(Stroke::new(1.0_f32, if active { pal().accent } else { pal().border }));
@@ -1094,24 +1232,24 @@ impl App {
                                     let (old, new) = self.rename.take().unwrap_or_default();
                                     self.rename_profile(cfg, &old, &new, &names);
                                 }
-                                if ui.button("Cancel").clicked() {
+                                if ui.button(tx("Cancel")).clicked() {
                                     self.rename = None;
                                 }
                             } else {
-                                ui.label(RichText::new(name).size(15.0).family(semibold()));
+                                ui.label(rt(name).size(15.0).family(semibold()));
                                 if active {
-                                    ui.label(RichText::new("ACTIVE").size(10.0).color(pal().accent).family(semibold()));
+                                    ui.label(rt("ACTIVE").size(10.0).color(pal().accent).family(semibold()));
                                 }
                                 let rules = cfg.rules.iter().filter(|r| &r.profile == name).count();
                                 if rules > 0 {
-                                    ui.label(RichText::new(format!("{rules} auto rule{}", if rules == 1 { "" } else { "s" })).size(12.0).color(pal().teal));
+                                    ui.label(rt(tf!("{rules} auto rule{}", if rules == 1 { "" } else { "s" })).size(12.0).color(pal().teal));
                                 }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if names.len() > 1 && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
+                                if names.len() > 1 && ui.add(egui::Button::new(rt("Delete").color(pal().danger)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border))).clicked() {
                                     self.delete_profile(cfg, name);
                                 }
-                                if ui.add(ghost_button("Export")).on_hover_text("Save this profile to a file").clicked() {
+                                if ui.add(ghost_button("Export")).on_hover_text(tx("Save this profile to a file")).clicked() {
                                     self.export_dlg = Some(transfer::ExportDialog::new(name));
                                 }
                                 if ui.add(ghost_button("Duplicate")).clicked() {
@@ -1119,7 +1257,7 @@ impl App {
                                     if let Some(mut p) = src {
                                         p.name = unique_name(&names, &format!("{name} copy"));
                                         let _ = storage::save_profile(&p);
-                                        self.notify(format!("Created {}", p.name), false);
+                                        self.notify(tf!("Created {}", p.name), false);
                                         self.shared.put_profile(p);
                                     }
                                 }
@@ -1151,7 +1289,7 @@ impl App {
         let Some(mut p) = self.shared.profiles.lock().ok().and_then(|m| m.get(old).map(|p| (**p).clone())) else { return };
         p.name = new.to_string();
         if let Err(e) = storage::save_profile(&p) {
-            self.notify(format!("Could not save: {e}"), true);
+            self.notify(tf!("Could not save: {e}"), true);
             return;
         }
         let _ = storage::delete_profile(old);
@@ -1168,7 +1306,7 @@ impl App {
 
     fn delete_profile(&mut self, cfg: &mut Config, name: &str) {
         if let Err(e) = storage::delete_profile(name) {
-            self.notify(format!("Could not delete: {e}"), true);
+            self.notify(tf!("Could not delete: {e}"), true);
             return;
         }
         self.shared.remove_profile(name);
@@ -1178,7 +1316,7 @@ impl App {
                 self.switch_profile(cfg, &first);
             }
         }
-        self.notify(format!("Deleted {name}"), false);
+        self.notify(tf!("Deleted {name}"), false);
     }
 
     fn auto_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
@@ -1195,20 +1333,20 @@ impl App {
                 section_title(ui, "Rules");
                 let mut remove = None;
                 if cfg.rules.is_empty() {
-                    ui.label(RichText::new("No rules yet. Add one below or pick a recently used app.").color(pal().faint));
+                    ui.label(rt("No rules yet. Add one below or pick a recently used app.").color(pal().faint));
                 }
                 for (i, r) in cfg.rules.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut r.exe).hint_text("game.exe").desired_width(240.0));
-                        ui.label(RichText::new("uses").color(pal().faint));
+                        ui.add(egui::TextEdit::singleline(&mut r.exe).hint_text(tx("game.exe")).desired_width(240.0));
+                        ui.label(rt("uses").color(pal().faint));
                         let missing = !names.contains(&r.profile);
-                        let label = if missing { RichText::new(format!("{} (missing)", r.profile)).color(pal().danger) } else { RichText::new(&r.profile) };
-                        egui::ComboBox::from_id_salt(("rule", i)).width(200.0).selected_text(label).show_ui(ui, |ui| {
+                        let label = if missing { rt(format!("{} (missing)", r.profile)).color(pal().danger) } else { rt(&r.profile) };
+                        egui::ComboBox::from_id_salt(("rule", i)).width(200.0).selected_text(tx(label)).show_ui(ui, |ui| {
                             for n in &names {
-                                ui.selectable_value(&mut r.profile, n.clone(), n);
+                                ui.selectable_value(&mut r.profile, n.clone(), tx(n));
                             }
                         });
-                        if ui.add(egui::Button::new(RichText::new("×").color(pal().muted)).frame(false)).on_hover_text("Remove rule").clicked() {
+                        if ui.add(egui::Button::new(rt("×").color(pal().muted)).frame(false)).on_hover_text(tx("Remove rule")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -1224,17 +1362,17 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section_title(ui, "Recently focused apps");
-                ui.label(RichText::new("Click one to create a rule for it with the active profile.").size(12.0).color(pal().faint));
+                ui.label(rt("Click one to create a rule for it with the active profile.").size(12.0).color(pal().faint));
                 ui.horizontal_wrapped(|ui| {
                     for exe in &status.recent_exes {
                         let exists = cfg.rules.iter().any(|r| r.exe.eq_ignore_ascii_case(exe));
-                        let b = egui::Button::new(RichText::new(exe).color(if exists { pal().faint } else { pal().text })).rounding(Rounding::same(14.0));
+                        let b = egui::Button::new(rt(exe).color(if exists { pal().faint } else { pal().text })).rounding(Rounding::same(14.0));
                         if ui.add_enabled(!exists, b).clicked() {
                             cfg.rules.push(AutoRule { exe: exe.clone(), profile: cfg.active_profile.clone() });
                         }
                     }
                     if status.recent_exes.is_empty() {
-                        ui.label(RichText::new("Switch to another app and come back.").color(pal().faint));
+                        ui.label(rt("Switch to another app and come back.").color(pal().faint));
                     }
                 });
             });
@@ -1251,10 +1389,18 @@ impl App {
                     let hint = |ui: &mut egui::Ui, label: &str, text: &str| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(label);
-                            ui.label(RichText::new(text).size(12.0).color(pal().muted));
+                            ui.label(tx(label));
+                            ui.label(rt(text).size(12.0).color(pal().muted));
                         });
                     };
+                    setting_row(ui, "Language", "The language Padloom is shown in", |ui| {
+                        egui::ComboBox::from_id_salt("language").width(190.0).selected_text(tr(cfg.language.name())).show_ui(ui, |ui| {
+                            for lang in crate::lang::Lang::ALL {
+                                // Each language is named in itself, so it can be found from any other.
+                                ui.selectable_value(&mut cfg.language, lang, tr(lang.name()));
+                            }
+                        });
+                    });
                     setting_row(ui, "Theme", "Graphite or black, or light", |ui| {
                         let opts: Vec<(ThemeMode, &str)> = ThemeMode::ALL.iter().rev().map(|m| (*m, m.label())).collect();
                         segmented(ui, &mut cfg.theme, &opts);
@@ -1303,7 +1449,7 @@ impl App {
                     toggle_row(ui, "Minimize to tray", "The minimize button hides Padloom to the tray instead of the taskbar", &mut cfg.minimize_to_tray);
                     toggle_row(ui, "Close to tray", "The close button hides the window and mapping keeps running", &mut cfg.close_to_tray);
                     if let Some(e) = &self.tray_error {
-                        ui.label(RichText::new(format!("Tray icon unavailable: {e}")).size(12.0).color(pal().danger));
+                        ui.label(rt(tf!("Tray icon unavailable: {e}")).size(12.0).color(pal().danger));
                     }
                 });
                 ui.add_space(12.0);
@@ -1322,7 +1468,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Hardware that isn't recognised");
-                    ui.label(RichText::new("If Padloom doesn't know your keyboard, mouse or controller, send a report. It opens on Padloom's GitHub page in your browser, already filled in with what your devices say they are (maker and model numbers, never serial numbers). You only type what the device is and press Submit. You need a GitHub account.").size(12.0).color(pal().muted));
+                    ui.label(rt("If Padloom doesn't know your keyboard, mouse or controller, send a report. It opens on Padloom's GitHub page in your browser, already filled in with what your devices say they are (maker and model numbers, never serial numbers). You only type what the device is and press Submit. You need a GitHub account.").size(12.0).color(pal().muted));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         for (label, kind) in [("Report a keyboard", crate::report::Kind::Keyboard), ("Report a mouse", crate::report::Kind::Mouse), ("Report a controller", crate::report::Kind::Controller)] {
@@ -1350,15 +1496,15 @@ impl App {
                             self.save_everything(cfg);
                             if let Some(path) = platform::save_backup_dialog(owner, "Padloom.padloom-backup") {
                                 match crate::backup::make(updater::current_version()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
-                                    Ok(()) => self.notify(format!("Backed up to {}", path.display()), false),
-                                    Err(e) => self.notify(format!("Could not back up: {e}"), true),
+                                    Ok(()) => self.notify(tf!("Backed up to {}", path.display()), false),
+                                    Err(e) => self.notify(tf!("Could not back up: {e}"), true),
                                 }
                             }
                         }
                     });
                     if let Some(b) = &self.restore {
                         let profiles = b.files.keys().filter(|k| k.starts_with("profiles/")).count();
-                        ui.add(egui::Label::new(RichText::new(format!("This backup has {profiles} profile{} and was made by Padloom {}. Restoring replaces everything Padloom has now, then restarts it. What you have now is kept beside your settings as before-restore.padloom-backup.", if profiles == 1 { "" } else { "s" }, b.app_version)).size(12.5).color(pal().face_y)).wrap());
+                        ui.add(egui::Label::new(rt(tf!("This backup has {profiles} profile{} and was made by Padloom {}. Restoring replaces everything Padloom has now, then restarts it. What you have now is kept beside your settings as before-restore.padloom-backup.", if profiles == 1 { "" } else { "s" }, b.app_version)).size(12.5).color(pal().face_y)).wrap());
                         let mut go = false;
                         let mut cancel = false;
                         ui.horizontal_wrapped(|ui| {
@@ -1375,7 +1521,7 @@ impl App {
                                 Ok(()) => crate::exit_without_saving(&self.shared),
                                 Err(e) => {
                                     self.restore = None;
-                                    self.notify(format!("Could not restore: {e}"), true);
+                                    self.notify(tf!("Could not restore: {e}"), true);
                                 }
                             }
                         }
@@ -1393,7 +1539,7 @@ impl App {
                     let state = self.update.lock().map(|s| s.clone()).unwrap_or_default();
                     ui.horizontal(|ui| {
                         let busy = matches!(state, UpdateState::Checking | UpdateState::Installing(_));
-                        if ui.add_enabled(!busy, egui::Button::new("Check now")).clicked() {
+                        if ui.add_enabled(!busy, egui::Button::new(tx("Check now"))).clicked() {
                             let st = self.update.clone();
                             let c = ctx.clone();
                             std::thread::spawn(move || {
@@ -1402,14 +1548,14 @@ impl App {
                             });
                         }
                         let (text, color) = match &state {
-                            UpdateState::Idle => (format!("Version {}", updater::current_version()), pal().faint),
+                            UpdateState::Idle => (tf!("Version {} (Stable)", updater::current_version()), pal().faint),
                             UpdateState::Checking => ("Checking…".to_string(), pal().muted),
-                            UpdateState::UpToDate => (format!("You're on the latest version ({})", updater::current_version()), pal().teal),
-                            UpdateState::Available(i) => (format!("Version {} is available.", i.version), pal().accent),
+                            UpdateState::UpToDate => (tf!("You're on the latest version: {} (Stable)", updater::current_version()), pal().teal),
+                            UpdateState::Available(i) => (tf!("Version {} is available.", i.version), pal().accent),
                             UpdateState::Installing(m) => (m.clone(), pal().muted),
                             UpdateState::Failed(e) => (e.clone(), pal().danger),
                         };
-                        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
+                        ui.add(egui::Label::new(rt(text).size(12.0).color(color)).wrap());
                     });
                 });
                 ui.add_space(12.0);
@@ -1418,9 +1564,9 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(56.0)));
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(format!("{} {}", crate::APP_NAME, env!("CARGO_PKG_VERSION"))).size(16.0).family(semibold()));
-                            ui.label(RichText::new("Maps game controllers to keyboard and mouse.").color(pal().muted));
-                            ui.label(RichText::new(storage::root().display().to_string()).size(12.0).color(pal().faint).monospace());
+                            ui.label(rt(format!("{} {} (Stable)", crate::APP_NAME, env!("CARGO_PKG_VERSION"))).size(16.0).family(semibold()));
+                            ui.label(rt("Maps game controllers to keyboard and mouse.").color(pal().muted));
+                            ui.label(rt(storage::root().display().to_string()).size(12.0).color(pal().faint).monospace());
                         });
                     });
                 });
@@ -1441,7 +1587,7 @@ impl App {
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::symmetric(16.0, 10.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(msg).color(if err { pal().danger } else { pal().text }));
+                    ui.label(rt(msg).color(if err { pal().danger } else { pal().text }));
                 });
         });
     }
@@ -1554,13 +1700,14 @@ impl eframe::App for App {
                 cfg.extra_codes.retain(|k, v| k == b.key() || v != code);
                 cfg.extra_codes.insert(b.key().to_string(), *code);
                 self.learning = None;
-                self.notify(format!("Learned {}", self.kind.label(b)), false);
+                self.notify(tf!("Learned {}", self.kind.label(b)), false);
             } else if started.elapsed() > Duration::from_secs(15) {
                 self.learning = None;
                 self.notify("Nothing was pressed. If the button still isn't detected, Windows may not report it for this controller.", true);
             }
         }
 
+        theme::sync_lang(ctx, cfg.language);
         theme::sync(ctx, cfg.theme, cfg.accent, cfg.input_glow);
         crate::design::set_active(cfg.design_on.then_some(&cfg.design));
         cfg.learn_games(&status.games);
@@ -1605,7 +1752,7 @@ impl eframe::App for App {
         }
         if cfg != before {
             if let Err(e) = storage::save_config(&cfg) {
-                self.notify(format!("Could not save settings: {e}"), true);
+                self.notify(tf!("Could not save settings: {e}"), true);
             }
             self.shared.set_config(cfg.clone());
         }

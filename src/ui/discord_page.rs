@@ -6,7 +6,7 @@ use super::App;
 use crate::discord::{self, Activity, Link, Vars};
 use crate::engine::Status;
 use crate::model::{ActivityKind, Config, PresenceMode};
-use eframe::egui::{self, RichText, Rounding, Stroke, vec2};
+use eframe::egui::{self, Rounding, Stroke, vec2};
 
 /// A line to type into, with its name and a hint under it.
 fn field(ui: &mut egui::Ui, name: &str, about: &str, text: &mut String, hint: &str) {
@@ -14,12 +14,12 @@ fn field(ui: &mut egui::Ui, name: &str, about: &str, text: &mut String, hint: &s
         ui.vertical(|ui| {
             ui.set_width(190.0);
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(name).color(pal().text));
+            ui.label(rt(name).color(pal().text));
             if !about.is_empty() {
-                ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                ui.label(rt(about).size(11.5).color(pal().faint));
             }
         });
-        ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(text).hint_text(tx(hint)).desired_width(f32::INFINITY));
     });
     ui.add_space(4.0);
 }
@@ -42,21 +42,21 @@ fn live_score_notes(ui: &mut egui::Ui) {
     let mut lines: Vec<(String, bool)> = games
         .iter()
         .map(|(g, s)| match (g, s) {
-            (Game::Dota2, Setup::Ready) => (format!("{}: set up. In Steam, add -gamestateintegration to its launch options, then start it again.", g.name()), false),
-            (_, Setup::Ready) => (format!("{}: set up. Start the game again for it to begin.", g.name()), false),
-            (_, Setup::NotInstalled) => (format!("{}: not installed.", g.name()), false),
+            (Game::Dota2, Setup::Ready) => (tf!("{}: set up. In Steam, add -gamestateintegration to its launch options, then start it again.", g.name()), false),
+            (_, Setup::Ready) => (tf!("{}: set up. Start the game again for it to begin.", g.name()), false),
+            (_, Setup::NotInstalled) => (tf!("{}: not installed.", g.name()), false),
             (_, Setup::Failed(why)) => (format!("{}: {why}", g.name()), true),
         })
         .collect();
     lines.push(("League of Legends: nothing to set up; it works during a match.".to_string(), false));
     if let Some(e) = listen_error {
-        lines.push((format!("Padloom {e}, so Counter-Strike 2 and Dota 2 can't reach it."), true));
+        lines.push((tf!("Padloom {e}, so Counter-Strike 2 and Dota 2 can't reach it."), true));
     }
     if let Some(s) = crate::livescore::current() {
-        lines.push((format!("Score from the game now: {} to {}", s[0], s[1]), false));
+        lines.push((tf!("Score from the game now: {} to {}", s[0], s[1]), false));
     }
     for (text, bad) in lines {
-        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(if bad { pal().face_y } else { pal().faint })).wrap());
+        ui.add(egui::Label::new(rt(text).size(11.5).color(if bad { pal().face_y } else { pal().faint })).wrap());
     }
 }
 
@@ -77,10 +77,10 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     use crate::model::{Area, ScoreAreas};
     use crate::screenscore;
     let note = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
-        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(col)).wrap());
+        ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
     };
     ui.add_space(6.0);
-    ui.label(RichText::new("Read the score off the screen").color(pal().text));
+    ui.label(rt("Read the score off the screen").color(pal().text));
     note(ui, "For every other game. Show Padloom where the game puts each team's number, and it reads them there every couple of seconds while the game is in front. It only looks at those two spots of the screen: the game isn't touched, and nothing is saved or sent.".into(), pal().faint);
     if let Some(why) = screenscore::trouble() {
         note(ui, why, pal().danger);
@@ -88,23 +88,23 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     ui.add_space(4.0);
     let left = screenscore::picture_in();
     ui.horizontal(|ui| {
-        let text = left.map_or("Take a picture of the game in 5 seconds".to_string(), |s| format!("Taking the picture in {}…", s.ceil().max(1.0) as u32));
+        let text = left.map_or("Take a picture of the game in 5 seconds".to_string(), |s| tf!("Taking the picture in {}…", s.ceil().max(1.0) as u32));
         if ui.add_enabled(left.is_none() && !snapshot, primary_button(&text)).clicked() {
             screenscore::take_picture_in(std::time::Duration::from_secs(5));
         }
-        ui.label(RichText::new("Click, switch to the game, and have the score showing.").size(11.5).color(pal().faint));
+        ui.label(rt("Click, switch to the game, and have the score showing.").size(11.5).color(pal().faint));
     });
     if left.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
     let set: Vec<String> = d.score_areas.iter().filter(|a| a.mine.is_set() && a.theirs.is_set()).map(|a| a.game.clone()).collect();
     if !set.is_empty() {
-        note(ui, format!("Set up for: {}.", set.join(", ")), pal().faint);
+        note(ui, tf!("Set up for: {}.", set.join(", ")), pal().faint);
     }
     if let (Some(g), Some(s)) = (game, screenscore::current()) {
-        note(ui, format!("Reading from {g} now: you {}, them {}.", s[0], s[1]), pal().teal);
+        note(ui, tf!("Reading from {g} now: you {}, them {}.", s[0], s[1]), pal().teal);
     } else if let Some(g) = game.filter(|g| set.iter().any(|s| s == g)) {
-        note(ui, format!("Nothing read from {g} yet. It reads while the game is in front and the score is showing, and waits to see the same numbers twice."), pal().faint);
+        note(ui, tf!("Nothing read from {g} yet. It reads while the game is in front and the score is showing, and waits to see the same numbers twice."), pal().faint);
     }
     let Some(still) = screenscore::still() else { return };
     let Some(pictured) = still.game.clone() else {
@@ -125,10 +125,10 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     };
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{pictured}: drag a box round")).color(pal().text));
+        ui.label(rt(tf!("{pictured}: drag a box round")).color(pal().text));
         segmented(ui, &mut pick.theirs, &[(false, "Your score"), (true, "Their score")]);
         ui.add_space(10.0);
-        ui.label(RichText::new("Size").color(pal().muted));
+        ui.label(rt("Size").color(pal().muted));
         segmented(ui, &mut pick.zoom, &[(1, "Fit"), (2, "2×"), (4, "4×")]);
     });
     note(ui, "Keep the box close round the digits with a little room, and leave out anything beside them. If the picture is black, set the game to borderless or windowed and take it again.".into(), pal().faint);
@@ -158,7 +158,7 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
             if area.is_set() {
                 let r = egui::Rect::from_min_size(rect.min + vec2(area.x * rect.width(), area.y * rect.height()), vec2(area.w * rect.width(), area.h * rect.height()));
                 p.rect_stroke(r, Rounding::same(2.0), Stroke::new(2.0_f32, col));
-                p.text(r.left_top() - vec2(0.0, 2.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::new(12.0, semibold()), col);
+                p.text(r.left_top() - vec2(0.0, 2.0), egui::Align2::LEFT_BOTTOM, ts(name), egui::FontId::new(12.0, semibold()), col);
             }
         }
     });
@@ -173,7 +173,7 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
                     (_, None) => "no number found".to_string(),
                 };
                 let good = read.iter().all(|n| n.is_some());
-                note(ui, format!("In this picture Padloom reads: you {}, them {}.{}", say(areas[0].is_set(), read[0]), say(areas[1].is_set(), read[1]), if good { " If that's right, you're done." } else { "" }), if good { pal().teal } else { pal().face_y });
+                note(ui, tf!("In this picture Padloom reads: you {}, them {}.{}", say(areas[0].is_set(), read[0]), say(areas[1].is_set(), read[1]), if good { " If that's right, you're done." } else { "" }), if good { pal().teal } else { pal().face_y });
             }
             None => {
                 note(ui, "Reading…".into(), pal().faint);
@@ -193,7 +193,7 @@ fn preview(ui: &mut egui::Ui, title: &str, act: Option<&Activity>, why_not: &str
     let Some(a) = act else {
         let (rect, _) = ui.allocate_exact_size(vec2(width, 96.0), egui::Sense::hover());
         ui.painter().rect(rect, Rounding::same(10.0), pal().inset, Stroke::new(1.0_f32, pal().border));
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, why_not, egui::FontId::proportional(12.5), pal().muted);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ts(why_not), egui::FontId::proportional(12.5), pal().muted);
         return;
     };
     let buttons = a.buttons.len() as f32;
@@ -201,13 +201,13 @@ fn preview(ui: &mut egui::Ui, title: &str, act: Option<&Activity>, why_not: &str
     let p = ui.painter();
     p.rect(rect, Rounding::same(10.0), pal().inset, Stroke::new(1.0_f32, pal().border));
     let x = rect.left() + 14.0;
-    p.text(egui::pos2(x, rect.top() + 18.0), egui::Align2::LEFT_CENTER, format!("{} {title}", a.kind.label()), egui::FontId::new(11.5, semibold()), pal().muted);
+    p.text(egui::pos2(x, rect.top() + 18.0), egui::Align2::LEFT_CENTER, ts(format!("{} {title}", a.kind.label())), egui::FontId::new(11.5, semibold()), pal().muted);
     // The picture: Padloom can't fetch it, so its place is marked.
     let tile = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 34.0), vec2(64.0, 64.0));
     let mut text_x = x;
     if a.large_image.is_some() {
         p.rect_filled(tile, Rounding::same(8.0), pal().card_hi);
-        p.text(tile.center(), egui::Align2::CENTER_CENTER, "picture", egui::FontId::proportional(10.5), pal().faint);
+        p.text(tile.center(), egui::Align2::CENTER_CENTER, ts("picture"), egui::FontId::proportional(10.5), pal().faint);
         if a.small_image.is_some() {
             let c = tile.right_bottom() - vec2(4.0, 4.0);
             p.circle_filled(c, 12.0, pal().inset);
@@ -217,20 +217,20 @@ fn preview(ui: &mut egui::Ui, title: &str, act: Option<&Activity>, why_not: &str
     }
     let clip = p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(text_x, rect.top()), egui::pos2(rect.right() - 12.0, rect.bottom())));
     let mut y = tile.top() + 9.0;
-    clip.text(egui::pos2(text_x, y), egui::Align2::LEFT_CENTER, title, egui::FontId::new(14.0, semibold()), pal().text);
+    clip.text(egui::pos2(text_x, y), egui::Align2::LEFT_CENTER, ts(title), egui::FontId::new(14.0, semibold()), pal().text);
     for line in [&a.details, &a.state].into_iter().flatten() {
         y += 18.0;
-        clip.text(egui::pos2(text_x, y), egui::Align2::LEFT_CENTER, line, egui::FontId::proportional(12.5), pal().text.gamma_multiply(0.85));
+        clip.text(egui::pos2(text_x, y), egui::Align2::LEFT_CENTER, ts(line), egui::FontId::proportional(12.5), pal().text.gamma_multiply(0.85));
     }
     if let Some(start) = a.start {
         y += 18.0;
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(start);
-        clip.text(egui::pos2(text_x, y), egui::Align2::LEFT_CENTER, format!("{}:{:02}", secs / 60, secs % 60), egui::FontId::new(12.0, semibold()), pal().teal);
+        clip.text(egui::pos2(text_x, y), egui::Align2::LEFT_CENTER, ts(format!("{}:{:02}", secs / 60, secs % 60)), egui::FontId::new(12.0, semibold()), pal().teal);
     }
     for (i, (label, _)) in a.buttons.iter().enumerate() {
         let b = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 110.0 + i as f32 * 36.0), vec2(width - 28.0, 30.0));
         p.rect_filled(b, Rounding::same(6.0), pal().card_hi);
-        p.text(b.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::new(12.5, semibold()), pal().text);
+        p.text(b.center(), egui::Align2::CENTER_CENTER, ts(label), egui::FontId::new(12.5, semibold()), pal().text);
     }
 }
 
@@ -246,7 +246,7 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, "Mute and deafen from your controller");
-            ui.add(egui::Label::new(RichText::new("Padloom presses Discord's own shortcuts: Ctrl+Shift+M for mute and Ctrl+Shift+D for deafen. They work as they are while Discord is the window in front. To use them inside a game, teach Discord each one once: click Send in 3 seconds here, then in Discord open Settings → Keybinds → Add a Keybind, choose Toggle Mute (or Toggle Deafen), click Record Keybind and wait for the keys to arrive.").size(12.0).color(pal().muted)).wrap());
+            ui.add(egui::Label::new(rt("Padloom presses Discord's own shortcuts: Ctrl+Shift+M for mute and Ctrl+Shift+D for deafen. They work as they are while Discord is the window in front. To use them inside a game, teach Discord each one once: click Send in 3 seconds here, then in Discord open Settings → Keybinds → Add a Keybind, choose Toggle Mute (or Toggle Deafen), click Record Keybind and wait for the keys to arrive.").size(12.0).color(pal().muted)).wrap());
             ui.add_space(8.0);
             for (name, key, vk) in [("Toggle mute", "Ctrl+Shift+M", DiscordKey::Mute), ("Toggle deafen", "Ctrl+Shift+D", DiscordKey::Deafen)] {
                 let id = egui::Id::new(("discord-send", key));
@@ -256,22 +256,22 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new(format!("{name} · {key}")).color(pal().text));
+                        ui.label(rt(format!("{name} · {key}")).color(pal().text));
                         let about = match bound {
-                            Some(b) => format!("On {} in set {} of {}", self.kind.label(b), set + 1, self.edit.name),
+                            Some(b) => tf!("On {} in set {} of {}", self.kind.label(b), set + 1, self.edit.name),
                             None if vk == DiscordKey::Mute => "Not on a button yet".to_string(),
                             None => "On any button: Add action, then Discord, in the Controller tab".to_string(),
                         };
-                        ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                        ui.label(rt(about).size(11.5).color(pal().faint));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         match left {
                             Some(l) => {
-                                ui.label(RichText::new(format!("Pressing {key} in {}…", l.as_secs() + 1)).color(pal().teal));
+                                ui.label(rt(tf!("Pressing {key} in {}…", l.as_secs() + 1)).color(pal().teal));
                                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                             }
                             None => {
-                                if ui.add(ghost_button("Send in 3 seconds")).on_hover_text(format!("Presses {key} once, three seconds from now")).clicked() {
+                                if ui.add(ghost_button("Send in 3 seconds")).on_hover_text(tf!("Presses {key} once, three seconds from now")).clicked() {
                                     send_soon(vk);
                                     ui.data_mut(|d| d.insert_temp(id, std::time::Instant::now()));
                                 }
@@ -279,8 +279,8 @@ impl App {
                         }
                         if vk == DiscordKey::Mute && bound != Some(Btn::Misc1) {
                             let taken = self.edit.sets[set].buttons.get(&Btn::Misc1).is_some_and(|b| !b.is_empty());
-                            let text = if taken { format!("Replace what the {button} button does") } else { format!("Put it on the {button} button") };
-                            if ui.add(primary_button(&text)).on_hover_text(format!("In set {} of {}", set + 1, self.edit.name)).clicked() {
+                            let text = if taken { tf!("Replace what the {button} button does") } else { tf!("Put it on the {button} button") };
+                            if ui.add(primary_button(&text)).on_hover_text(tf!("In set {} of {}", set + 1, self.edit.name)).clicked() {
                                 bind_mute = true;
                             }
                         }
@@ -292,7 +292,7 @@ impl App {
         if bind_mute && self.snapshot.is_none() {
             self.edit.sets[set].buttons.insert(Btn::Misc1, Binding { actions: vec![Action::Discord { what: DiscordKey::Mute }], ..Default::default() });
             self.commit_profile();
-            self.notify(format!("The {button} button now mutes Discord"), false);
+            self.notify(tf!("The {button} button now mutes Discord"), false);
         }
     }
 
@@ -313,7 +313,7 @@ impl App {
     pub(super) fn discord_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Discord", cfg);
-            ui.label(RichText::new("What shows under your name on Discord while Padloom runs: the game you are playing and its score, or a status you make yourself.").size(12.0).color(pal().muted));
+            ui.label(rt("What shows under your name on Discord while Padloom runs: the game you are playing and its score, or a status you make yourself.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
             // Dev aid: a snapshot shows made-up settings (PADLOOM_SNAPSHOT_DISCORD=own for a status
             // of one's own), never the real ones.
@@ -332,12 +332,12 @@ impl App {
                     if d.enabled {
                         let (text, col) = match (discord::app_id(d), discord::link()) {
                             (None, _) => ("Needs an Application ID (below) before anything can show.".to_string(), pal().danger),
-                            (_, Link::Connected(name)) => (format!("Connected to Discord as {name}."), pal().teal),
+                            (_, Link::Connected(name)) => (tf!("Connected to Discord as {name}."), pal().teal),
                             (_, Link::NoDiscord) => ("Waiting for Discord: open the Discord app on this PC.".to_string(), pal().muted),
-                            (_, Link::Refused(why)) => (format!("Discord said no: {why}"), pal().danger),
+                            (_, Link::Refused(why)) => (tf!("Discord said no: {why}"), pal().danger),
                             (_, Link::Off) => ("Nothing to show right now.".to_string(), pal().muted),
                         };
-                        ui.label(RichText::new(text).size(12.0).color(col));
+                        ui.label(rt(text).size(12.0).color(col));
                     }
                 });
                 ui.add_space(12.0);
@@ -359,7 +359,7 @@ impl App {
                     if needs_id {
                         field(ui, "Application ID", "From your Discord application", &mut d.app_id, "A long number, such as 1234567890123456789");
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("The title people see (\"Playing …\") is the name of a Discord application. Make one, name it what the title should say, and paste its Application ID here.").size(12.0).color(pal().muted));
+                            ui.label(rt("The title people see (\"Playing …\") is the name of a Discord application. Make one, name it what the title should say, and paste its Application ID here.").size(12.0).color(pal().muted));
                             if ui.add(ghost_button("Open Discord's developer page")).clicked() {
                                 crate::platform::open_url(discord::PORTAL);
                             }
@@ -381,8 +381,8 @@ impl App {
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 1.0;
-                                            ui.label(RichText::new(name).color(pal().text));
-                                            ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                                            ui.label(rt(name).color(pal().text));
+                                            ui.label(rt(about).size(11.5).color(pal().faint));
                                         });
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             segmented(ui, colour, &crate::model::TeamColour::ALL);
@@ -396,7 +396,7 @@ impl App {
                         PresenceMode::Custom => {
                             let c = &mut d.custom;
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Kind of status").color(pal().text));
+                                ui.label(rt("Kind of status").color(pal().text));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     segmented(ui, &mut c.kind, &[(ActivityKind::Competing, "Competing in"), (ActivityKind::Watching, "Watching"), (ActivityKind::Listening, "Listening to"), (ActivityKind::Playing, "Playing")]);
                                 });
@@ -404,32 +404,32 @@ impl App {
                             ui.add_space(6.0);
                             field(ui, "First line", "At least two letters", &mut c.details, "Ranked in {game}");
                             field(ui, "Second line", "At least two letters", &mut c.state, "Score {score}");
-                            ui.label(RichText::new("In any line: {game} is the game running, {score} the score Padloom reads under \"My game\" (\"3 – 1\"), {mine} and {theirs} its two sides, {profile} your Padloom profile.").size(11.5).color(pal().faint));
+                            ui.label(rt("In any line: {game} is the game running, {score} the score Padloom reads under \"My game\" (\"3 – 1\"), {mine} and {theirs} its two sides, {profile} your Padloom profile.").size(11.5).color(pal().faint));
                             ui.add_space(8.0);
                             section_title(ui, "Pictures");
                             field(ui, "Large picture", "A link to a picture", &mut c.large_image, "https://… ending in .png, .jpg or .gif");
                             field(ui, "Its hover text", "", &mut c.large_text, "Shown when the picture is pointed at");
                             field(ui, "Small picture", "On the large one's corner", &mut c.small_image, "https://…");
                             field(ui, "Its hover text", "", &mut c.small_text, "Shown when the small picture is pointed at");
-                            ui.label(RichText::new("Discord fetches pictures itself, so a picture has to be on the internet: paste its link. A picture uploaded to your Discord application (Rich Presence → Art assets) works by its name instead.").size(11.5).color(pal().faint));
+                            ui.label(rt("Discord fetches pictures itself, so a picture has to be on the internet: paste its link. A picture uploaded to your Discord application (Rich Presence → Art assets) works by its name instead.").size(11.5).color(pal().faint));
                             ui.add_space(8.0);
                             toggle_row(ui, "Show a clock", "Counts up from when the status went up", &mut c.show_time);
                             ui.add_space(8.0);
                             section_title(ui, "Buttons");
                             for (i, b) in c.buttons.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(format!("Button {}", i + 1)).color(pal().text));
-                                    ui.add(egui::TextEdit::singleline(&mut b.label).hint_text("What it says").desired_width(170.0).char_limit(32));
-                                    ui.add(egui::TextEdit::singleline(&mut b.url).hint_text("https://… where it goes").desired_width(f32::INFINITY));
+                                    ui.label(rt(tf!("Button {}", i + 1)).color(pal().text));
+                                    ui.add(egui::TextEdit::singleline(&mut b.label).hint_text(tx("What it says")).desired_width(170.0).char_limit(32));
+                                    ui.add(egui::TextEdit::singleline(&mut b.url).hint_text(tx("https://… where it goes")).desired_width(f32::INFINITY));
                                 });
                                 if !b.url.trim().is_empty() && !discord::link_ok(&b.url) {
-                                    ui.label(RichText::new("That link needs to start with https:// and have no spaces, or the button is left out.").size(11.5).color(pal().danger));
+                                    ui.label(rt("That link needs to start with https:// and have no spaces, or the button is left out.").size(11.5).color(pal().danger));
                                 } else if !b.url.trim().is_empty() && b.label.trim().is_empty() {
-                                    ui.label(RichText::new("Give the button something to say, or it is left out.").size(11.5).color(pal().danger));
+                                    ui.label(rt("Give the button something to say, or it is left out.").size(11.5).color(pal().danger));
                                 }
                                 ui.add_space(2.0);
                             }
-                            ui.label(RichText::new("Other people see the buttons on your profile; Discord may not show you your own.").size(11.5).color(pal().faint));
+                            ui.label(rt("Other people see the buttons on your profile; Discord may not show you your own.").size(11.5).color(pal().faint));
                         }
                     }
                 });

@@ -5,7 +5,7 @@ use super::App;
 use crate::model::Config;
 use crate::scripts::{self, ScriptDef};
 use crate::storage;
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke, vec2};
+use eframe::egui::{self, Color32, Rounding, Stroke, vec2};
 use std::sync::atomic::Ordering;
 
 const HELP: &str = "Works like G Hub scripts: define OnEvent(event, arg) and use MoveMouseRelative, PressKey, ReleaseKey, PressMouseButton, IsMouseButtonPressed, Sleep, OutputLogMessage and the rest. \
@@ -39,7 +39,7 @@ impl App {
                     list.push(ScriptDef { name, code: "function OnEvent(event, arg)\n    if event == \"MOUSE_BUTTON_PRESSED\" and arg == 5 then\n        OutputLogMessage(\"Forward button\\n\")\n    end\nend\n".into(), ..Default::default() });
                     sel = list.len() - 1;
                 }
-                if ui.add(ghost_button("Import file…")).on_hover_text(".lua or .txt").clicked() {
+                if ui.add(ghost_button("Import file…")).on_hover_text(tx(".lua or .txt")).clicked() {
                     if let Some(path) = crate::platform::open_script_dialog(self.hwnd.load(Ordering::Relaxed)) {
                         match std::fs::read(&path) {
                             Ok(bytes) => {
@@ -48,14 +48,14 @@ impl App {
                                 list.push(ScriptDef { name: unique(&list, &stem), code, ..Default::default() });
                                 sel = list.len() - 1;
                             }
-                            Err(e) => self.notify(format!("Could not read the file: {e}"), true),
+                            Err(e) => self.notify(tf!("Could not read the file: {e}"), true),
                         }
                     }
                 }
-                ui.menu_button("Library", |ui| {
+                ui.menu_button(tx("Library"), |ui| {
                     ui.set_min_width(300.0);
                     for p in super::script_library::PRESETS {
-                        let r = ui.add(egui::Button::new(RichText::new(p.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(p.about);
+                        let r = ui.add(egui::Button::new(rt(p.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(tx(p.about));
                         if r.clicked() {
                             list.push(ScriptDef { name: unique(&list, p.name), code: p.code.into(), ..Default::default() });
                             sel = list.len() - 1;
@@ -64,8 +64,8 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Ready-made scripts to start from");
-                if ui.add(ghost_button("Paste as new")).on_hover_text("Makes a script from what you've copied").clicked() {
+                .on_hover_text(tx("Ready-made scripts to start from"));
+                if ui.add(ghost_button("Paste as new")).on_hover_text(tx("Makes a script from what you've copied")).clicked() {
                     if let Ok(mut cb) = arboard_text() {
                         cb = cb.replace("\r\n", "\n");
                         if !cb.trim().is_empty() {
@@ -76,13 +76,13 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            ui.label(RichText::new(HELP).size(12.0).color(pal().muted));
+            ui.label(rt(HELP).size(12.0).color(pal().muted));
             if cfg.only_in_game {
-                ui.label(RichText::new("Only in games is on: scripts pause while something other than a game is in front.").size(12.0).color(pal().teal));
+                ui.label(rt("Only in games is on: scripts pause while something other than a game is in front.").size(12.0).color(pal().teal));
             }
             ui.add_space(10.0);
             if list.is_empty() {
-                ui.label(RichText::new("No scripts yet. Make one, import a .lua or .txt file, or copy a script and press Paste as new.").color(pal().faint));
+                ui.label(rt("No scripts yet. Make one, import a .lua or .txt file, or copy a script and press Paste as new.").color(pal().faint));
                 return;
             }
             sel = sel.min(list.len() - 1);
@@ -92,8 +92,8 @@ impl App {
                 for (i, s) in list.iter().enumerate() {
                     let on = i == sel;
                     let run = scripts::is_running(&s.name);
-                    let text = RichText::new(format!("{} {}", if run { "●" } else { "○" }, s.name)).color(if on { pal().text } else { pal().muted });
-                    let b = egui::Button::new(text)
+                    let text = rt(format!("{} {}", if run { "●" } else { "○" }, s.name)).color(if on { pal().text } else { pal().muted });
+                    let b = egui::Button::new(tx(text))
                         .min_size(vec2(0.0, CTL_H))
                         .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
                         .stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border }))
@@ -110,7 +110,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 let running = scripts::is_running(&list[sel].name);
                 ui.horizontal(|ui| {
-                    ui.label("Name");
+                    ui.label(tx("Name"));
                     let old = list[sel].name.clone();
                     let r = ui.add_enabled(!running, egui::TextEdit::singleline(&mut list[sel].name).desired_width(220.0));
                     if r.lost_focus() && (list[sel].name.trim().is_empty() || list.iter().filter(|s| s.name == list[sel].name).count() > 1) {
@@ -124,12 +124,12 @@ impl App {
                             if ui.add(primary_button("Stop")).clicked() {
                                 scripts::stop(&list[sel].name);
                             }
-                            ui.label(RichText::new("● Running").color(pal().teal));
-                        } else if ui.add(primary_button("Run")).on_hover_text("Runs until you press Stop").clicked() {
+                            ui.label(rt("● Running").color(pal().teal));
+                        } else if ui.add(primary_button("Run")).on_hover_text(tx("Runs until you press Stop")).clicked() {
                             scripts::start(&list[sel]);
                         }
                         if !running {
-                            ui.label(RichText::new("○ Stopped").color(pal().muted));
+                            ui.label(rt("○ Stopped").color(pal().muted));
                         }
                     });
                 });
@@ -143,28 +143,28 @@ impl App {
                 }
                 let mut cancel = false;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Hotkeys");
+                    ui.label(tx("Hotkeys"));
                     let def = &mut list[sel];
                     let mut remove = None;
                     for (i, hk) in def.hotkeys.iter().enumerate() {
                         let picking = pick.as_ref().is_some_and(|p| p.1 == Some(i));
-                        let text = if picking { RichText::new("Press any button…").color(pal().accent) } else { RichText::new(hk.label()).color(pal().text) };
-                        let chip = egui::Button::new(text).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
-                        if ui.add(chip).on_hover_text("Click, then press the new button").clicked() && pick.is_none() {
+                        let text = if picking { rt("Press any button…").color(pal().accent) } else { rt(hk.label()).color(pal().text) };
+                        let chip = egui::Button::new(tx(text)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+                        if ui.add(chip).on_hover_text(tx("Click, then press the new button")).clicked() && pick.is_none() {
                             pick = Some((sel, Some(i), scripts::Picker::default(), std::time::Instant::now()));
                         }
-                        if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this hotkey").clicked() {
+                        if ui.add(egui::Button::new(rt("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text(tx("Remove this hotkey")).clicked() {
                             remove = Some(i);
                         }
                         ui.add_space(4.0);
                     }
                     if pick.as_ref().is_some_and(|p| p.1.is_none()) {
-                        let chip = egui::Button::new(RichText::new("Press any button…").color(pal().accent)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
+                        let chip = egui::Button::new(rt("Press any button…").color(pal().accent)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
                         ui.add(chip);
                     }
                     if pick.is_some() {
                         cancel = ui.add(ghost_button("Cancel")).clicked();
-                    } else if ui.add(ghost_button("+ Add hotkey")).on_hover_text("Then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.").clicked() {
+                    } else if ui.add(ghost_button("+ Add hotkey")).on_hover_text(tx("Then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.")).clicked() {
                         pick = Some((sel, None, scripts::Picker::default(), std::time::Instant::now()));
                     }
                     if let Some(i) = remove {
@@ -211,15 +211,15 @@ impl App {
                 } else {
                     "Toggle: press a hotkey to start the script, press again to stop it. Works in any app, not while Padloom is in front."
                 };
-                ui.label(RichText::new(hint).size(12.0).color(pal().muted));
+                ui.label(rt(hint).size(12.0).color(pal().muted));
                 if !def.hotkeys.is_empty() && !scripts::allowed() {
-                    ui.label(RichText::new(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
+                    ui.label(rt(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
                 }
                 // Mouse precision: MoveMouseRelative in tenths, hundredths or thousandths of a pixel.
                 ui.add_space(4.0);
                 let mut precision = list[sel].mouse_precision();
                 ui.horizontal(|ui| {
-                    ui.label("Mouse precision");
+                    ui.label(tx("Mouse precision"));
                     ui.add_enabled_ui(!running, |ui| {
                         segmented(ui, &mut precision, &[(1, "1"), (10, "10"), (100, "100"), (1000, "1000")]);
                     });
@@ -229,18 +229,18 @@ impl App {
                 }
                 let hint = match precision {
                     1 => "1: MoveMouseRelative counts whole pixels, as scripts always have.".to_string(),
-                    p => format!("{p}: MoveMouseRelative counts 1/{p} of a pixel, so MoveMouseRelative(0, {}) moves 1.5 pixels down. Type whole numbers; what's left over is kept for the next move.", p as u32 * 3 / 2),
+                    p => tf!("{p}: MoveMouseRelative counts 1/{p} of a pixel, so MoveMouseRelative(0, {}) moves 1.5 pixels down. Type whole numbers; what's left over is kept for the next move.", p as u32 * 3 / 2),
                 };
-                ui.label(RichText::new(hint).size(12.0).color(pal().muted));
+                ui.label(rt(hint).size(12.0).color(pal().muted));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().id_salt("script-code").max_height(380.0).show(ui, |ui| {
                     ui.add_enabled(
                         !running,
-                        egui::TextEdit::multiline(&mut list[sel].code).code_editor().desired_rows(18).desired_width(f32::INFINITY).hint_text("Paste your script here (Ctrl+V)"),
+                        egui::TextEdit::multiline(&mut list[sel].code).code_editor().desired_rows(18).desired_width(f32::INFINITY).hint_text(tx("Paste your script here (Ctrl+V)")),
                     );
                 });
                 if running {
-                    ui.label(RichText::new("Stop the script to edit it.").size(12.0).color(pal().faint));
+                    ui.label(rt("Stop the script to edit it.").size(12.0).color(pal().faint));
                 }
                 let log = scripts::log(&list[sel].name);
                 if !log.is_empty() {
@@ -261,7 +261,7 @@ impl App {
         if list != before {
             scripts::set_library(&list);
             if let Err(e) = storage::save_scripts(&list) {
-                self.notify(format!("Could not save scripts: {e}"), true);
+                self.notify(tf!("Could not save scripts: {e}"), true);
             }
         }
         ctx.data_mut(|d| {
@@ -283,10 +283,10 @@ fn console(ui: &mut egui::Ui, log: &[String]) {
     ui.horizontal(|ui| {
         section_title(ui, "Output");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(ghost_button("Copy all")).on_hover_text("Copies every line. To copy part of it, drag over the lines and press Ctrl+C.").clicked() {
+            if ui.add(ghost_button("Copy all")).on_hover_text(tx("Copies every line. To copy part of it, drag over the lines and press Ctrl+C.")).clicked() {
                 ui.ctx().copy_text(text.clone());
             }
-            ui.label(RichText::new(format!("{} lines", log.len())).size(12.0).color(pal().faint));
+            ui.label(rt(format!("{} lines", log.len())).size(12.0).color(pal().faint));
         });
     });
     let (plain, error) = (pal().muted, Color32::from_rgb(240, 110, 110));

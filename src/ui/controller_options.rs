@@ -40,18 +40,18 @@ impl App {
                     },
                     (crate::engine::VirtState::Off, _) => ("Starting…", pal().muted),
                 };
-                ui.label(RichText::new(text).size(12.0).color(colour));
+                ui.label(rt(text).size(12.0).color(colour));
                 if let crate::hidhide::HideState::Failed(e) = &self.shared.status().hide {
-                    ui.label(RichText::new(e).size(12.0).color(pal().faint));
+                    ui.label(rt(e).size(12.0).color(pal().faint));
                 }
                 ui.horizontal(|ui| {
                     match &progress {
                         crate::drivers::Progress::Working(m) => {
                             ui.spinner();
-                            ui.label(RichText::new(m).size(12.0).color(pal().muted));
+                            ui.label(rt(m).size(12.0).color(pal().muted));
                         }
                         _ if vigem && hidhide => {
-                            ui.label(RichText::new("ViGEmBus and HidHide are installed.").size(12.0).color(pal().faint));
+                            ui.label(rt("ViGEmBus and HidHide are installed.").size(12.0).color(pal().faint));
                         }
                         _ => {
                             let missing = match (vigem, hidhide) {
@@ -59,11 +59,11 @@ impl App {
                                 (false, true) => "Install ViGEmBus",
                                 _ => "Install HidHide",
                             };
-                            if ui.button(missing).on_hover_text("Downloads the official installers from GitHub and runs them. Windows asks once for admin permission.").clicked() {
+                            if ui.button(tx(missing)).on_hover_text(tx("Downloads the official installers from GitHub and runs them. Windows asks once for admin permission.")).clicked() {
                                 crate::drivers::install(self.drivers.clone(), ui.ctx().clone());
                             }
                             if let crate::drivers::Progress::Failed(e) = &progress {
-                                ui.label(RichText::new(e).size(12.0).color(pal().danger));
+                                ui.label(rt(e).size(12.0).color(pal().danger));
                             }
                         }
                     }
@@ -92,7 +92,7 @@ impl App {
             setting_row(ui, "Polling rate", "How often Padloom reads the controller", |ui| {
                 segmented(ui, &mut cfg.poll_hz, &[(1000, "1000 Hz"), (500, "500 Hz"), (250, "250 Hz"), (125, "125 Hz")]);
             });
-            setting_row(ui, "Wheel repeat", &format!("How fast a button bound to the mouse wheel scrolls while held, in the {} profile", self.edit.name), |ui| {
+            setting_row(ui, "Wheel repeat", &tf!("How fast a button bound to the mouse wheel scrolls while held, in the {} profile", self.edit.name), |ui| {
                 profile_changed |= ui.add(egui::Slider::new(&mut self.edit.wheel_rate, 1.0..=60.0).suffix(" notches/s").max_decimals(0)).changed();
             });
         });
@@ -107,18 +107,7 @@ impl App {
                 }
                 segmented(ui, &mut h.vibration, &[(Level::Strong, "Strong"), (Level::Medium, "Medium"), (Level::Weak, "Weak"), (Level::Off, "Off")]);
             });
-            for (i, name) in ["L2 effect", "R2 effect"].into_iter().enumerate() {
-                let text = match h.triggers[i] {
-                    TriggerFx::Off => "Left to the game",
-                    TriggerFx::Resistance => "Steady push back",
-                    TriggerFx::Click => "Firm, then gives way like a gun trigger",
-                    TriggerFx::Buzz => "Shakes while you pull it",
-                    TriggerFx::Game => "Shakes along with the game's vibration",
-                };
-                setting_row(ui, name, text, |ui| {
-                    segmented(ui, &mut h.triggers[i], &[(TriggerFx::Game, "Game"), (TriggerFx::Buzz, "Buzz"), (TriggerFx::Click, "Click"), (TriggerFx::Resistance, "Resistance"), (TriggerFx::Off, "Off")]);
-                });
-            }
+            trigger_rows(ui, &mut h.triggers);
             if h.triggers != [TriggerFx::Off; 2] {
                 setting_row(ui, "Trigger intensity", "How strong the L2 and R2 effects are", |ui| {
                     segmented(ui, &mut h.trigger_level, &[(Level::Strong, "Strong"), (Level::Medium, "Medium"), (Level::Weak, "Weak")]);
@@ -129,7 +118,7 @@ impl App {
             } else {
                 "Works over USB. Trigger effects need a DualSense. Turn on Virtual controller above to get vibration from games here; with it off, games that support your controller handle it themselves."
             };
-            ui.add(egui::Label::new(RichText::new(note).size(12.0).color(pal().faint)).wrap());
+            ui.add(egui::Label::new(rt(note).size(12.0).color(pal().faint)).wrap());
             toggle_row(ui, "Pulse the light bar when the battery is low", "Red, while a controller's battery is at or under the level set on the Battery page. Over USB, with battery levels on", &mut cfg.haptics.low_pulse);
         });
         profile_changed
@@ -146,7 +135,7 @@ impl App {
             ui.set_width(ui.available_width());
             section_title(ui, "Motion aiming");
             let g = &mut set.gyro;
-            changed |= toggle_row(ui, "Aim by moving the controller", &format!("Turning the controller moves the mouse, in {title}. For PlayStation controllers, which have the sensor for it; pair it with a stick for big turns"), &mut g.enabled);
+            changed |= toggle_row(ui, "Aim by moving the controller", &tf!("Turning the controller moves the mouse, in {title}. For PlayStation controllers, which have the sensor for it; pair it with a stick for big turns"), &mut g.enabled);
             if !g.enabled {
                 return;
             }
@@ -157,9 +146,9 @@ impl App {
             });
             if g.when != GyroWhen::Always {
                 setting_row(ui, "Button", if g.when == GyroWhen::WhileHeld { "Motion aims while this is held. It still does whatever else it is set to" } else { "Motion stops while this is held, so you can bring your hands back level" }, |ui| {
-                    egui::ComboBox::from_id_salt("gyro-key").width(170.0).selected_text(g.key.label(kind)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("gyro-key").width(170.0).selected_text(tx(g.key.label(kind))).show_ui(ui, |ui| {
                         for k in GyroKey::all() {
-                            changed |= ui.selectable_value(&mut g.key, k, k.label(kind)).changed();
+                            changed |= ui.selectable_value(&mut g.key, k, tx(k.label(kind))).changed();
                         }
                     });
                 });
@@ -189,10 +178,10 @@ impl App {
                     p.vline(c.x, rect.top() + 8.0..=rect.bottom() - 8.0, Stroke::new(1.0_f32, pal().border));
                     let at = c + vec2((right / 200.0).clamp(-1.0, 1.0) * (rect.width() / 2.0 - 14.0), (-up / 200.0).clamp(-1.0, 1.0) * (rect.height() / 2.0 - 8.0));
                     p.circle_filled(at, 6.0, pal().teal);
-                    p.text(rect.left_top() + vec2(10.0, 6.0), egui::Align2::LEFT_TOP, "The sensor, live: turn the controller", egui::FontId::proportional(11.5), pal().faint);
+                    p.text(rect.left_top() + vec2(10.0, 6.0), egui::Align2::LEFT_TOP, ts("The sensor, live: turn the controller"), egui::FontId::proportional(11.5), pal().faint);
                 }
                 None => {
-                    p.text(rect.center(), egui::Align2::CENTER_CENTER, "No motion sensor is being read. Connect a DualSense or DualShock 4.", egui::FontId::proportional(12.0), pal().faint);
+                    p.text(rect.center(), egui::Align2::CENTER_CENTER, ts("No motion sensor is being read. Connect a DualSense or DualShock 4."), egui::FontId::proportional(12.0), pal().faint);
                 }
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
@@ -200,9 +189,22 @@ impl App {
         ui.add_space(12.0);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            section_title(ui, "Triggers");
+            let mut on = set.trigger_fx.is_some();
+            if toggle_row(ui, "Give this configuration its own trigger feel", &tf!("L2 and R2 push back or shake this way while {title} is in use: a gun trigger for one game, nothing for another. Off uses the effects on the Options tab. DualSense over USB"), &mut on) {
+                set.trigger_fx = on.then_some([TriggerFx::Off, TriggerFx::Click]);
+                changed = true;
+            }
+            if let Some(fx) = &mut set.trigger_fx {
+                changed |= trigger_rows(ui, fx);
+            }
+        });
+        ui.add_space(12.0);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             section_title(ui, "Light bar");
             let mut on = set.light.is_some();
-            if toggle_row(ui, "Give this configuration a colour", &format!("The light bar shows it while {title} is in use, so a glance at the controller says which one you are on. PlayStation controllers over USB. Off leaves the light as it is"), &mut on) {
+            if toggle_row(ui, "Give this configuration a colour", &tf!("The light bar shows it while {title} is in use, so a glance at the controller says which one you are on. PlayStation controllers over USB. Off leaves the light as it is"), &mut on) {
                 set.light = on.then_some([0x7C, 0x6C, 0xFF]);
                 changed = true;
             }
@@ -221,10 +223,28 @@ impl App {
                             changed = true;
                         }
                     }
-                    changed |= ui.color_edit_button_srgb(colour).on_hover_text("Any colour").changed();
+                    changed |= ui.color_edit_button_srgb(colour).on_hover_text(tx("Any colour")).changed();
                 });
             }
         });
         changed
     }
+}
+
+/// The two rows that choose what L2 and R2 feel like. Returns whether either changed.
+fn trigger_rows(ui: &mut egui::Ui, fx: &mut [TriggerFx; 2]) -> bool {
+    let mut changed = false;
+    for (i, name) in ["L2 effect", "R2 effect"].into_iter().enumerate() {
+        let text = match fx[i] {
+            TriggerFx::Off => "Left to the game",
+            TriggerFx::Resistance => "Steady push back",
+            TriggerFx::Click => "Firm, then gives way like a gun trigger",
+            TriggerFx::Buzz => "Shakes while you pull it",
+            TriggerFx::Game => "Shakes along with the game's vibration",
+        };
+        setting_row(ui, name, text, |ui| {
+            changed |= segmented(ui, &mut fx[i], &[(TriggerFx::Game, "Game"), (TriggerFx::Buzz, "Buzz"), (TriggerFx::Click, "Click"), (TriggerFx::Resistance, "Resistance"), (TriggerFx::Off, "Off")]);
+        });
+    }
+    changed
 }

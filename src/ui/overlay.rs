@@ -11,7 +11,7 @@ use crate::engine::{self, Status};
 use crate::mapping::PadSnapshot;
 use crate::model::*;
 use crate::storage;
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2, ViewportCommand, vec2};
+use eframe::egui::{self, Color32, Rounding, Stroke, Vec2, ViewportCommand, vec2};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -486,18 +486,18 @@ impl App {
                     ui.set_width(ui.available_width());
                     toggle_row(ui, "Show overlay", "A floating controller (or keyboard and mouse) that lights up as you press. Capture it in OBS with Window Capture: \"Padloom Overlay\".", &mut o.enabled);
                     ui.horizontal(|ui| {
-                        ui.label("Shows");
+                        ui.label(tx("Shows"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             segmented(ui, &mut o.kbm, &[(true, "Keyboard & mouse"), (false, "Controller")]);
                         });
                     });
                     toggle_row(ui, "Switch automatically", "Shows the controller while you use it and the keyboard and mouse while you use those. A button rebound to the other device doesn't switch it.", &mut o.auto_switch);
                     if o.auto_switch {
-                        ui.label(RichText::new("While this tab is open the overlay shows the one picked above, so you can put each where you want it.").size(12.0).color(pal().muted));
+                        ui.label(rt("While this tab is open the overlay shows the one picked above, so you can put each where you want it.").size(12.0).color(pal().muted));
                     }
                     if o.kbm || o.auto_switch {
                         ui.horizontal(|ui| {
-                            ui.label("Keyboard size");
+                            ui.label(tx("Keyboard size"));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 segmented(ui, &mut o.kbm_size, &[(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Compact"), (KbmSize::Complete, "Full size")]);
                             });
@@ -505,11 +505,11 @@ impl App {
                     }
                     if !o.kbm || o.auto_switch {
                     ui.horizontal(|ui| {
-                        ui.label("Controller");
+                        ui.label(tx("Controller"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            egui::ComboBox::from_id_salt("overlay-model").width(220.0).selected_text(o.model.label()).show_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt("overlay-model").width(220.0).selected_text(tx(o.model.label())).show_ui(ui, |ui| {
                                 for m in OverlayModel::ALL {
-                                    ui.selectable_value(&mut o.model, m, m.label());
+                                    ui.selectable_value(&mut o.model, m, tx(m.label()));
                                 }
                             });
                         });
@@ -521,7 +521,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Window");
                     toggle_row(ui, "Always on top", "Stays above games in borderless or windowed mode. No window can draw over exclusive fullscreen.", &mut o.always_on_top);
-                    ui.label(RichText::new("While this tab is open, drag the overlay anywhere on screen or drag an edge or corner to resize it. The controller overlay and the keyboard & mouse overlay each keep their own place. With a game or anything else in front the overlay stays put and clicks go straight through it; on Padloom's other tabs it hides until you switch away from Padloom.").size(12.0).color(pal().muted));
+                    ui.label(rt("While this tab is open, drag the overlay anywhere on screen or drag an edge or corner to resize it. The controller overlay and the keyboard & mouse overlay each keep their own place. With a game or anything else in front the overlay stays put and clicks go straight through it; on Padloom's other tabs it hides until you switch away from Padloom.").size(12.0).color(pal().muted));
                     if ui.add(ghost_button("Reset position and size")).clicked() {
                         o.reset_token = o.reset_token.wrapping_add(1);
                     }
@@ -531,12 +531,12 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Look");
                     ui.horizontal(|ui| {
-                        ui.label("Background");
+                        ui.label(tx("Background"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             segmented(ui, &mut o.background, &[(OverlayBackground::Magenta, "Magenta"), (OverlayBackground::Green, "Green screen"), (OverlayBackground::Dark, "Dark"), (OverlayBackground::Transparent, "Transparent")]);
                         });
                     });
-                    ui.label("Press colour");
+                    ui.label(tx("Press colour"));
                     let app_glow = pal().glow;
                     let options: Vec<Swatch<GlowColour>> = GlowColour::ALL
                         .iter()
@@ -544,7 +544,7 @@ impl App {
                         .collect();
                     swatches(ui, &mut o.glow, &options);
                     ui.horizontal(|ui| {
-                        ui.label("Opacity");
+                        ui.label(tx("Opacity"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(egui::Slider::new(&mut o.opacity, 0.2..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                         });

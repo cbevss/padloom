@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod lang;
 mod amgp;
 mod battery;
 mod bundle;
@@ -20,6 +22,8 @@ mod keys;
 mod lighting;
 mod livescore;
 mod backup;
+mod gallery;
+mod games;
 mod clips;
 mod motion;
 mod toast;
@@ -228,6 +232,20 @@ fn main() -> eframe::Result<()> {
         println!("{}", screenscore::describe(args.get(i + 1).map_or("", |s| s), area));
         return Ok(());
     }
+    if let Some(i) = args.iter().position(|a| a == "--gallery-seed") {
+        // Dev aid: writes the gallery's first list, Padloom's own starter profiles.
+        if let Some(path) = args.get(i + 1) {
+            let _ = std::fs::write(path, gallery::seed(updater::current_version()));
+        }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--games") {
+        // Dev aid: lists the games found on this PC.
+        for g in games::installed() {
+            println!("{} | {} | {}", g.name, g.kind.label(), g.exe.as_deref().unwrap_or("-"));
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--motion-test") {
         // Dev aid: reads the controller's motion sensor for two seconds and says what it saw.
         let mut seen = 0;
@@ -273,6 +291,59 @@ fn main() -> eframe::Result<()> {
         std::thread::sleep(Duration::from_secs(2));
         let s = clips::state();
         println!("saved {:?} trouble {:?}", s.saved.map(|x| x.0), s.trouble);
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--clip-dump") {
+        let _ = clips::video::start_media();
+        println!("{}", args.get(i + 1).map_or(String::new(), |p| clips::join::dump(std::path::Path::new(p)).unwrap_or_else(|e| e.message())));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--play-test") {
+        // Dev aid: opens a clip in the player with its sound off, moves about in it, and cuts a
+        // stretch out of it to the exact picture. Says what came of each.
+        let Some(path) = args.get(i + 1).map(std::path::PathBuf::from) else { return Ok(()) };
+        let _ = clips::video::start_media();
+        let p = clips::play::Player::open(&path, true, || {});
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        wait(1500);
+        let _ = p.take_frame();
+        wait(100);
+        println!("opened: length {} first picture {:?} step {}", clips::play::clock(p.length()), p.take_frame().map(|f| (f.w, f.h, f.rgba.len())), p.frame_length());
+        p.seek(p.length() / 2);
+        wait(1200);
+        let mid = p.position();
+        println!("seek to {}: at {}", clips::play::clock(p.length() / 2), clips::play::clock(mid));
+        p.step(1);
+        wait(400);
+        let on = p.position();
+        p.step(-1);
+        wait(800);
+        println!("step on {} then back {} (one picture is {})", on - mid, p.position() - mid, p.frame_length());
+        p.play();
+        for _ in 0..10 {
+            wait(100);
+            let _ = p.take_frame();
+        }
+        println!("after a second of play: playing {} moved {}", p.playing(), clips::play::clock(p.position() - mid));
+        wait(1500);
+        println!("left undrawn for a while: playing {}", p.playing());
+        p.pause();
+        wait(200);
+        let at = p.position();
+        wait(300);
+        println!("paused: playing {} still {}", p.playing(), p.position() == at);
+        let out = path.with_file_name("exact-cut.mp4");
+        let (from, to) = (mid + 3 * p.frame_length(), mid + 3 * p.frame_length() + 10_000_000);
+        let t = Instant::now();
+        match clips::join::cut_exact(&path, from, to, &out, &|_| {}) {
+            Ok(length) => println!("exact cut from {}: length {} in {:?}, {:?}", clips::play::clock(from), clips::play::clock(length), t.elapsed(), clips::join::info(&out)),
+            Err(e) => println!("exact cut failed: {e}"),
+        }
+        // The cut's first picture should be the one the clip shows at that moment.
+        if let (Ok(a), Ok(b)) = (clips::join::picture(&path, from), clips::join::picture(&out, 0)) {
+            let diff = a.2.iter().zip(&b.2).map(|(x, y)| (*x as i64 - *y as i64).abs()).sum::<i64>() as f64 / a.2.len().max(1) as f64;
+            println!("first picture of the cut differs from the clip's at that moment by {diff:.2} of 255 a dot ({}x{} and {}x{})", a.0, a.1, b.0, b.1);
+        }
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--clip-test") {
@@ -362,6 +433,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let mut config = storage::load_config();
+    lang::set(config.language);
     let mut profiles = storage::load_profiles();
     if profiles.is_empty() {
         let p = model::Profile::default();

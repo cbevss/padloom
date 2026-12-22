@@ -302,6 +302,71 @@ pub fn design_font(ctx: &egui::Context, name: &str) -> FontFamily {
     own
 }
 
+pub use crate::lang::tr;
+
+/// Text to show, in the app's language where it has a translation. Every piece of styled text
+/// in the app is made here, so a text is translated wherever it comes from.
+pub fn rt(text: impl Into<String>) -> egui::RichText {
+    let text = text.into();
+    let to = tr(&text);
+    let to = (to != text).then(|| to.to_string());
+    egui::RichText::new(to.unwrap_or(text))
+}
+
+/// The same for text handed straight to a label, a button or a tip. Text that is already
+/// styled has been through [`rt`] and is passed on as it is.
+pub fn tx(text: impl Into<egui::WidgetText>) -> egui::WidgetText {
+    match text.into() {
+        egui::WidgetText::RichText(r) => {
+            let to = tr(r.text());
+            if to == r.text() { egui::WidgetText::RichText(r) } else { egui::WidgetText::RichText(egui::RichText::new(to.to_string())) }
+        }
+        other => other,
+    }
+}
+
+/// The same for text that is painted straight onto the window.
+pub fn ts(text: impl ToString) -> String {
+    let text = text.to_string();
+    let to = tr(&text);
+    if to == text { text } else { to.to_string() }
+}
+
+/// Adds the fonts a language needs where Padloom's own doesn't have its letters. They go
+/// after Padloom's fonts, so everything else looks as it did.
+pub fn sync_lang(ctx: &egui::Context, lang: crate::lang::Lang) {
+    static HAVE: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    crate::lang::set(lang);
+    let Some(&(file, index, scale, lower)) = crate::lang::now().fonts().iter().find(|f| fonts_dir().join(f.0).exists()) else { return };
+    let mut have = HAVE.lock().unwrap_or_else(|e| e.into_inner());
+    if have.contains(&file) {
+        return;
+    }
+    have.push(file);
+    let Ok(data) = std::fs::read(fonts_dir().join(file)) else { return };
+    if ab_glyph::FontRef::try_from_slice_and_index(&data, index).is_err() {
+        return;
+    }
+    let mut defs = FONT_DEFS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(defs) = defs.as_mut() else {
+        have.pop();
+        return;
+    };
+    let mut font = FontData::from_owned(data);
+    font.index = index;
+    font.tweak.scale = scale;
+    font.tweak.y_offset_factor = lower;
+    defs.font_data.insert(file.to_string(), font);
+    for family in defs.families.values_mut() {
+        family.push(file.to_string());
+    }
+    ctx.set_fonts(defs.clone());
+}
+
+fn fonts_dir() -> std::path::PathBuf {
+    std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts")
+}
+
 /// Fonts and style. Called once per window at start.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -404,6 +469,13 @@ pub fn card() -> egui::Frame {
 
 /// Section heading: sentence case, quiet but readable.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
+    // A title with a translation is shown as the translation has it.
+    let to = tr(text);
+    if to != text {
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(to).size(13.0).color(pal().muted).family(semibold()));
+        return;
+    }
     let mut chars = text.chars();
     let sentence = match chars.next() {
         Some(f) => (f.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase()).replace("ps5", "PS5").replace("ps4", "PS4").replace("Playstation", "PlayStation"),
@@ -441,6 +513,7 @@ pub const CTL_H: f32 = 32.0;
 /// wraps in whatever room the control leaves; in a narrow window the control drops under it.
 /// Controls are given right to left, so list a row of them last first.
 pub fn setting_row<R>(ui: &mut egui::Ui, label: &str, hint: &str, control: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (label, hint) = (tr(label), tr(hint));
     let text = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.add(egui::Label::new(egui::RichText::new(label).color(pal().text)).wrap());
@@ -488,7 +561,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
             ui.spacing_mut().item_spacing.x = 2.0;
             for (v, label) in options {
                 let sel = *value == *v;
-                let text = egui::RichText::new(*label).size(13.0).color(if sel { p.text } else { p.muted });
+                let text = egui::RichText::new(tr(label)).size(13.0).color(if sel { p.text } else { p.muted });
                 let btn = egui::Button::new(text)
                     .fill(if sel { p.accent_dim } else { Color32::TRANSPARENT })
                     .stroke(if sel { Stroke::new(1.0_f32, p.accent) } else { Stroke::NONE })
@@ -537,7 +610,7 @@ pub fn swatches<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: 
                 let ink = if luminance(*colour) > 0.45 { rgb(0x10, 0x12, 0x18) } else { Color32::WHITE };
                 painter.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::new(11.0, semibold()), ink);
             }
-            if resp.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
+            if resp.on_hover_text(tr(name)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                 *value = *v;
                 changed = true;
             }
@@ -548,7 +621,7 @@ pub fn swatches<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: 
 
 pub fn primary_button(text: &str) -> egui::Button<'static> {
     let p = pal();
-    egui::Button::new(egui::RichText::new(text.to_string()).color(p.on_accent).family(semibold()))
+    egui::Button::new(egui::RichText::new(tr(text).to_string()).color(p.on_accent).family(semibold()))
         .fill(p.accent)
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(8.0))
@@ -557,7 +630,7 @@ pub fn primary_button(text: &str) -> egui::Button<'static> {
 
 pub fn ghost_button(text: &str) -> egui::Button<'static> {
     let p = pal();
-    egui::Button::new(egui::RichText::new(text.to_string()).color(p.muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, p.border)).rounding(Rounding::same(8.0)).min_size(Vec2::new(0.0, CTL_H))
+    egui::Button::new(egui::RichText::new(tr(text).to_string()).color(p.muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, p.border)).rounding(Rounding::same(8.0)).min_size(Vec2::new(0.0, CTL_H))
 }
 
 #[cfg(test)]

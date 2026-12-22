@@ -24,14 +24,15 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub fn start() -> Self {
+    /// Listens to what the PC plays, or with `mic` to the microphone Windows uses by default.
+    pub fn start(mic: bool) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, chunks) = channel();
         let flag = stop.clone();
         let _ = std::thread::Builder::new().name("padloom-clip-sound".into()).spawn(move || {
             // The sound device can go away (a headset switched off): it is opened again.
             while !flag.load(Ordering::Relaxed) {
-                let _ = listen(&tx, &flag);
+                let _ = listen(&tx, &flag, mic);
                 std::thread::sleep(Duration::from_millis(500));
             }
         });
@@ -104,11 +105,11 @@ impl Resampler {
     }
 }
 
-fn listen(tx: &Sender<Chunk>, stop: &AtomicBool) -> Result<()> {
+fn listen(tx: &Sender<Chunk>, stop: &AtomicBool, mic: bool) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let device = if mic { devices.GetDefaultAudioEndpoint(eCapture, eCommunications)? } else { devices.GetDefaultAudioEndpoint(eRender, eConsole)? };
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let format = client.GetMixFormat()?;
         let f = format.read_unaligned();
@@ -124,7 +125,7 @@ fn listen(tx: &Sender<Chunk>, stop: &AtomicBool) -> Result<()> {
             }
             _ => false,
         };
-        let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, format, None);
+        let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, if mic { 0 } else { AUDCLNT_STREAMFLAGS_LOOPBACK }, 10_000_000, 0, format, None);
         CoTaskMemFree(Some(format as _));
         started?;
         let capture: IAudioCaptureClient = client.GetService()?;

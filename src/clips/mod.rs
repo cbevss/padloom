@@ -7,6 +7,7 @@
 
 pub mod audio;
 pub mod join;
+pub mod play;
 pub mod video;
 
 use crate::model::{ClipQuality, ClipsCfg};
@@ -252,9 +253,10 @@ struct Open {
 struct Rec {
     screen: video::Screen,
     shape: video::Shape,
-    listener: Option<audio::Listener>,
-    /// Sound that has arrived and not been written yet.
-    waiting: Vec<audio::Chunk>,
+    /// Listening to the PC's sound, and to the microphone.
+    listeners: [Option<audio::Listener>; 2],
+    /// Sound that has arrived and not been written yet, for each.
+    waiting: [Vec<audio::Chunk>; 2],
     open: Option<Open>,
 }
 
@@ -273,19 +275,23 @@ impl Recorder {
         let screen = video::Screen::open(screen_in_front())?;
         let to = video::fit(screen.w, screen.h, cfg.max_height);
         let fps = if cfg.fps <= 30 { 30 } else { 60 };
-        let mut listener = cfg.sound.then(audio::Listener::start);
-        let mut waiting = Vec::new();
-        // The first sound to arrive says how many samples a second there are.
-        let sound_rate = listener.as_ref().and_then(|l| l.chunks.recv_timeout(Duration::from_millis(700)).ok()).map(|c| {
-            let rate = c.rate;
-            waiting.push(c);
-            rate
-        });
-        if sound_rate.is_none() {
-            listener = None;
+        let mut listeners = [cfg.sound.then(|| audio::Listener::start(false)), cfg.mic.then(|| audio::Listener::start(true))];
+        let mut waiting = [Vec::new(), Vec::new()];
+        let mut rates = [None, None];
+        for i in 0..2 {
+            // The first sound to arrive says how many samples a second there are. With none
+            // (no speakers, no microphone) that track is left out.
+            rates[i] = listeners[i].as_ref().and_then(|l| l.chunks.recv_timeout(Duration::from_millis(700)).ok()).map(|c| {
+                let rate = c.rate;
+                waiting[i].push(c);
+                rate
+            });
+            if rates[i].is_none() {
+                listeners[i] = None;
+            }
         }
-        let shape = video::Shape { from: (screen.w, screen.h), to, fps, bits_per_second: bit_rate(cfg.quality, to, fps), sound_rate };
-        self.rec = Some(Rec { screen, shape, listener, waiting, open: None });
+        let shape = video::Shape { from: (screen.w, screen.h), to, fps, bits_per_second: bit_rate(cfg.quality, to, fps), sound_rate: rates[0], mic_rate: rates[1] };
+        self.rec = Some(Rec { screen, shape, listeners, waiting, open: None });
         Ok(())
     }
 
@@ -352,7 +358,7 @@ impl Recorder {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&out);
-                self.state.trouble = Some(format!("The clip could not be saved: {}", e.message()));
+                self.state.trouble = Some(tf!("The clip could not be saved: {}", e.message()));
             }
         }
     }
@@ -402,18 +408,20 @@ impl Recorder {
             open.writer.picture(&rec.screen, n * step, step)?;
             open.frames = n + 1;
         }
-        if let Some(l) = &rec.listener {
-            rec.waiting.extend(l.chunks.try_iter());
-        }
-        for c in rec.waiting.drain(..) {
-            if Some(c.rate) != shape.sound_rate {
-                continue;
+        for (track, rate) in [shape.sound_rate, shape.mic_rate].into_iter().enumerate() {
+            if let Some(l) = &rec.listeners[track] {
+                rec.waiting[track].extend(l.chunks.try_iter());
             }
-            // Sound from before this piece began belongs to the piece before, or to nothing.
-            let early = open.began.saturating_duration_since(c.when);
-            let skip = ((early.as_nanos() as u64 * c.rate as u64 / 1_000_000_000) as usize * 2).min(c.pcm.len());
-            let at = c.when.saturating_duration_since(open.began).as_nanos() as i64 / 100;
-            open.writer.sound(&c.pcm[skip..], c.rate, at)?;
+            for c in rec.waiting[track].drain(..) {
+                if Some(c.rate) != rate {
+                    continue;
+                }
+                // Sound from before this piece began belongs to the piece before, or to nothing.
+                let early = open.began.saturating_duration_since(c.when);
+                let skip = ((early.as_nanos() as u64 * c.rate as u64 / 1_000_000_000) as usize * 2).min(c.pcm.len());
+                let at = c.when.saturating_duration_since(open.began).as_nanos() as i64 / 100;
+                open.writer.sound(track, &c.pcm[skip..], c.rate, at)?;
+            }
         }
         Ok(())
     }
@@ -426,7 +434,7 @@ fn run() {
     let _ = std::fs::create_dir_all(&tmp);
     let mut r = Recorder { tmp, pieces: VecDeque::new(), next_id: 0, long_from: None, rec: None, state: State::default() };
     if let Err(e) = video::start_media() {
-        r.state.trouble = Some(format!("Windows' video parts could not be started: {}", e.message()));
+        r.state.trouble = Some(tf!("Windows' video parts could not be started: {}", e.message()));
         *lock(&STATE) = Some(r.state);
         return;
     }
@@ -446,7 +454,7 @@ fn run() {
             }
         }
         // New settings: what was recorded with the old ones can't be joined to what comes next.
-        let same = |a: &ClipsCfg, b: &ClipsCfg| (a.fps, a.max_height, a.quality, a.sound) == (b.fps, b.max_height, b.quality, b.sound);
+        let same = |a: &ClipsCfg, b: &ClipsCfg| (a.fps, a.max_height, a.quality, a.sound, a.mic) == (b.fps, b.max_height, b.quality, b.sound, b.mic);
         if let (Some(a), Some(b)) = (&was, &want) {
             if !same(a, b) && r.long_from.is_none() {
                 r.close();
@@ -482,7 +490,7 @@ fn run() {
                 if front {
                     if r.rec.is_none() {
                         if let Err(e) = r.open(cfg) {
-                            r.state.trouble = Some(format!("The screen could not be recorded: {}", e.message()));
+                            r.state.trouble = Some(tf!("The screen could not be recorded: {}", e.message()));
                             std::thread::sleep(Duration::from_secs(1));
                         }
                     }
@@ -533,7 +541,7 @@ pub fn test_record(secs: f32, out: &Path) -> String {
         let _ = std::fs::create_dir_all(&tmp);
         let mut r = Recorder { tmp: tmp.clone(), pieces: VecDeque::new(), next_id: 0, long_from: None, rec: None, state: State::default() };
         let knob = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok());
-        let cfg = ClipsCfg { enabled: true, seconds: (secs * 0.75) as u32, max_height: knob("PADLOOM_CLIP_H").unwrap_or(1080), fps: knob("PADLOOM_CLIP_FPS").unwrap_or(60), ..Default::default() };
+        let cfg = ClipsCfg { enabled: true, seconds: (secs * 0.75) as u32, max_height: knob("PADLOOM_CLIP_H").unwrap_or(1080), mic: std::env::var("PADLOOM_CLIP_MIC").is_ok(), fps: knob("PADLOOM_CLIP_FPS").unwrap_or(60), ..Default::default() };
         r.open(&cfg)?;
         let shape = r.rec.as_ref().map(|x| x.shape);
         let began = Instant::now();
@@ -550,8 +558,10 @@ pub fn test_record(secs: f32, out: &Path) -> String {
         let (w, h, rgba) = join::picture(out, length * 3 / 4)?;
         said += &format!("picture {w}x{h} saved: {}", image::RgbaImage::from_raw(w as u32, h as u32, rgba).is_some_and(|i| i.save(out.with_extension("png")).is_ok()));
         r.rec = None;
-        r.forget_pieces();
-        let _ = std::fs::remove_dir_all(tmp);
+        if std::env::var("PADLOOM_CLIP_KEEP").is_err() {
+            r.forget_pieces();
+            let _ = std::fs::remove_dir_all(tmp);
+        }
         Ok(said)
     };
     run().unwrap_or_else(|e| format!("failed: {e}"))

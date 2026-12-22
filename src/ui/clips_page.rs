@@ -4,7 +4,7 @@ use super::theme::*;
 use super::App;
 use crate::clips::{self, Clip, Doing, join};
 use crate::model::{ClipQuality, Config};
-use eframe::egui::{self, RichText, Rounding, Stroke, vec2};
+use eframe::egui::{self, Rounding, Stroke, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,13 +16,24 @@ struct Seen {
     tex: Option<egui::TextureHandle>,
 }
 
-/// A cut being set up: the clip, and the stretch of it to keep, in seconds.
-struct Cut {
+/// A clip open in the player, and the stretch of it marked to keep.
+struct Playing {
     path: PathBuf,
-    length: f32,
-    from: f32,
-    to: f32,
+    player: clips::play::Player,
+    tex: Option<egui::TextureHandle>,
+    /// The stretch to keep. `to` is None until the clip's length is known.
+    from: i64,
+    to: Option<i64>,
+    /// What is being dragged along the bar: 0 the moment showing, 1 the start, 2 the end.
+    grab: u8,
+    /// The moment last asked for, shown until the player gets there.
+    want: Option<(i64, Instant)>,
+    /// True until the page has scrolled to the player.
+    fresh: bool,
 }
+
+/// The shortest stretch that can be kept.
+const SHORTEST: i64 = clips::video::SECOND / 5;
 
 #[derive(Default)]
 struct Page {
@@ -31,7 +42,8 @@ struct Page {
     seen: HashMap<PathBuf, Seen>,
     asked: Vec<PathBuf>,
     renaming: Option<(PathBuf, String)>,
-    cut: Option<Cut>,
+    play: Option<Playing>,
+    muted: bool,
     note: Option<(String, bool)>,
 }
 
@@ -39,8 +51,9 @@ static PAGE: Mutex<Option<Page>> = Mutex::new(None);
 /// Clips whose picture is wanted, and the pictures made: width, height, dots.
 static WANTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static MADE: Mutex<Vec<(PathBuf, join::Info, usize, usize, Vec<u8>)>> = Mutex::new(Vec::new());
-/// What a cut running in the background came to.
+/// What a cut running in the background came to, and how far along one is (0 to 1).
 static CUT_DONE: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
+static CUT_AT: Mutex<Option<f32>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -97,6 +110,215 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
     (1..).map(|n| dir.join(if n == 1 { format!("{name}.mp4") } else { format!("{name} {n}.mp4") })).find(|p| !p.exists()).unwrap_or_else(|| dir.join(format!("{name}.mp4")))
 }
 
+/// Closes the player if it has this clip open, and waits for it to let go of the file, so
+/// the clip can be renamed or deleted.
+fn close_player(page: &mut Page, path: &Path) {
+    if page.play.as_ref().is_some_and(|p| p.path == path) {
+        page.play = None;
+        std::thread::sleep(Duration::from_millis(350));
+    }
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Opens a clip in the player.
+fn open_player(ctx: &egui::Context, path: &Path, muted: bool) -> Playing {
+    let c = ctx.clone();
+    let player = clips::play::Player::open(path, muted, move || c.request_repaint());
+    Playing { path: path.to_path_buf(), player, tex: None, from: 0, to: None, grab: 0, want: None, fresh: true }
+}
+
+/// Saves the marked stretch as a new clip beside the one it is from, in the background.
+fn save_stretch(path: &Path, from: i64, to: i64, whole_to_end: bool) {
+    let out = free_name(path.parent().unwrap_or(Path::new(".")), &format!("{} cut", stem(path)));
+    let path = path.to_path_buf();
+    *lock(&CUT_AT) = Some(0.0);
+    let _ = std::thread::Builder::new().name("padloom-clip-cut".into()).spawn(move || {
+        let _ = clips::video::start_media();
+        // From the very beginning the clip is copied as it is, which is instant and loses
+        // nothing. From anywhere else the pictures are made again so it starts on the exact one.
+        let to = if whole_to_end { i64::MAX / 4 } else { to };
+        let made = if from == 0 { join::join(&[join::Part { path, from: 0, to }], &out) } else { join::cut_exact(&path, from, to, &out, &|at| *lock(&CUT_AT) = Some(at)) };
+        *lock(&CUT_AT) = None;
+        *lock(&CUT_DONE) = Some(made.map(|_| out.clone()).map_err(|e| {
+            let _ = std::fs::remove_file(&out);
+            e.message()
+        }));
+    });
+}
+
+/// The player: the clip's picture, a bar to move along it and mark a stretch on, and the
+/// buttons. Gives true when it is to be closed.
+fn player_panel(ui: &mut egui::Ui, play: &mut Playing, muted: &mut bool) -> bool {
+    let mut close = false;
+    let frame = egui::Frame::none().fill(pal().card_hi).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let p = &play.player;
+        if let Some(f) = p.take_frame() {
+            let img = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba);
+            match &mut play.tex {
+                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                None => play.tex = Some(ui.ctx().load_texture("clip-player", img, egui::TextureOptions::LINEAR)),
+            }
+        }
+        let length = p.length();
+        let one = p.frame_length();
+        if length > 0 && play.to.is_none() {
+            play.to = Some(length);
+        }
+        let to = play.to.unwrap_or(length);
+        ui.horizontal(|ui| {
+            ui.label(rt(stem(&play.path)).family(semibold()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(ghost_button("Close")).clicked() {
+                    close = true;
+                }
+                if ui.add(ghost_button("Open in your video player")).clicked() {
+                    p.pause();
+                    crate::platform::open_folder(&play.path);
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // The picture, as big as fits, on a dark ground; a click plays or pauses.
+        let shape = play.tex.as_ref().map_or(16.0 / 9.0, |t| t.size()[0] as f32 / t.size()[1].max(1) as f32);
+        let high = (ui.available_width() / shape).min(440.0).round();
+        let (ground, resp) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
+        let paint = ui.painter_at(ground);
+        paint.rect_filled(ground, Rounding::same(6.0), egui::Color32::from_rgb(8, 9, 12));
+        if let Some(tex) = &play.tex {
+            let pic = egui::Rect::from_center_size(ground.center(), vec2((high * shape).min(ground.width()), high));
+            egui::Image::new(tex).paint_at(ui, pic);
+        }
+        if !p.playing() {
+            let c = ground.center();
+            paint.circle_filled(c, 24.0, egui::Color32::from_black_alpha(130));
+            paint.add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(13.0, 0.0), c + vec2(-7.0, 11.0)], egui::Color32::WHITE, Stroke::NONE));
+        }
+        let toggle = |p: &clips::play::Player| if p.playing() { p.pause() } else { p.play() };
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            toggle(p);
+        }
+        ui.add_space(6.0);
+
+        // The bar: the stretch to keep is lit, with a handle at each end, and a mark shows the
+        // moment on screen. Dragging anywhere else moves through the clip.
+        let (bar, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click_and_drag());
+        let paint = ui.painter_at(bar);
+        let (left, span) = (bar.left() + 8.0, (bar.width() - 16.0).max(1.0));
+        let x_of = |t: i64| left + span * (t as f32 / length.max(1) as f32).clamp(0.0, 1.0);
+        let t_of = |x: f32| (((x - left) / span).clamp(0.0, 1.0) as f64 * length as f64) as i64;
+        if let Some(at) = resp.interact_pointer_pos().filter(|_| length > 0) {
+            if resp.drag_started() || resp.clicked() {
+                let near = |t: i64| (at.x - x_of(t)).abs() <= 9.0;
+                // Where the handles sit together, the one on the pointer's side is taken.
+                play.grab = if resp.clicked() { 0 } else if near(to) && (!near(play.from) || at.x > x_of(play.from)) { 2 } else if near(play.from) { 1 } else { 0 };
+            }
+            let t = t_of(at.x);
+            let show = match play.grab {
+                1 => {
+                    play.from = t.min(to - SHORTEST).max(0);
+                    play.from
+                }
+                2 => {
+                    play.to = Some(t.max(play.from + SHORTEST).min(length));
+                    // The last picture kept is the one before the end.
+                    (play.to.unwrap_or(length) - one).max(0)
+                }
+                _ => t,
+            };
+            if play.want.is_none_or(|w| w.0 != show) {
+                p.seek(show);
+                play.want = Some((show, Instant::now()));
+            }
+        }
+        if resp.drag_stopped() {
+            play.grab = 0;
+        }
+        let to = play.to.unwrap_or(length);
+        // The moment asked for is shown until the player has got there.
+        if play.want.is_some_and(|w| !resp.dragged() && ((p.position() - w.0).abs() <= one || w.1.elapsed() > Duration::from_millis(600))) {
+            play.want = None;
+        }
+        let at = play.want.map_or(p.position(), |w| w.0);
+        let mid = bar.center().y;
+        let track = egui::Rect::from_min_max(egui::pos2(left, mid - 3.0), egui::pos2(left + span, mid + 3.0));
+        paint.rect_filled(track, Rounding::same(3.0), pal().inset);
+        if length > 0 {
+            paint.rect_filled(egui::Rect::from_min_max(egui::pos2(x_of(play.from), mid - 3.0), egui::pos2(x_of(to), mid + 3.0)), Rounding::same(3.0), pal().accent);
+            for (t, grabbed) in [(play.from, play.grab == 1), (to, play.grab == 2)] {
+                let handle = egui::Rect::from_center_size(egui::pos2(x_of(t), mid), vec2(if grabbed { 7.0 } else { 5.0 }, 22.0));
+                paint.rect_filled(handle, Rounding::same(2.5), pal().accent);
+                paint.rect_stroke(handle, Rounding::same(2.5), Stroke::new(1.0_f32, pal().card_hi));
+            }
+            paint.circle_filled(egui::pos2(x_of(at), mid), 6.5, pal().text);
+            paint.circle_stroke(egui::pos2(x_of(at), mid), 6.5, Stroke::new(1.5_f32, pal().card_hi));
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.add_space(2.0);
+
+        // With nothing being typed into, Space plays and the arrows step a picture.
+        if ui.memory(|m| m.focused().is_none()) {
+            let (space, back, on) = ui.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+            if space {
+                toggle(p);
+            }
+            if back || on {
+                p.step(if on { 1 } else { -1 });
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            if ui.add(primary_button(if p.playing() { "Pause" } else { "Play" }).min_size(vec2(72.0, CTL_H))).on_hover_text(tx("Space")).clicked() {
+                toggle(p);
+            }
+            if ui.add(ghost_button("Back a frame")).on_hover_text(tx("Left arrow")).clicked() {
+                p.step(-1);
+            }
+            if ui.add(ghost_button("On a frame")).on_hover_text(tx("Right arrow")).clicked() {
+                p.step(1);
+            }
+            if ui.add(ghost_button(if *muted { "Sound is off" } else { "Sound is on" })).on_hover_text(tx("Plays the clip's first sound track. A microphone track is kept in the file but not played here")).clicked() {
+                *muted = !*muted;
+                p.set_muted(*muted);
+            }
+            ui.label(rt(format!("{} of {}", clips::play::clock(at), clips::play::clock(length))).color(pal().muted).monospace().size(12.0));
+        });
+        ui.add_space(8.0);
+        ui.label(rt("To keep part of it, drag the two handles on the bar, or go to a moment and mark it. The stretch is saved as a new clip and this one stays as it is.").size(11.5).color(pal().faint));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let here = p.position();
+            if ui.add_enabled(length > 0 && here + SHORTEST <= to, ghost_button("Start here")).clicked() {
+                play.from = here;
+            }
+            if ui.add_enabled(length > 0 && here + one >= play.from + SHORTEST, ghost_button("End here")).on_hover_text(tx("The picture showing is the last one kept")).clicked() {
+                play.to = Some((here + one).min(length));
+            }
+            let whole = play.from == 0 && to >= length;
+            let busy = lock(&CUT_AT).is_some();
+            let secs = (to - play.from) as f32 / clips::video::SECOND as f32;
+            if ui.add_enabled(length > 0 && !whole && !busy, primary_button(&tf!("Save the {secs:.1} seconds as a new clip"))).on_disabled_hover_text(tx(if busy { "A stretch is being saved" } else { "Mark a stretch shorter than the whole clip first" })).clicked() {
+                p.pause();
+                save_stretch(&play.path, play.from, to, to >= length);
+            }
+            if !whole {
+                let how = if play.from == 0 { "" } else { " Starting partway through, its pictures are made again so it begins on the exact one; that takes a few seconds." };
+                ui.label(rt(tf!("{} to {}.{how}", clips::play::clock(play.from), clips::play::clock(to))).size(11.5).color(pal().faint));
+            }
+        });
+    });
+    if play.fresh {
+        play.fresh = false;
+        ui.scroll_to_rect(frame.response.rect, Some(egui::Align::TOP));
+    }
+    close
+}
+
 impl App {
     pub(super) fn clips_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         // Dev aid: a snapshot shows made-up settings and no clips, unless PADLOOM_SNAPSHOT_CLIPS asks for the real folder.
@@ -104,7 +326,7 @@ impl App {
         let mut demo = crate::model::ClipsCfg { enabled: true, ..Default::default() };
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Clips", cfg);
-            ui.label(RichText::new("Padloom can record your game as you play and save the last stretch of it when you press a key. Clips stay on this PC, in your Videos folder.").size(12.0).color(pal().muted));
+            ui.label(rt("Padloom can record your game as you play and save the last stretch of it when you press a key. Clips stay on this PC, in your Videos folder.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
             let state = if snapshot { clips::State::default() } else { clips::state() };
             let mut page = lock(&PAGE);
@@ -119,12 +341,12 @@ impl App {
                     }
                     let (text, col) = match (&state.trouble, state.doing) {
                         (Some(why), _) => (why.clone(), pal().danger),
-                        (_, Doing::Recording) if state.long_since.is_some() => (format!("Recording {} in full: {} so far.", state.game.as_deref().unwrap_or("the game"), join::clock(state.long_since.map_or(0, |t| t.elapsed().as_secs() as i64 * clips::video::SECOND))), pal().face_y),
-                        (_, Doing::Recording) => (format!("Recording {}. A clip saved now would hold the last {:.0} seconds.", state.game.as_deref().unwrap_or("the game"), state.ready), pal().teal),
-                        (_, Doing::Paused) => (format!("{} is running but isn't in front, so nothing is being recorded.", state.game.as_deref().unwrap_or("A game")), pal().muted),
+                        (_, Doing::Recording) if state.long_since.is_some() => (tf!("Recording {} in full: {} so far.", state.game.as_deref().unwrap_or("the game"), join::clock(state.long_since.map_or(0, |t| t.elapsed().as_secs() as i64 * clips::video::SECOND))), pal().face_y),
+                        (_, Doing::Recording) => (tf!("Recording {}. A clip saved now would hold the last {:.0} seconds.", state.game.as_deref().unwrap_or("the game"), state.ready), pal().teal),
+                        (_, Doing::Paused) => (tf!("{} is running but isn't in front, so nothing is being recorded.", state.game.as_deref().unwrap_or("A game")), pal().muted),
                         (_, Doing::NoGame) | (_, Doing::Off) => ("Waiting for a game to start.".to_string(), pal().muted),
                     };
-                    ui.label(RichText::new(text).size(12.0).color(col));
+                    ui.label(rt(text).size(12.0).color(col));
                     ui.add_space(8.0);
                     setting_row(ui, "Save a clip", "A key or controller button that saves the last stretch of the game. During a recording in full it also saves that moment as a clip of its own", |ui| App::hotkey_chip(ui, egui::Id::new("clip-key-save"), &mut c.save_key));
                     setting_row(ui, "Record in full", "A key that starts a recording of everything from then on, and ends it", |ui| App::hotkey_chip(ui, egui::Id::new("clip-key-long"), &mut c.record_key));
@@ -141,7 +363,8 @@ impl App {
                     setting_row(ui, "Quality", "Higher looks better and makes bigger files", |ui| {
                         segmented(ui, &mut c.quality, &[(ClipQuality::High, "High"), (ClipQuality::Medium, "Medium"), (ClipQuality::Low, "Low")]);
                     });
-                    toggle_row(ui, "Record the PC's sound", "Everything the PC plays: the game, and voice chat with it. Your own microphone is not recorded", &mut c.sound);
+                    toggle_row(ui, "Record the PC's sound", "Everything the PC plays: the game, and voice chat with it. Your own microphone is the switch below", &mut c.sound);
+                    toggle_row(ui, "Record my microphone", "Your voice, as a second sound track in the clip, so a video editor can set its loudness apart from the game's or drop it. Players that play one track play the game's", &mut c.mic);
                     toggle_row(ui, "Play a sound when a clip is saved", "Windows' own notification sound", &mut c.beep);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -154,7 +377,7 @@ impl App {
                         }
                         if let Some((path, when)) = &state.saved {
                             if when.elapsed() < Duration::from_secs(8) {
-                                ui.label(RichText::new(format!("Saved {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).size(12.0).color(pal().teal));
+                                ui.label(rt(tf!("Saved {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).size(12.0).color(pal().teal));
                             }
                         }
                     });
@@ -168,14 +391,31 @@ impl App {
                     page.seen.retain(|p, _| page.clips.iter().any(|c| &c.path == p));
                     page.asked.retain(|p| page.clips.iter().any(|c| &c.path == p));
                 }
+                // Dev aid: PADLOOM_SNAPSHOT_PLAY opens a video in the player for a snapshot, and
+                // waits for its first picture.
+                if self.snapshot.is_some() && page.play.is_none() {
+                    if let Ok(path) = std::env::var("PADLOOM_SNAPSHOT_PLAY") {
+                        let mut play = open_player(ui.ctx(), Path::new(&path), true);
+                        let began = Instant::now();
+                        while play.player.length() == 0 && began.elapsed() < Duration::from_secs(4) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        std::thread::sleep(Duration::from_millis(400));
+                        play.from = play.player.length() / 4;
+                        play.to = Some(play.player.length() * 3 / 4);
+                        play.player.seek(play.player.length() / 2);
+                        std::thread::sleep(Duration::from_millis(1200));
+                        page.play = Some(play);
+                    }
+                }
                 for (path, info, w, h, rgba) in lock(&MADE).drain(..) {
                     let tex = (w > 0).then(|| ui.ctx().load_texture(format!("clip:{}", path.display()), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::LINEAR));
                     page.seen.insert(path, Seen { info, tex });
                 }
                 if let Some(done) = lock(&CUT_DONE).take() {
                     page.note = Some(match done {
-                        Ok(p) => (format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false),
-                        Err(e) => (format!("The cut could not be saved: {e}"), true),
+                        Ok(p) => (tf!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false),
+                        Err(e) => (tf!("The cut could not be saved: {e}"), true),
                     });
                     page.listed = None;
                 }
@@ -191,60 +431,26 @@ impl App {
                             }
                             let total: u64 = page.clips.iter().map(|c| c.bytes).sum();
                             if !page.clips.is_empty() {
-                                ui.label(RichText::new(format!("{} clip{}, {}", page.clips.len(), if page.clips.len() == 1 { "" } else { "s" }, megabytes(total))).size(12.0).color(pal().faint));
+                                ui.label(rt(format!("{} clip{}, {}", page.clips.len(), if page.clips.len() == 1 { "" } else { "s" }, megabytes(total))).size(12.0).color(pal().faint));
                             }
                         });
                     });
                     if let Some((text, bad)) = &page.note {
-                        ui.label(RichText::new(text).size(12.0).color(if *bad { pal().danger } else { pal().teal }));
+                        ui.label(rt(text).size(12.0).color(if *bad { pal().danger } else { pal().teal }));
                     }
                     ui.add_space(6.0);
-                    if let Some(cut) = &mut page.cut {
-                        let mut close = false;
-                        egui::Frame::none().fill(pal().card_hi).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(format!("Cut {}", cut.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).family(semibold()));
-                            ui.label(RichText::new("Keep the stretch between these two times. It is saved as a new clip; the one it is cut from stays. A cut begins on a whole second.").size(11.5).color(pal().faint));
-                            ui.add_space(4.0);
-                            ui.spacing_mut().slider_width = (ui.available_width() - 170.0).max(120.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("From").color(pal().muted));
-                                ui.add(egui::Slider::new(&mut cut.from, 0.0..=(cut.length - 1.0).max(0.0)).step_by(1.0).suffix(" s"));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("To    ").color(pal().muted));
-                                ui.add(egui::Slider::new(&mut cut.to, 1.0f32.min(cut.length)..=cut.length).step_by(0.5).suffix(" s"));
-                            });
-                            cut.to = cut.to.max(cut.from + 1.0).min(cut.length);
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                if ui.add(primary_button(&format!("Save the {:.0} seconds as a new clip", cut.to - cut.from))).clicked() {
-                                    let s = clips::video::SECOND as f32;
-                                    let part = join::Part { path: cut.path.clone(), from: (cut.from * s) as i64, to: (cut.to * s) as i64 };
-                                    let name = format!("{} cut", cut.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                                    let out = free_name(cut.path.parent().unwrap_or(Path::new(".")), &name);
-                                    let _ = std::thread::Builder::new().name("padloom-clip-cut".into()).spawn(move || {
-                                        let _ = clips::video::start_media();
-                                        let done = join::join(&[part], &out).map(|_| out.clone()).map_err(|e| {
-                                            let _ = std::fs::remove_file(&out);
-                                            e.message()
-                                        });
-                                        *lock(&CUT_DONE) = Some(done);
-                                    });
-                                    close = true;
-                                }
-                                if ui.add(ghost_button("Cancel")).clicked() {
-                                    close = true;
-                                }
-                            });
-                        });
-                        if close {
-                            page.cut = None;
+                    if let Some(at) = *lock(&CUT_AT) {
+                        ui.label(rt(tf!("Saving the stretch: {:.0}%", at * 100.0)).size(12.0).color(pal().muted));
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+                    if let Some(play) = &mut page.play {
+                        if player_panel(ui, play, &mut page.muted) {
+                            page.play = None;
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                     }
                     if page.clips.is_empty() {
-                        ui.label(RichText::new(if snapshot { "No clips yet." } else { "No clips yet. Switch clips on, play a game, and press your Save a clip key." }).color(pal().faint));
+                        ui.label(rt(if snapshot { "No clips yet." } else { "No clips yet. Switch clips on, play a game, and press your Save a clip key." }).color(pal().faint));
                         return;
                     }
                     picture_maker();
@@ -288,10 +494,10 @@ impl App {
                                         let text = join::clock(s.info.length);
                                         let tag = egui::Rect::from_min_size(pic.right_bottom() - vec2(44.0, 26.0), vec2(38.0, 20.0));
                                         p.rect_filled(tag, Rounding::same(5.0), egui::Color32::from_black_alpha(170));
-                                        p.text(tag.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::new(11.5, semibold()), egui::Color32::WHITE);
+                                        p.text(tag.center(), egui::Align2::CENTER_CENTER, ts(text), egui::FontId::new(11.5, semibold()), egui::Color32::WHITE);
                                     }
-                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Play it").clicked() {
-                                        crate::platform::open_folder(&clip.path);
+                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx("Play it here, and cut it")).clicked() {
+                                        page.play = Some(open_player(ui.ctx(), &clip.path, page.muted));
                                     }
                                     ui.add_space(4.0);
                                     if page.renaming.as_ref().is_some_and(|r| r.0 == clip.path) {
@@ -316,24 +522,23 @@ impl App {
                                             }
                                         }
                                     } else {
-                                        ui.add(egui::Label::new(RichText::new(&clip.name).family(semibold()).size(12.5)).truncate());
+                                        ui.add(egui::Label::new(rt(&clip.name).family(semibold()).size(12.5)).truncate());
                                     }
-                                    ui.add(egui::Label::new(RichText::new(format!("{} · {}", megabytes(clip.bytes), ago(clip.modified))).size(11.5).color(pal().faint)).truncate());
+                                    ui.add(egui::Label::new(rt(format!("{} · {}", megabytes(clip.bytes), ago(clip.modified))).size(11.5).color(pal().faint)).truncate());
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        if ui.add(ghost_button("Cut")).on_hover_text("Keep just part of it, as a new clip").clicked() {
-                                            let length = page.seen.get(&clip.path).map_or(0.0, |s| s.info.length as f32 / clips::video::SECOND as f32);
-                                            if length >= 2.0 {
-                                                page.cut = Some(Cut { path: clip.path.clone(), length, from: 0.0, to: length });
-                                            }
+                                        if ui.add(ghost_button("Cut")).on_hover_text(tx("Play it here and keep just part of it, as a new clip")).clicked() {
+                                            page.play = Some(open_player(ui.ctx(), &clip.path, page.muted));
                                         }
                                         if ui.add(ghost_button("Rename")).clicked() {
+                                            close_player(page, &clip.path);
                                             page.renaming = Some((clip.path.clone(), clip.name.clone()));
                                         }
-                                        if ui.add(ghost_button("Show")).on_hover_text("Show it in its folder").clicked() {
+                                        if ui.add(ghost_button("Show")).on_hover_text(tx("Show it in its folder")).clicked() {
                                             clips::reveal(&clip.path);
                                         }
-                                        if ui.add(ghost_button("Delete")).on_hover_text("Moves it to the Recycle Bin").clicked() {
+                                        if ui.add(ghost_button("Delete")).on_hover_text(tx("Moves it to the Recycle Bin")).clicked() {
+                                            close_player(page, &clip.path);
                                             if !clips::bin(&clip.path) {
                                                 page.note = Some(("That clip could not be deleted: it may be open in a player.".into(), true));
                                             }

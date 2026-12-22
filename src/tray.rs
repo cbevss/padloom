@@ -25,9 +25,9 @@ impl Tray {
 
 pub fn create(shared: Arc<Shared>, hwnd: Arc<AtomicIsize>, ctx: egui::Context) -> Result<Tray, String> {
     let enabled_now = shared.config().enabled;
-    let open = MenuItem::with_id("open", "Open Padloom", true, None);
-    let enabled = CheckMenuItem::with_id("enabled", "Mapping enabled", true, enabled_now, None);
-    let quit = MenuItem::with_id("quit", "Quit", true, None);
+    let open = MenuItem::with_id("open", crate::lang::tr("Open Padloom"), true, None);
+    let enabled = CheckMenuItem::with_id("enabled", crate::lang::tr("Mapping enabled"), true, enabled_now, None);
+    let quit = MenuItem::with_id("quit", crate::lang::tr("Quit"), true, None);
     let menu = Menu::new();
     menu.append_items(&[&open, &enabled, &PredefinedMenuItem::separator(), &quit]).map_err(|e| e.to_string())?;
 

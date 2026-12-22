@@ -5,7 +5,7 @@ use super::{App, unique_name};
 use crate::engine::Status;
 use crate::model::*;
 use crate::{amgp, bundle, platform, storage, updater};
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke, vec2};
+use eframe::egui::{self, Color32, Rounding, Stroke, vec2};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -48,7 +48,7 @@ impl App {
     pub(super) fn import_path(&mut self, cfg: &mut Config, path: &Path) {
         let text = match std::fs::read(path) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) => return self.notify(format!("Can't read {}: {e}", path.display()), true),
+            Err(e) => return self.notify(tf!("Can't read {}: {e}", path.display()), true),
         };
         let names = self.profile_names();
         let is_padloom = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(bundle::EXTENSION)) || text.trim_start_matches('\u{feff}').trim_start().starts_with('{');
@@ -78,6 +78,11 @@ impl App {
         let name = unique_name(&names, if file.profile.name.trim().is_empty() { "Imported" } else { file.profile.name.trim() });
         let old_name = std::mem::replace(&mut file.profile.name, name.clone());
         let mut notes: Vec<String> = Vec::new();
+        // A profile from somebody else can start programs: that is said, so it gets looked at.
+        let runs = bundle::programs_run(&file.profile);
+        if runs > 0 {
+            notes.push(tf!("{runs} action{} that start{} a program (look at {} before you use it)", if runs == 1 { "" } else { "s" }, if runs == 1 { "s" } else { "" }, if runs == 1 { "it" } else { "them" }));
+        }
         let added = match self.shared.macros.lock() {
             Ok(mut lib) => bundle::merge_macros(&mut file, &mut lib),
             Err(_) => 0,
@@ -95,7 +100,7 @@ impl App {
                 }
             }
             if n > 0 {
-                notes.push(format!("{n} button setup entr{}", if n == 1 { "y" } else { "ies" }));
+                notes.push(tf!("{n} button setup entr{}", if n == 1 { "y" } else { "ies" }));
             }
         }
         let mut rules = 0;
@@ -107,18 +112,18 @@ impl App {
             }
         }
         if rules > 0 {
-            notes.push(format!("{rules} auto-switch rule{}", if rules == 1 { "" } else { "s" }));
+            notes.push(tf!("{rules} auto-switch rule{}", if rules == 1 { "" } else { "s" }));
         }
         if let Err(e) = storage::save_profile(&file.profile) {
-            return self.notify(format!("Could not save: {e}"), true);
+            return self.notify(tf!("Could not save: {e}"), true);
         }
         self.shared.put_profile(file.profile);
         self.switch_profile(cfg, &name);
         let renamed = if name != old_name { format!(" as {name}") } else { String::new() };
         if notes.is_empty() {
-            self.notify(format!("Imported {old_name}{renamed}"), false);
+            self.notify(tf!("Imported {old_name}{renamed}"), false);
         } else {
-            self.notify(format!("Imported {old_name}{renamed} with {}", notes.join(", ")), false);
+            self.notify(tf!("Imported {old_name}{renamed} with {}", notes.join(", ")), false);
         }
     }
 
@@ -127,16 +132,16 @@ impl App {
         match amgp::import(text, &unique_name(names, &base)) {
             Ok(r) => {
                 let name = r.profile.name.clone();
-                let made_for = r.controller_name.as_deref().map(|c| format!(" (made for {c})")).unwrap_or_default();
+                let made_for = r.controller_name.as_deref().map(|c| tf!(" (made for {c})")).unwrap_or_default();
                 if let Err(e) = storage::save_profile(&r.profile) {
-                    return self.notify(format!("Could not save: {e}"), true);
+                    return self.notify(tf!("Could not save: {e}"), true);
                 }
                 self.shared.put_profile(r.profile);
                 self.switch_profile(cfg, &name);
                 if r.warnings.is_empty() {
-                    self.notify(format!("Imported {name}{made_for}"), false);
+                    self.notify(tf!("Imported {name}{made_for}"), false);
                 } else {
-                    self.notify(format!("Imported {name} with {} note(s): {}", r.warnings.len(), r.warnings.join("; ")), false);
+                    self.notify(tf!("Imported {name} with {} note(s): {}", r.warnings.len(), r.warnings.join("; ")), false);
                 }
             }
             Err(e) => self.notify(e, true),
@@ -177,9 +182,9 @@ impl App {
             }
         };
         match std::fs::write(&path, text) {
-            Ok(()) if warnings.is_empty() => self.notify(format!("Exported {}", path.display()), false),
-            Ok(()) => self.notify(format!("Exported with {} note(s): {}", warnings.len(), warnings.join("; ")), false),
-            Err(e) => self.notify(format!("Could not write file: {e}"), true),
+            Ok(()) if warnings.is_empty() => self.notify(tf!("Exported {}", path.display()), false),
+            Ok(()) => self.notify(tf!("Exported with {} note(s): {}", warnings.len(), warnings.join("; ")), false),
+            Err(e) => self.notify(tf!("Could not write file: {e}"), true),
         }
     }
 
@@ -211,10 +216,10 @@ impl App {
                 .inner_margin(egui::Margin::same(22.0))
                 .shadow(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 40.0, spread: 0.0, color: Color32::from_black_alpha(140) })
                 .show(ui, |ui| {
-                    ui.set_width(440.0);
+                    ui.set_width(520.0f32.min(ui.ctx().screen_rect().width() - 80.0));
                     ui.spacing_mut().item_spacing.y = 8.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Export profile").size(18.0).family(semibold()));
+                        ui.label(rt("Export profile").size(18.0).family(semibold()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
                             let hot = resp.hovered();
@@ -224,18 +229,18 @@ impl App {
                             let (c, s) = (r.center(), Stroke::new(1.5_f32, if hot { pal().text } else { pal().muted }));
                             ui.painter().line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
                             ui.painter().line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], s);
-                            if resp.on_hover_text("Cancel").clicked() {
+                            if resp.on_hover_text(tx("Cancel")).clicked() {
                                 close = true;
                             }
                         });
                     });
-                    ui.label(RichText::new(&d.profile).color(pal().accent).family(semibold()));
+                    ui.label(rt(&d.profile).color(pal().accent).family(semibold()));
                     ui.add_space(6.0);
 
-                    ui.label(RichText::new("Format").size(12.0).color(pal().muted));
+                    ui.label(rt("Format").size(12.0).color(pal().muted));
                     segmented(ui, &mut d.format, &[(Format::Padloom, "Padloom (.padloom)"), (Format::Amgp, "AntiMicroX (.amgp)")]);
                     ui.label(
-                        RichText::new(match d.format {
+                        rt(match d.format {
                             Format::Padloom => "Keeps everything. Double-click the file to import it into Padloom.",
                             Format::Amgp => "Opens in AntiMicroX. Saved macros are written out in full, and anything AntiMicroX can't store is listed after exporting.",
                         })
@@ -248,13 +253,13 @@ impl App {
                         // Only offer what this profile actually has.
                         let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                         if !used.is_empty() || setup > 0 || rules > 0 {
-                            ui.label(RichText::new("Include").size(12.0).color(pal().muted));
+                            ui.label(rt("Include").size(12.0).color(pal().muted));
                         }
                         if !used.is_empty() {
                             toggle_row(ui, "Saved macros it uses", &plural(used.len(), "macro", "macros"), &mut d.include.macros);
                         }
                         if setup > 0 {
-                            toggle_row(ui, "Button setup", &format!("{} this PC learnt for your controller", plural(setup, "button", "buttons")), &mut d.include.button_setup);
+                            toggle_row(ui, "Button setup", &tf!("{} this PC learnt for your controller", plural(setup, "button", "buttons")), &mut d.include.button_setup);
                         }
                         if rules > 0 {
                             toggle_row(ui, "Auto-switch rules", &plural(rules, "rule", "rules"), &mut d.include.auto_rules);
@@ -262,7 +267,7 @@ impl App {
                         ui.add_space(6.0);
                     }
 
-                    ui.label(RichText::new("File name").size(12.0).color(pal().muted));
+                    ui.label(rt("File name").size(12.0).color(pal().muted));
                     ui.horizontal(|ui| {
                         let ext = match d.format {
                             Format::Padloom => ".padloom",
@@ -273,7 +278,7 @@ impl App {
                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             export = true;
                         }
-                        ui.label(RichText::new(ext).color(pal().muted));
+                        ui.label(rt(ext).color(pal().muted));
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -281,12 +286,21 @@ impl App {
                             if ui.add(primary_button("Export…")).clicked() {
                                 export = true;
                             }
-                            if d.format == Format::Padloom && ui.add(ghost_button("Copy share code")).on_hover_text("One line of text to paste to a friend. They choose Paste code on the Profiles page").clicked() {
+                            if d.format == Format::Padloom && ui.add(ghost_button("Copy share code")).on_hover_text(tx("One line of text to paste to a friend. They choose Paste code on the Profiles page")).clicked() {
                                 let lib = self.shared.macros.lock().map(|m| m.clone()).unwrap_or_default();
                                 // A code is for somebody else: what this PC learnt and its own rules stay out.
                                 let inc = bundle::Include { macros: d.include.macros, button_setup: false, auto_rules: false };
                                 ui.ctx().copy_text(bundle::to_code(&bundle::export(&prof, &lib, cfg, inc, updater::current_version())));
-                                self.notify(format!("Copied a share code for {}", d.profile), false);
+                                self.notify(tf!("Copied a share code for {}", d.profile), false);
+                                close = true;
+                            }
+                            if d.format == Format::Padloom && ui.add(ghost_button("Offer to the gallery")).on_hover_text(tx("Opens Padloom's GitHub page in your browser with this profile's share code filled in, for you to describe and submit. It needs a GitHub account, and nothing is sent until you press Submit there")).clicked() {
+                                let lib = self.shared.macros.lock().map(|m| m.clone()).unwrap_or_default();
+                                let inc = bundle::Include { macros: d.include.macros, button_setup: false, auto_rules: false };
+                                let code = bundle::to_code(&bundle::export(&prof, &lib, cfg, inc, updater::current_version()));
+                                ui.ctx().copy_text(code.clone());
+                                platform::open_url(&crate::gallery::offer_url(&d.profile, &code));
+                                self.notify("Opened the gallery offer in your browser. The share code is on your clipboard too.", false);
                                 close = true;
                             }
                             if ui.add(ghost_button("Cancel")).clicked() {

@@ -955,7 +955,12 @@ fn run(shared: Arc<Shared>) {
                 if test_until.is_some() {
                     extra = extra.max(Motors { heavy: 255, light: 255 }.scaled(config.haptics.vibration.scale()));
                 }
-                haptic_pads.push((product, haptics::Output::new(&config.haptics, game, extra)));
+                // A set with trigger effects of its own uses those while it is the one in use.
+                let mut feel = config.haptics;
+                if let Some(fx) = profile.as_ref().and_then(|p| p.sets.get(rt.current_set())).and_then(|s| s.trigger_fx) {
+                    feel.triggers = fx;
+                }
+                haptic_pads.push((product, haptics::Output::new(&feel, game, extra)));
             }
             statuses.push(PadStatus { name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }

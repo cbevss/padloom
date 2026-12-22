@@ -7,7 +7,7 @@ use crate::design::{self, Layer, LayerKind, PadDesign, TextPaint};
 use crate::mapping::PadSnapshot;
 use crate::model::Config;
 use crate::pictures::PictureModel;
-use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
+use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Rounding, Stroke, Vec2};
 use std::collections::HashMap;
 
 fn col(c: [u8; 4]) -> Color32 {
@@ -283,7 +283,7 @@ struct History {
 
 fn colour_row(ui: &mut egui::Ui, label: &str, c: &mut [u8; 4]) {
     ui.horizontal(|ui| {
-        ui.label(label);
+        ui.label(tx(label));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.color_edit_button_srgba_unmultiplied(c);
         });
@@ -292,7 +292,7 @@ fn colour_row(ui: &mut egui::Ui, label: &str, c: &mut [u8; 4]) {
 
 fn slider_row(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, show: impl Fn(f64) -> String + 'static) {
     ui.horizontal(|ui| {
-        ui.label(label);
+        ui.label(tx(label));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Narrow enough to leave the label its room in the side column.
             ui.spacing_mut().slider_width = 110.0;
@@ -356,7 +356,7 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Designer", cfg);
-            ui.label(RichText::new("Pick a skin, then put your name, colours and pictures on the controller. The design shows on the Controller page and on the overlay, so it is what your viewers see.").size(12.0).color(pal().muted));
+            ui.label(rt("Pick a skin, then put your name, colours and pictures on the controller. The design shows on the Controller page and on the overlay, so it is what your viewers see.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
             let side_w = 310.0;
             let canvas_w = (ui.available_width() - side_w - 14.0).max(260.0);
@@ -369,7 +369,7 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let room = cfg.design.layers.len() < design::MAX_LAYERS;
                         let mut add = None;
-                        if ui.add_enabled(room, primary_button("+ Text")).on_hover_text("Your name, a tag, anything").clicked() {
+                        if ui.add_enabled(room, primary_button("+ Text")).on_hover_text(tx("Your name, a tag, anything")).clicked() {
                             add = Some(Layer { outline_w: 0.005, ..Layer::text("YourName", [0.5, 0.5], 0.07, [255, 255, 255, 255]) });
                         }
                         if ui.add_enabled(room, ghost_button("+ Rectangle")).clicked() {
@@ -381,7 +381,7 @@ impl App {
                         if ui.add_enabled(room, ghost_button("+ Line")).clicked() {
                             add = Some(Layer::shape(LayerKind::Line, [0.5, 0.5], [0.3, 0.01], [255, 255, 255, 255]));
                         }
-                        if ui.add_enabled(room, ghost_button("+ Picture…")).on_hover_text("A logo or any picture: PNG, JPEG or WebP").clicked() {
+                        if ui.add_enabled(room, ghost_button("+ Picture…")).on_hover_text(tx("A logo or any picture: PNG, JPEG or WebP")).clicked() {
                             if let Some(path) = crate::platform::open_image_dialog(self.hwnd.load(std::sync::atomic::Ordering::Relaxed)) {
                                 let path = path.to_string_lossy().into_owned();
                                 // As wide as it is tall in proportion, a fifth of the controller's height.
@@ -395,10 +395,10 @@ impl App {
                             cfg.design_on = true;
                         }
                         ui.add_space(8.0);
-                        if ui.add_enabled(!hist.undo.is_empty(), ghost_button("Undo")).on_hover_text("Ctrl+Z").clicked() {
+                        if ui.add_enabled(!hist.undo.is_empty(), ghost_button("Undo")).on_hover_text(tx("Ctrl+Z")).clicked() {
                             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("design-step"), true));
                         }
-                        if ui.add_enabled(!hist.redo.is_empty(), ghost_button("Redo")).on_hover_text("Ctrl+Y").clicked() {
+                        if ui.add_enabled(!hist.redo.is_empty(), ghost_button("Redo")).on_hover_text(tx("Ctrl+Y")).clicked() {
                             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("design-step"), false));
                         }
                     });
@@ -520,7 +520,7 @@ impl App {
                         }
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Click something to select it, drag to move it. Drag the square to resize and the round handle to turn. Arrow keys nudge (Shift for bigger steps), Delete removes, Ctrl+D copies.").size(12.0).color(pal().faint));
+                    ui.label(rt("Click something to select it, drag to move it. Drag the square to resize and the round handle to turn. Arrow keys nudge (Shift for bigger steps), Delete removes, Ctrl+D copies.").size(12.0).color(pal().faint));
                 });
                 ui.add_space(14.0);
 
@@ -565,7 +565,7 @@ impl App {
                                             }
                                         }
                                         let label = if skin.is_empty() { "None" } else { skin };
-                                        p.text(pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, label, egui::FontId::new(12.0, if on { semibold() } else { egui::FontFamily::Proportional }), if on { pal().text } else { pal().muted });
+                                        p.text(pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, ts(label), egui::FontId::new(12.0, if on { semibold() } else { egui::FontFamily::Proportional }), if on { pal().text } else { pal().muted });
                                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                             cfg.design.skin = skin.to_string();
                                             if !skin.is_empty() {
@@ -576,7 +576,7 @@ impl App {
                                 });
                                 ui.add_space(gap - ui.spacing().item_spacing.y);
                             }
-                            ui.label(RichText::new("A skin fits whichever controller is connected. Add your name on top with + Text.").size(12.0).color(pal().faint));
+                            ui.label(rt("A skin fits whichever controller is connected. Add your name on top with + Text.").size(12.0).color(pal().faint));
                         });
                         ui.add_space(10.0);
 
@@ -584,15 +584,15 @@ impl App {
                             ui.set_width(ui.available_width());
                             section_title(ui, "My designs");
                             ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut cfg.design.name).hint_text("Name").desired_width(150.0));
+                                ui.add(egui::TextEdit::singleline(&mut cfg.design.name).hint_text(tx("Name")).desired_width(150.0));
                                 let name = cfg.design.name.trim().to_string();
-                                if ui.add_enabled(!name.is_empty(), ghost_button("Save")).on_hover_text("Keeps this design under its name; the same name again replaces it").clicked() {
+                                if ui.add_enabled(!name.is_empty(), ghost_button("Save")).on_hover_text(tx("Keeps this design under its name; the same name again replaces it")).clicked() {
                                     match cfg.saved_designs.iter_mut().find(|d| d.name.trim() == name) {
                                         Some(d) => *d = cfg.design.clone(),
                                         None => cfg.saved_designs.push(cfg.design.clone()),
                                     }
                                 }
-                                if ui.add(ghost_button("Clear")).on_hover_text("Takes everything off the controller (Undo brings it back)").clicked() {
+                                if ui.add(ghost_button("Clear")).on_hover_text(tx("Takes everything off the controller (Undo brings it back)")).clicked() {
                                     cfg.design = PadDesign { name: cfg.design.name.clone(), ..Default::default() };
                                     sel = None;
                                 }
@@ -600,13 +600,13 @@ impl App {
                             let mut drop = None;
                             for (i, d) in cfg.saved_designs.iter().enumerate() {
                                 ui.horizontal(|ui| {
-                                    if ui.add(egui::Button::new(RichText::new(&d.name).color(pal().text)).frame(false)).on_hover_text("Put this design on the controller").clicked() {
+                                    if ui.add(egui::Button::new(rt(&d.name).color(pal().text)).frame(false)).on_hover_text(tx("Put this design on the controller")).clicked() {
                                         cfg.design = d.clone();
                                         cfg.design_on = true;
                                         sel = None;
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Delete this saved design").clicked() {
+                                        if ui.add(egui::Button::new(rt("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text(tx("Delete this saved design")).clicked() {
                                             drop = Some(i);
                                         }
                                     });
@@ -616,7 +616,7 @@ impl App {
                                 cfg.saved_designs.remove(i);
                             }
                             if cfg.saved_designs.is_empty() {
-                                ui.label(RichText::new("Nothing saved yet.").size(12.0).color(pal().faint));
+                                ui.label(rt("Nothing saved yet.").size(12.0).color(pal().faint));
                             }
                         });
                         ui.add_space(10.0);
@@ -625,13 +625,13 @@ impl App {
                             ui.set_width(ui.available_width());
                             section_title(ui, "Controller colour");
                             ui.horizontal(|ui| {
-                                ui.label("Tint");
+                                ui.label(tx("Tint"));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.color_edit_button_srgb(&mut cfg.design.tint);
                                 });
                             });
                             slider_row(ui, "Strength", &mut cfg.design.tint_strength, 0.0..=1.0, |v| format!("{:.0}%", v * 100.0));
-                            ui.label(RichText::new("Tinting works best on a light controller picture: it can colour and darken, not brighten.").size(12.0).color(pal().faint));
+                            ui.label(rt("Tinting works best on a light controller picture: it can colour and darken, not brighten.").size(12.0).color(pal().faint));
                         });
                         ui.add_space(10.0);
 
@@ -639,7 +639,7 @@ impl App {
                             ui.set_width(ui.available_width());
                             section_title(ui, "Layers");
                             if cfg.design.layers.is_empty() {
-                                ui.label(RichText::new("Nothing on the controller yet. Add text, a shape or a picture.").size(12.0).color(pal().faint));
+                                ui.label(rt("Nothing on the controller yet. Add text, a shape or a picture.").size(12.0).color(pal().faint));
                             }
                             // Listed top first, the way they sit on the controller.
                             let mut act: Option<(usize, u8)> = None;
@@ -647,15 +647,15 @@ impl App {
                                 let l = &cfg.design.layers[i];
                                 let on = sel == Some(i);
                                 ui.horizontal(|ui| {
-                                    let text = RichText::new(format!("{}  ·  {}", l.kind.label(), l.title())).color(if l.hidden { pal().faint } else if on { pal().text } else { pal().muted });
-                                    let b = egui::Button::new(text).fill(if on { pal().accent_dim } else { Color32::TRANSPARENT }).rounding(Rounding::same(6.0));
+                                    let text = rt(format!("{}  ·  {}", l.kind.label(), l.title())).color(if l.hidden { pal().faint } else if on { pal().text } else { pal().muted });
+                                    let b = egui::Button::new(tx(text)).fill(if on { pal().accent_dim } else { Color32::TRANSPARENT }).rounding(Rounding::same(6.0));
                                     if ui.add(b).clicked() {
                                         sel = Some(i);
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
                                         for (code, glyph, tip) in [(3u8, "×", "Delete"), (2, "↓", "Send backward"), (1, "↑", "Bring forward"), (0, if l.hidden { "show" } else { "hide" }, "Show or hide")] {
-                                            if ui.add(egui::Button::new(RichText::new(glyph).size(if code == 0 { 11.0 } else { 14.0 }).color(pal().muted)).frame(false)).on_hover_text(tip).clicked() {
+                                            if ui.add(egui::Button::new(rt(glyph).size(if code == 0 { 11.0 } else { 14.0 }).color(pal().muted)).frame(false)).on_hover_text(tx(tip)).clicked() {
                                                 act = Some((i, code));
                                             }
                                         }
@@ -681,23 +681,23 @@ impl App {
                                 section_title(ui, l.kind.label());
                                 match l.kind {
                                     LayerKind::Text => {
-                                        ui.add(egui::TextEdit::singleline(&mut l.text).hint_text("Your name").desired_width(f32::INFINITY));
+                                        ui.add(egui::TextEdit::singleline(&mut l.text).hint_text(tx("Your name")).desired_width(f32::INFINITY));
                                         ui.horizontal(|ui| {
-                                            ui.label("Font");
+                                            ui.label(tx("Font"));
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 let shown = if l.font.is_empty() { "Padloom".to_string() } else { l.font.chars().take(24).collect() };
-                                                ui.menu_button(RichText::new(shown).color(pal().text), |ui| {
+                                                ui.menu_button(rt(shown).color(pal().text), |ui| {
                                                     ui.set_width(250.0);
                                                     let find_id = egui::Id::new("design-font-find");
                                                     let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
-                                                    ui.add(egui::TextEdit::singleline(&mut find).hint_text("Find a font").desired_width(f32::INFINITY));
+                                                    ui.add(egui::TextEdit::singleline(&mut find).hint_text(tx("Find a font")).desired_width(f32::INFINITY));
                                                     let want = find.trim().to_lowercase();
                                                     let fonts: Vec<&str> = std::iter::once("").chain(crate::platform::installed_fonts().iter().map(|f| f.0.as_str())).filter(|n| want.is_empty() || n.to_lowercase().contains(&want)).collect();
-                                                    ui.label(RichText::new(format!("{} fonts on this PC", fonts.len())).size(11.5).color(pal().faint));
+                                                    ui.label(rt(tf!("{} fonts on this PC", fonts.len())).size(11.5).color(pal().faint));
                                                     egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show_rows(ui, 22.0, fonts.len(), |ui, rows| {
                                                         for name in &fonts[rows] {
                                                             let label = if name.is_empty() { "Padloom" } else { name };
-                                                            if ui.selectable_label(l.font == *name, label).clicked() {
+                                                            if ui.selectable_label(l.font == *name, tx(label)).clicked() {
                                                                 l.font = name.to_string();
                                                                 ui.close_menu();
                                                             }
@@ -708,7 +708,7 @@ impl App {
                                             });
                                         });
                                         if l.font.is_empty() {
-                                            ui.checkbox(&mut l.bold, "Bold");
+                                            ui.checkbox(&mut l.bold, tx("Bold"));
                                         }
                                         slider_row(ui, "Size", &mut l.size[1], 0.015..=0.4, |v| format!("{:.0}", v * 400.0));
                                     }
@@ -728,7 +728,7 @@ impl App {
                                     if ui.add(ghost_button("Centre across")).clicked() {
                                         l.pos[0] = 0.5;
                                     }
-                                    if ui.add(ghost_button("Level")).on_hover_text("No turn").clicked() {
+                                    if ui.add(ghost_button("Level")).on_hover_text(tx("No turn")).clicked() {
                                         l.rot = 0.0;
                                     }
                                 });
@@ -741,17 +741,17 @@ impl App {
                                     if l.kind == LayerKind::Text {
                                         // More colours, and how they lie on the text.
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.label("More colours");
+                                            ui.label(tx("More colours"));
                                             let mut drop = None;
                                             for (i, c) in l.colours.iter_mut().enumerate() {
-                                                if ui.color_edit_button_srgba_unmultiplied(c).on_hover_text("Right-click to remove").secondary_clicked() {
+                                                if ui.color_edit_button_srgba_unmultiplied(c).on_hover_text(tx("Right-click to remove")).secondary_clicked() {
                                                     drop = Some(i);
                                                 }
                                             }
                                             if let Some(i) = drop {
                                                 l.colours.remove(i);
                                             }
-                                            if l.colours.len() + 1 < design::MAX_COLOURS && ui.add(ghost_button("+")).on_hover_text("Add a colour").clicked() {
+                                            if l.colours.len() + 1 < design::MAX_COLOURS && ui.add(ghost_button("+")).on_hover_text(tx("Add a colour")).clicked() {
                                                 // Something that shows up against the last one.
                                                 let last = l.colours.last().copied().unwrap_or(l.colour);
                                                 l.colours.push([last[1], last[2], 255 - last[0], 255]);
@@ -759,18 +759,18 @@ impl App {
                                         });
                                         if !l.colours.is_empty() {
                                             ui.horizontal(|ui| {
-                                                ui.label("Style");
+                                                ui.label(tx("Style"));
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    ui.selectable_value(&mut l.paint, TextPaint::Letters, "Letter by letter");
-                                                    ui.selectable_value(&mut l.paint, TextPaint::Bands, "Across the text");
+                                                    ui.selectable_value(&mut l.paint, TextPaint::Letters, tx("Letter by letter"));
+                                                    ui.selectable_value(&mut l.paint, TextPaint::Bands, tx("Across the text"));
                                                 });
                                             });
                                             if l.paint == TextPaint::Bands {
                                                 slider_row(ui, "Direction", &mut l.paint_angle, 0.0..=360.0, |v| format!("{v:.0}°"));
                                                 ui.horizontal(|ui| {
-                                                    ui.checkbox(&mut l.paint_soft, "Blend the colours");
+                                                    ui.checkbox(&mut l.paint_soft, tx("Blend the colours"));
                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        if ui.add(ghost_button("Random")).on_hover_text("A random direction").clicked() {
+                                                        if ui.add(ghost_button("Random")).on_hover_text(tx("A random direction")).clicked() {
                                                             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
                                                             l.paint_angle = (nanos % 360) as f32;
                                                         }

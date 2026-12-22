@@ -350,6 +350,23 @@ pub fn refresh() {
     REFRESH.store(true, Ordering::Relaxed);
 }
 
+/// The file the dock leaves to ask for a reading. The dock is a program of its own, and the
+/// reading is done by Padloom itself, which looks for this file whether or not its window is
+/// showing.
+fn ask_path() -> std::path::PathBuf {
+    dock_path().with_file_name("battery-refresh")
+}
+
+/// Asks Padloom, from the dock, for a full reading now.
+pub fn ask_refresh() {
+    let _ = std::fs::write(ask_path(), b"1");
+}
+
+/// True once if the dock has asked for a reading.
+fn asked_by_dock() -> bool {
+    std::fs::remove_file(ask_path()).is_ok()
+}
+
 /// A listener heard a new value.
 pub(crate) fn live_changed() {
     LIVE_CHANGED.store(true, Ordering::Relaxed);
@@ -474,7 +491,7 @@ pub fn dock_data(devices: &[Entry], low_at: u8, when: Option<SystemTime>, readin
             hardware_id: e.hardware_id.clone(),
             kind: e.kind.label().to_string(),
             why: match e.reading.status {
-                Status::Error => format!("Couldn't be read: {}", e.reading.detail.clone().unwrap_or_default()),
+                Status::Error => tf!("Couldn't be read: {}", e.reading.detail.clone().unwrap_or_default()),
                 _ => e.reading.detail.clone().unwrap_or_else(|| "Nothing came back this time".to_string()),
             },
             can_report: e.reading.status == Status::Unsupported,
@@ -835,6 +852,7 @@ fn run() {
                 was_on = false;
             }
             REFRESH.store(false, Ordering::Relaxed);
+            asked_by_dock();
             continue;
         }
         // Has anything been plugged in, turned on or taken away?
@@ -847,7 +865,7 @@ fn run() {
                 changed = Some(Instant::now());
             }
         }
-        let asked = REFRESH.swap(false, Ordering::Relaxed);
+        let asked = REFRESH.swap(false, Ordering::Relaxed) | asked_by_dock();
         let settled = changed.is_some_and(|t| t.elapsed() >= SETTLE) && last_full.is_none_or(|t| t.elapsed() >= GAP);
         if asked || !was_on || settled {
             was_on = true;

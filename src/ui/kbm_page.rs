@@ -17,7 +17,7 @@ const MOUSE_INPUTS: [u16; 5] = [0x01, 0x02, 0x04, 0x05, 0x06];
 /// What a key does in this set, in a few words; `None` when it is left alone.
 fn summary(set: &Set, vk: u16, kind: ControllerKind) -> Option<String> {
     if let Some(t) = set.key_pad.get(&vk) {
-        return Some(format!("Controller: {}", t.label(kind)));
+        return Some(tf!("Controller: {}", t.label(kind)));
     }
     let b = set.keys.get(&vk)?;
     if b.is_empty() && b.turbo {
@@ -36,8 +36,8 @@ impl App {
         if full {
             return false;
         }
-        let plus = egui::Button::new(RichText::new("+").size(16.0).color(pal().muted)).min_size(vec2(32.0, CTL_H)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
-        if !ui.add(plus).on_hover_text("Add a set").clicked() {
+        let plus = egui::Button::new(rt("+").size(16.0).color(pal().muted)).min_size(vec2(32.0, CTL_H)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
+        if !ui.add(plus).on_hover_text(tx("Add a set")).clicked() {
             return false;
         }
         if let Some(i) = if kbm { self.edit.add_kbm_set() } else { self.edit.add_set() } {
@@ -59,15 +59,15 @@ impl App {
             pick = None;
         }
         let text = match (&pick, &*slot) {
-            (Some(_), _) => RichText::new("Press any button…").color(pal().accent),
-            (None, Some(hk)) => RichText::new(hk.label()).color(pal().text),
-            (None, None) => RichText::new("Set key").color(pal().muted),
+            (Some(_), _) => rt("Press any button…").color(pal().accent),
+            (None, Some(hk)) => rt(hk.label()).color(pal().text),
+            (None, None) => rt("Set key").color(pal().muted),
         };
-        let chip = egui::Button::new(text).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
-        if ui.add(chip).on_hover_text("Click, then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.").clicked() {
+        let chip = egui::Button::new(tx(text)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if pick.is_some() { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+        if ui.add(chip).on_hover_text(tx("Click, then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.")).clicked() {
             pick = if pick.is_some() { None } else { Some((crate::scripts::Picker::default(), std::time::Instant::now())) };
         }
-        if pick.is_none() && slot.is_some() && ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this key").clicked() {
+        if pick.is_none() && slot.is_some() && ui.add(egui::Button::new(rt("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text(tx("Remove this key")).clicked() {
             *slot = None;
         }
         if let Some((picker, _)) = &mut pick {
@@ -92,7 +92,7 @@ impl App {
         let set_name = |i: usize, p: &Profile| match p.sets.get(i).map(|s| s.name.as_str()) {
             // Names belong to the controller's sets; the keyboard's go by number.
             Some(n) if !n.is_empty() && !kbm => format!("{}  {n}", i + 1),
-            _ => format!("Set {}", i + 1),
+            _ => tf!("Set {}", i + 1),
         };
         ui.add_space(2.0);
         let button = egui::Button::new("").min_size(vec2(32.0, CTL_H)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(7.0));
@@ -102,7 +102,7 @@ impl App {
         // One block of the popup: a small heading over an inset panel.
         fn block(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
             ui.add_space(10.0);
-            ui.label(RichText::new(title.to_uppercase()).size(10.5).family(semibold()).color(pal().faint));
+            ui.label(rt(title.to_uppercase()).size(10.5).family(semibold()).color(pal().faint));
             ui.add_space(3.0);
             egui::Frame::none().fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -115,8 +115,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new(name).color(pal().text));
-                    ui.label(RichText::new(about).size(11.5).color(pal().faint));
+                    ui.label(rt(name).color(pal().text));
+                    ui.label(rt(about).size(11.5).color(pal().faint));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
             });
@@ -125,8 +125,8 @@ impl App {
             ui.set_width(380.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.add_space(4.0);
-            ui.label(RichText::new(if kbm { "Keyboard & mouse sets" } else { "Controller sets" }).size(15.0).family(semibold()).color(pal().text));
-            ui.label(RichText::new(format!("These only affect the {what}'s row.")).size(11.5).color(pal().muted));
+            ui.label(rt(if kbm { "Keyboard & mouse sets" } else { "Controller sets" }).size(15.0).family(semibold()).color(pal().text));
+            ui.label(rt(tf!("These only affect the {what}'s row.")).size(11.5).color(pal().muted));
 
             block(ui, "Keys", |ui| {
                 setting(ui, "Next set", "On to the next set, then back to the first", |ui| Self::hotkey_chip(ui, egui::Id::new(("row-cycle", kbm)), &mut row.cycle));
@@ -146,20 +146,20 @@ impl App {
 
             block(ui, "Games with their own set", |ui| {
                 if row.games.is_empty() {
-                    ui.label(RichText::new("A game's set comes on while it is in front. When you leave or close the game, the set you were on comes back.").size(11.5).color(pal().faint));
+                    ui.label(rt("A game's set comes on while it is in front. When you leave or close the game, the set you were on comes back.").size(11.5).color(pal().faint));
                 }
                 let mut drop = None;
                 for (i, g) in row.games.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(game_name(&g.exe)).color(pal().text)).on_hover_text(&g.exe);
+                        ui.label(rt(game_name(&g.exe)).color(pal().text)).on_hover_text(tx(&g.exe));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text("Remove this game").clicked() {
+                            if ui.add(egui::Button::new(rt("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text(tx("Remove this game")).clicked() {
                                 drop = Some(i);
                             }
                             g.set = g.set.min(shown as u8 - 1);
-                            ui.menu_button(RichText::new(format!("{}  ▾", set_name(g.set as usize, &self.edit))).color(pal().text), |ui| {
+                            ui.menu_button(rt(format!("{}  ▾", set_name(g.set as usize, &self.edit))).color(pal().text), |ui| {
                                 for s in 0..shown {
-                                    if ui.button(set_name(s, &self.edit)).clicked() {
+                                    if ui.button(tx(set_name(s, &self.edit))).clicked() {
                                         g.set = s as u8;
                                         ui.close_menu();
                                     }
@@ -172,14 +172,14 @@ impl App {
                     row.games.remove(i);
                 }
                 let current = if kbm { self.kbm_set } else { self.edit_set } as u8;
-                ui.menu_button(RichText::new("+ Add a game").color(pal().accent), |ui| {
+                ui.menu_button(rt("+ Add a game").color(pal().accent), |ui| {
                     ui.set_min_width(240.0);
                     let new: Vec<&(String, String)> = games.iter().filter(|k| !row.games.iter().any(|g| g.exe.eq_ignore_ascii_case(&k.0))).collect();
                     if new.is_empty() {
-                        ui.label(RichText::new(if games.is_empty() { "No games seen yet. Open a game once (from Steam, Epic, Ubisoft, EA, Riot, Xbox…) and it will be listed here." } else { "Every game Padloom has seen is already listed." }).color(pal().faint));
+                        ui.label(rt(if games.is_empty() { "No games seen yet. Open a game once (from Steam, Epic, Ubisoft, EA, Riot, Xbox…) and it will be listed here." } else { "Every game Padloom has seen is already listed." }).color(pal().faint));
                     }
                     for (exe, name) in new {
-                        if ui.button(name).on_hover_text(format!("{exe} · uses {}", set_name(current as usize, &self.edit))).clicked() {
+                        if ui.button(tx(name)).on_hover_text(tf!("{exe} · uses {}", set_name(current as usize, &self.edit))).clicked() {
                             row.games.push(GameSet { exe: exe.clone(), set: current });
                             ui.close_menu();
                         }
@@ -198,10 +198,10 @@ impl App {
             ui.painter().line_segment([c + d * 5.0, c + d * 8.0], Stroke::new(2.6_f32, col));
         }
         ui.painter().circle_stroke(c, 5.0, Stroke::new(2.0_f32, col));
-        menu.response.on_hover_text(format!("Options for the {what}'s sets"));
+        menu.response.on_hover_text(tf!("Options for the {what}'s sets"));
         if self.shared.paused[which].load(std::sync::atomic::Ordering::Relaxed) {
-            let chip = egui::Button::new(RichText::new("Paused").color(pal().danger)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().danger)).rounding(Rounding::same(7.0));
-            if ui.add(chip).on_hover_text("This row's rebinds are paused by the pause key. Click, or press the key again, to carry on.").clicked() {
+            let chip = egui::Button::new(rt("Paused").color(pal().danger)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().danger)).rounding(Rounding::same(7.0));
+            if ui.add(chip).on_hover_text(tx("This row's rebinds are paused by the pause key. Click, or press the key again, to carry on.")).clicked() {
                 self.shared.paused[which].store(false, std::sync::atomic::Ordering::Relaxed);
             }
         }
@@ -230,7 +230,7 @@ impl App {
                         let rename_id = egui::Id::new("kbm-set-rename");
                         if ui.data(|d| d.get_temp::<usize>(rename_id)) == Some(i) {
                             // Renaming in place: Enter or clicking away saves.
-                            let r = ui.add(egui::TextEdit::singleline(&mut self.edit.sets[i].kbm_name).hint_text(format!("Configuration {}", i + 1)).desired_width(130.0));
+                            let r = ui.add(egui::TextEdit::singleline(&mut self.edit.sets[i].kbm_name).hint_text(tf!("Configuration {}", i + 1)).desired_width(130.0));
                             changed |= r.changed();
                             if !r.has_focus() && ui.data(|d| d.get_temp::<bool>(rename_id.with("focused")).unwrap_or(false)) {
                                 ui.data_mut(|d| {
@@ -246,7 +246,7 @@ impl App {
                         let s = &self.edit.sets[i];
                         let label = crate::model::set_title(&s.kbm_name, i);
                         let col = if sel { pal().text } else if s.keys.is_empty() && s.key_pad.is_empty() { pal().faint } else { pal().muted };
-                        let btn = egui::Button::new(RichText::new(label).family(semibold()).color(col))
+                        let btn = egui::Button::new(rt(label).family(semibold()).color(col))
                             .min_size(vec2(32.0, CTL_H))
                             .fill(if sel { pal().accent_dim } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0_f32, if sel { pal().accent } else { pal().border }))
@@ -255,22 +255,22 @@ impl App {
                         if live_set == i {
                             ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.5, pal().teal);
                         }
-                        let r = r.on_hover_text("Switch the keyboard and mouse to this configuration. These are the keyboard and mouse's own: the controller has its own row. Double-click or right-click to rename it.");
+                        let r = r.on_hover_text(tx("Switch the keyboard and mouse to this configuration. These are the keyboard and mouse's own: the controller has its own row. Double-click or right-click to rename it."));
                         if r.double_clicked() {
                             ui.data_mut(|d| d.insert_temp(rename_id, i));
                         }
                         r.context_menu(|ui| {
-                            if ui.button("Rename").clicked() {
+                            if ui.button(tx("Rename")).clicked() {
                                 ui.data_mut(|d| d.insert_temp(rename_id, i));
                                 ui.close_menu();
                             }
                             if i + 1 == shown && shown > 1 {
-                                if ui.button(RichText::new("Remove").color(pal().danger)).on_hover_text("Deletes this set and the keys bound in it").clicked() {
+                                if ui.button(rt("Remove").color(pal().danger)).on_hover_text(tx("Deletes this set and the keys bound in it")).clicked() {
                                     remove_last = true;
                                     ui.close_menu();
                                 }
                             } else {
-                                ui.label(RichText::new(if shown > 1 { "Only the last one can be removed" } else { "The first one always stays" }).color(pal().faint));
+                                ui.label(rt(if shown > 1 { "Only the last one can be removed" } else { "The first one always stays" }).color(pal().faint));
                             }
                         });
                         if r.clicked() {
@@ -288,10 +288,10 @@ impl App {
                     self.row_gear(ui, cfg, true);
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new("Bound keys are hidden from games and do what you set instead. Nothing is rebound while Padloom is in front, so you can always type and click here.").size(12.0).color(pal().muted));
+                ui.label(rt("Bound keys are hidden from games and do what you set instead. Nothing is rebound while Padloom is in front, so you can always type and click here.").size(12.0).color(pal().muted));
                 if crate::kbm::GAME_ADMIN.load(std::sync::atomic::Ordering::Relaxed) {
                     ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new("Your game runs as administrator, so Windows blocks keyboard and mouse rebinds in it. Close Padloom and open it with Run as administrator.").size(12.0).color(pal().danger)).wrap());
+                    ui.add(egui::Label::new(rt("Your game runs as administrator, so Windows blocks keyboard and mouse rebinds in it. Close Padloom and open it with Run as administrator.").size(12.0).color(pal().danger)).wrap());
                 }
                 ui.add_space(10.0);
 
@@ -305,7 +305,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Keyboard and mouse");
-                    ui.label(RichText::new("Keys light up as you press them, and the wheel lights at the top or bottom as you scroll. Click a key or mouse button to choose what it does. Outlined keys already do something in this set.").size(12.0).color(pal().muted));
+                    ui.label(rt("Keys light up as you press them, and the wheel lights at the top or bottom as you scroll. Click a key or mouse button to choose what it does. Outlined keys already do something in this set.").size(12.0).color(pal().muted));
                     // Which keyboard this is, which picture stands for it, and how it is shown.
                     crate::keyboards::start();
                     crate::keyboards::set_choice(&cfg.keyboard_pic);
@@ -319,9 +319,9 @@ impl App {
                     ui.horizontal(|ui| {
                         let chosen = crate::keyboards::pic(&cfg.keyboard_pic);
                         let text = match (chosen, crate::keyboards::detected()) {
-                            (Some(pic), _) => format!("Showing the {}.", pic.name),
-                            (None, Some((name, _, true))) => format!("Showing your {name}."),
-                            (None, Some((name, _, false))) => format!("{name} is connected. Padloom has no picture of it, so pick the closest one."),
+                            (Some(pic), _) => tf!("Showing the {}.", pic.name),
+                            (None, Some((name, _, true))) => tf!("Showing your {name}."),
+                            (None, Some((name, _, false))) => tf!("{name} is connected. Padloom has no picture of it, so pick the closest one."),
                             (None, None) => "No keyboard found yet. Pick yours to see it here.".to_string(),
                         };
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -330,12 +330,12 @@ impl App {
                             }
                             segmented(ui, &mut cfg.keyboard_look, &[(Look::Standard, "Standard"), (Look::Basic, "Basic"), (Look::Realistic, "Realistic")]);
                             let label = chosen.map_or("Automatic", |p| p.name);
-                            egui::ComboBox::from_id_salt("keyboard-pic").width(230.0).height(320.0).selected_text(label).show_ui(ui, |ui| {
-                                if ui.selectable_label(chosen.is_none(), "Automatic").clicked() {
+                            egui::ComboBox::from_id_salt("keyboard-pic").width(230.0).height(320.0).selected_text(tx(label)).show_ui(ui, |ui| {
+                                if ui.selectable_label(chosen.is_none(), tx("Automatic")).clicked() {
                                     cfg.keyboard_pic.clear();
                                 }
                                 for pic in crate::keyboards::PICS {
-                                    if ui.selectable_label(cfg.keyboard_pic == pic.slug, pic.name).clicked() {
+                                    if ui.selectable_label(cfg.keyboard_pic == pic.slug, tx(pic.name)).clicked() {
                                         cfg.keyboard_pic = pic.slug.to_string();
                                     }
                                 }
@@ -344,7 +344,7 @@ impl App {
                             if chosen.is_some() || !matches!(crate::keyboards::detected(), Some((_, _, true))) {
                                 report_link(ui, crate::report::Kind::Keyboard);
                             }
-                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().muted)).truncate());
+                            ui.add(egui::Label::new(rt(text).size(12.0).color(pal().muted)).truncate());
                         });
                         crate::keyboards::set_look(cfg.keyboard_look);
                         crate::mice::set_look(cfg.keyboard_look);
@@ -373,11 +373,11 @@ impl App {
                         ui.set_width(ui.available_width());
                         section_title(ui, "Mouse inputs");
                         let mouse = match crate::mice::detected() {
-                            Some((name, true)) => format!("Showing your {name}."),
-                            Some((name, false)) => format!("{name} is connected. Its shape isn't known yet, so the standard mouse is shown."),
+                            Some((name, true)) => tf!("Showing your {name}."),
+                            Some((name, false)) => tf!("{name} is connected. Its shape isn't known yet, so the standard mouse is shown."),
                             None => "No Logitech or Razer mouse found, so the standard mouse is shown.".to_string(),
                         };
-                        ui.add(egui::Label::new(RichText::new(mouse).size(12.0).color(pal().muted)).wrap());
+                        ui.add(egui::Label::new(rt(mouse).size(12.0).color(pal().muted)).wrap());
                         if !matches!(crate::mice::detected(), Some((_, true))) {
                             report_link(ui, crate::report::Kind::Mouse);
                         }
@@ -393,7 +393,7 @@ impl App {
                                     None => keys::name(vk),
                                 };
                                 let col = if on || held { pal().text } else if what.is_some() { pal().muted } else { pal().faint };
-                                let btn = egui::Button::new(RichText::new(text).color(col))
+                                let btn = egui::Button::new(rt(text).color(col))
                                     .min_size(vec2(ui.available_width() - 34.0, 28.0))
                                     .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::new(1.0_f32, if held { pal().glow } else if on { pal().accent } else { pal().border }))
@@ -401,7 +401,7 @@ impl App {
                                 if ui.add(btn).clicked() {
                                     selected = Some(vk);
                                 }
-                                if what.is_some() && ui.add(egui::Button::new("✕").min_size(vec2(28.0, CTL_H))).on_hover_text("Clear this bind").clicked() {
+                                if what.is_some() && ui.add(egui::Button::new("✕").min_size(vec2(28.0, CTL_H))).on_hover_text(tx("Clear this bind")).clicked() {
                                     remove = Some(vk);
                                 }
                             });
@@ -415,8 +415,8 @@ impl App {
                         // For keys that aren't on the picture (media keys, F13 and up).
                         if self.cap.is_capturing(add_id) {
                             let dots = ".".repeat(1 + (ui.input(|i| i.time) * 3.0) as usize % 3);
-                            ui.add(egui::Button::new(RichText::new(format!("Press a key or click{dots}")).color(pal().teal)).min_size(vec2(180.0, CTL_H)).fill(pal().capture).stroke(Stroke::new(1.5_f32, pal().teal)));
-                        } else if ui.add(egui::Button::new("Find a key by pressing it").min_size(vec2(180.0, CTL_H))).on_hover_text("Click, then press the key or mouse button, including ones not on the picture").clicked() {
+                            ui.add(egui::Button::new(rt(tf!("Press a key or click{dots}")).color(pal().teal)).min_size(vec2(180.0, CTL_H)).fill(pal().capture).stroke(Stroke::new(1.5_f32, pal().teal)));
+                        } else if ui.add(egui::Button::new(tx("Find a key by pressing it")).min_size(vec2(180.0, CTL_H))).on_hover_text(tx("Click, then press the key or mouse button, including ones not on the picture")).clicked() {
                             self.cap.start(add_id);
                         }
                     });
@@ -426,14 +426,14 @@ impl App {
                     card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let Some(vk) = selected else {
-                            ui.label(RichText::new("Click a key or mouse button on the picture to choose what it does.").color(pal().muted));
+                            ui.label(rt("Click a key or mouse button on the picture to choose what it does.").color(pal().muted));
                             return;
                         };
-                        ui.label(RichText::new(keys::name(vk)).size(18.0).family(semibold()));
+                        ui.label(rt(keys::name(vk)).size(18.0).family(semibold()));
                         ui.add_space(4.0);
                         let mut to_pad = set.key_pad.contains_key(&vk);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Does").color(pal().muted));
+                            ui.label(rt("Does").color(pal().muted));
                             if segmented(ui, &mut to_pad, &[(false, "Keys and actions"), (true, "Controller button")]) {
                                 if to_pad {
                                     set.key_pad.insert(vk, PadTarget::Button(Btn::A));
@@ -446,18 +446,18 @@ impl App {
                         ui.add_space(6.0);
                         if let Some(target) = set.key_pad.get_mut(&vk) {
                             let name = target.label(kind);
-                            egui::ComboBox::from_id_salt(("kbm-pad", vk)).width(200.0).selected_text(name.clone()).show_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt(("kbm-pad", vk)).width(200.0).selected_text(tx(name.clone())).show_ui(ui, |ui| {
                                 for t in PadTarget::all() {
-                                    if ui.selectable_label(*target == t, t.label(kind)).clicked() && *target != t {
+                                    if ui.selectable_label(*target == t, tx(t.label(kind))).clicked() && *target != t {
                                         *target = t;
                                         changed = true;
                                     }
                                 }
                             });
                             ui.add_space(4.0);
-                            ui.add(egui::Label::new(RichText::new(format!("Pressing this key presses {name}. It does whatever {name} is set to do in this set on the Controller page (its actions, hold, toggle and turbo). If {name} has nothing set, it is pressed on the virtual controller, when that is turned on in Settings.")).size(12.0).color(pal().muted)).wrap());
+                            ui.add(egui::Label::new(rt(tf!("Pressing this key presses {name}. It does whatever {name} is set to do in this set on the Controller page (its actions, hold, toggle and turbo). If {name} has nothing set, it is pressed on the virtual controller, when that is turned on in Settings.")).size(12.0).color(pal().muted)).wrap());
                         } else {
-                            ui.label(RichText::new("With no action and Turbo on, the key repeats itself while held.").size(12.0).color(pal().faint));
+                            ui.label(rt("With no action and Turbo on, the key repeats itself while held.").size(12.0).color(pal().faint));
                             ui.add_space(6.0);
                             let mut bind = set.keys.get(&vk).cloned().unwrap_or_default();
                             if editor::binding_editor(ui, &mut self.cap, &mut bind, egui::Id::new(("kbm-bind", vk))) {

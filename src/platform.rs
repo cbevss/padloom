@@ -630,7 +630,11 @@ fn unregister_file_type() {
 
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
+        // Asked of Windows itself, so a long link with & and % in it arrives whole.
+        let (verb, link) = (wide("open"), wide(url));
+        unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), link.as_ptr(), std::ptr::null(), std::ptr::null(), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+        }
     }
 }
 

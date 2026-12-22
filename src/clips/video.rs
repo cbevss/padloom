@@ -181,6 +181,8 @@ pub struct Shape {
     pub bits_per_second: u32,
     /// The sound going in: how many samples a second, of two channels. None for no sound.
     pub sound_rate: Option<u32>,
+    /// The same for the microphone, which gets a sound track of its own.
+    pub mic_rate: Option<u32>,
 }
 
 /// The video size for a screen, no taller than `max_h` (0 = as the screen is), with even sides.
@@ -197,7 +199,8 @@ fn pack(a: u32, b: u32) -> u64 {
 pub struct Writer {
     writer: IMFSinkWriter,
     video: u32,
-    audio: Option<u32>,
+    /// The sound tracks: the PC's sound, then the microphone.
+    audio: [Option<u32>; 2],
 }
 
 // Windows' video objects may be used from any thread; they are only ever used from one at a time.
@@ -240,8 +243,9 @@ impl Writer {
             tune.SetUINT32(&CODECAPI_AVEncMPVGOPSize, shape.fps)?;
             writer.SetInputMediaType(video, &input, &tune)?;
 
-            let audio = match shape.sound_rate {
-                Some(rate) => {
+            let track = |rate: Option<u32>| -> Result<Option<u32>> {
+                let Some(rate) = rate else { return Ok(None) };
+                {
                     let out = MFCreateMediaType()?;
                     out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                     out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
@@ -260,10 +264,10 @@ impl Writer {
                     input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 4)?;
                     input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
                     writer.SetInputMediaType(stream, &input, None)?;
-                    Some(stream)
+                    Ok(Some(stream))
                 }
-                None => None,
             };
+            let audio = [track(shape.sound_rate)?, track(shape.mic_rate)?];
             writer.BeginWriting()?;
             let _ = shape;
             Ok(Self { writer, video, audio })
@@ -284,9 +288,10 @@ impl Writer {
         }
     }
 
-    /// Writes sound: 16-bit samples, left and right in turn, starting at `at`.
-    pub fn sound(&mut self, pcm: &[i16], rate: u32, at: i64) -> Result<()> {
-        let Some(stream) = self.audio else { return Ok(()) };
+    /// Writes sound to a track (0 the PC's, 1 the microphone's): 16-bit samples, left and right
+    /// in turn, starting at `at`.
+    pub fn sound(&mut self, track: usize, pcm: &[i16], rate: u32, at: i64) -> Result<()> {
+        let Some(stream) = self.audio[track] else { return Ok(()) };
         if pcm.is_empty() {
             return Ok(());
         }

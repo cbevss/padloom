@@ -25,21 +25,33 @@ fn reader(path: &Path, pictures: bool) -> Result<IMFSourceReader> {
     }
 }
 
-/// What a video is: how long, and how big its pictures are.
+/// What a video is: how long, how big its pictures are, how many a second, and how many
+/// sound tracks it has.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Info {
     /// In 100-nanosecond steps.
     pub length: i64,
     pub w: u32,
     pub h: u32,
+    pub fps: f32,
+    pub sounds: u32,
 }
 
 pub fn info(path: &Path) -> Result<Info> {
     unsafe {
         let r = reader(path, false)?;
         let length = u64::try_from(&r.GetPresentationAttribute(SOURCE, &MF_PD_DURATION)?).unwrap_or(0) as i64;
-        let size = r.GetNativeMediaType(VIDEO, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
-        Ok(Info { length, w: (size >> 32) as u32, h: size as u32 })
+        let kind = r.GetNativeMediaType(VIDEO, 0)?;
+        let size = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let rate = kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
+        let fps = if rate as u32 > 0 { (rate >> 32) as f32 / rate as u32 as f32 } else { 60.0 };
+        let mut sounds = 0;
+        let mut i = 0;
+        while let Ok(kind) = r.GetNativeMediaType(i, 0) {
+            sounds += u32::from(kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|g| g == MFMediaType_Audio));
+            i += 1;
+        }
+        Ok(Info { length, w: (size >> 32) as u32, h: size as u32, fps, sounds })
     }
 }
 
@@ -115,6 +127,8 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
         let mut offset = 0i64;
         for part in parts {
             let r = reader(&part.path, false)?;
+            // Windows reads only the first sound track unless asked for them all.
+            r.SetStreamSelection(ALL, true)?;
             if writer.is_none() {
                 let w = MFCreateSinkWriterFromURL(&HSTRING::from(out.as_os_str()), None, None)?;
                 let mut map = Vec::new();
@@ -132,6 +146,14 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
             let Some((w, map)) = &writer else { continue };
             if part.from > 0 {
                 r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(part.from))?;
+                // The pictures begin a little before the moment asked for, at one a video can
+                // start from. The sound is taken from that same moment, so the part doesn't
+                // open with a silent stretch.
+                if pictures.iter().any(|p| *p) {
+                    let (mut flags, mut first, mut sample) = (0u32, 0i64, None);
+                    r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut first), Some(&mut sample))?;
+                    r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(if sample.is_some() { first.max(0) } else { part.from }))?;
+                }
             }
             // Times in the part are counted from its first picture.
             let mut base: Option<i64> = None;
@@ -143,8 +165,13 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
                 let (mut stream, mut flags, mut at, mut sample) = (0u32, 0u32, 0i64, None);
                 r.ReadSample(ANY, 0, Some(&mut stream), Some(&mut flags), Some(&mut at), Some(&mut sample))?;
                 let s = stream as usize;
+                // A part with a sound track the first part didn't have: that track is left out.
                 if s >= map.len() {
-                    break;
+                    if flags & ENDED != 0 {
+                        break;
+                    }
+                    r.SetStreamSelection(stream, false)?;
+                    continue;
                 }
                 if (flags & ENDED != 0 || at >= part.to) && !done[s] {
                     done[s] = true;
@@ -154,6 +181,10 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
                         r.SetStreamSelection(stream, false)?;
                     }
                     continue;
+                }
+                // The end again, of a stream already finished: there is nothing left to read.
+                if flags & ENDED != 0 {
+                    break;
                 }
                 let (Some(sample), Some(to)) = (sample, map[s]) else { continue };
                 if done[s] {
@@ -172,6 +203,11 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
                     }
                     let new = at - base + offset;
                     sample.SetSampleTime(new)?;
+                    // A picture also carries the time it is to be opened up at, counted in the
+                    // part it came from. Left as it is, that time runs backwards where one part
+                    // follows another, and the file's writer then throws those pictures away.
+                    // Padloom's recordings have their pictures in order, so it isn't needed.
+                    let _ = sample.DeleteItem(&MFSampleExtension_DecodeTimestamp);
                     end = end.max(new + sample.GetSampleDuration().unwrap_or(0));
                     w.WriteSample(to, &sample)?;
                 }
@@ -181,6 +217,146 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
         let Some((w, _)) = writer else { return Err(windows::core::Error::empty()) };
         w.Finalize()?;
         Ok(offset)
+    }
+}
+
+/// Cuts a stretch out of a video to the exact picture: it begins with the picture that is on
+/// screen at `from` and ends just before `to`. A video can only begin at certain pictures, so
+/// for any other beginning the pictures are made again (the sound is copied as it is), which
+/// takes a few seconds. `told` hears how far along it is, from 0 to 1. Gives the new length.
+pub fn cut_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)) -> Result<i64> {
+    // The video made here states a length longer than what is in it, which players then show as
+    // an empty stretch at the end. Copying it once more writes the length afresh from what it holds.
+    let rough = out.with_extension("making.mp4");
+    let made = make_exact(path, from, to, &rough, told).and_then(|_| join(&[Part::whole(rough.clone())], out));
+    let _ = std::fs::remove_file(&rough);
+    made
+}
+
+fn make_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)) -> Result<i64> {
+    unsafe {
+        let r = reader(path, false)?;
+        r.SetStreamSelection(ALL, true)?;
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 1)?;
+        let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
+        attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+        let w = MFCreateSinkWriterFromURL(&HSTRING::from(out.as_os_str()), None, &attrs)?;
+        let length = u64::try_from(&r.GetPresentationAttribute(SOURCE, &MF_PD_DURATION)?).unwrap_or(0) as i64;
+        let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let mut map: Vec<u32> = Vec::new();
+        let mut pictures: Vec<bool> = Vec::new();
+        let mut i = 0;
+        while let Ok(kind) = r.GetNativeMediaType(i, 0) {
+            let picture = kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|g| g == MFMediaType_Video);
+            if picture {
+                // The pictures are opened up, to be made again from the one asked for.
+                let plain = MFCreateMediaType()?;
+                plain.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                plain.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                r.SetCurrentMediaType(i, None, &plain)?;
+                let opened = r.GetCurrentMediaType(i)?;
+                let made = MFCreateMediaType()?;
+                made.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                made.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+                made.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                made.SetUINT64(&MF_MT_FRAME_SIZE, kind.GetUINT64(&MF_MT_FRAME_SIZE)?)?;
+                made.SetUINT64(&MF_MT_FRAME_RATE, kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or((60 << 32) | 1))?;
+                made.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
+                // As many bits a second as the video has now and a little over, so it loses little.
+                let now = if length > 0 { (bytes as f64 * 8.0 * SECOND as f64 / length as f64) as u32 } else { 0 };
+                made.SetUINT32(&MF_MT_AVG_BITRATE, ((now as f64 * 1.15) as u32).clamp(1_500_000, 80_000_000))?;
+                let stream = w.AddStream(&made)?;
+                w.SetInputMediaType(stream, &opened, None)?;
+                map.push(stream);
+            } else {
+                let stream = w.AddStream(&kind)?;
+                w.SetInputMediaType(stream, &kind, None)?;
+                map.push(stream);
+            }
+            pictures.push(picture);
+            i += 1;
+        }
+        w.BeginWriting()?;
+        r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(from.max(0)))?;
+        let to = to.min(length.max(1));
+        let mut done = vec![false; map.len()];
+        let mut open = map.len();
+        let mut end = 0i64;
+        while open > 0 {
+            let (mut stream, mut flags, mut at, mut sample) = (0u32, 0u32, 0i64, None);
+            r.ReadSample(ANY, 0, Some(&mut stream), Some(&mut flags), Some(&mut at), Some(&mut sample))?;
+            let s = stream as usize;
+            if s >= map.len() {
+                break;
+            }
+            if flags & ENDED != 0 || at >= to {
+                if done[s] {
+                    break;
+                }
+                done[s] = true;
+                open -= 1;
+                if flags & ENDED == 0 {
+                    r.SetStreamSelection(stream, false)?;
+                }
+                continue;
+            }
+            let Some(sample) = sample else { continue };
+            let lasts = sample.GetSampleDuration().unwrap_or(0);
+            // Before the stretch: a picture that is over by `from`, or sound from before it.
+            if (pictures[s] && at + lasts.max(1) <= from) || (!pictures[s] && at < from) {
+                continue;
+            }
+            let new = (at - from).max(0);
+            sample.SetSampleTime(new)?;
+            end = end.max(new + lasts);
+            w.WriteSample(map[s], &sample)?;
+            if pictures[s] {
+                told(((at - from) as f32 / (to - from).max(1) as f32).clamp(0.0, 1.0));
+            }
+        }
+        w.Finalize()?;
+        Ok(end)
+    }
+}
+
+/// Dev aid: what each stream of a video holds: how many samples, from when to when, and how
+/// long they last added up.
+pub fn dump(path: &Path) -> Result<String> {
+    unsafe {
+        let r = reader(path, false)?;
+        r.SetStreamSelection(ALL, true)?;
+        let mut count = 0;
+        while r.GetNativeMediaType(count, 0).is_ok() {
+            count += 1;
+        }
+        let mut seen: Vec<(u32, i64, i64, i64)> = vec![(0, i64::MAX, i64::MIN, 0); count as usize];
+        let mut left = count;
+        while left > 0 {
+            let (mut stream, mut flags, mut at, mut sample) = (0u32, 0u32, 0i64, None);
+            r.ReadSample(ANY, 0, Some(&mut stream), Some(&mut flags), Some(&mut at), Some(&mut sample))?;
+            let s = stream as usize;
+            if s >= seen.len() {
+                break;
+            }
+            match sample {
+                Some(sample) => {
+                    let lasts = sample.GetSampleDuration().unwrap_or(0);
+                    seen[s] = (seen[s].0 + 1, seen[s].1.min(at), seen[s].2.max(at + lasts), seen[s].3 + lasts);
+                }
+                None if flags & ENDED != 0 => {
+                    left -= 1;
+                    if left > 0 {
+                        r.SetStreamSelection(stream, false)?;
+                    }
+                }
+                None => {}
+            }
+            if seen.iter().map(|x| x.0).sum::<u32>() > 200_000 {
+                break;
+            }
+        }
+        Ok(seen.iter().enumerate().map(|(i, (n, from, to, sum))| format!("stream {i}: {n} samples, {from}..{to}, lasting {sum} in all")).collect::<Vec<_>>().join("\n"))
     }
 }
 

@@ -8,7 +8,7 @@ use super::App;
 use super::theme::*;
 use crate::battery::{self, Entry, Shown, Status};
 use crate::model::Config;
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke, vec2};
+use eframe::egui::{self, Color32, Rounding, Stroke, vec2};
 use std::time::Duration;
 
 /// A maker's name for its USB vendor ID, for the brands Padloom can ask.
@@ -37,9 +37,9 @@ pub fn age(d: Duration) -> String {
     let s = d.as_secs();
     match s {
         0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} min ago", s / 60),
-        3600..=172_799 => format!("{} h ago", s / 3600),
-        _ => format!("{} days ago", s / 86_400),
+        60..=3599 => tf!("{} min ago", s / 60),
+        3600..=172_799 => tf!("{} h ago", s / 3600),
+        _ => tf!("{} days ago", s / 86_400),
     }
 }
 
@@ -166,7 +166,7 @@ pub fn ring(p: &egui::Painter, c: egui::Pos2, radius: f32, d: &Shown, _low_at: u
         bolt(p, c, radius * 0.42, col);
     } else {
         let size = if text.len() > 2 { radius * 0.52 } else { radius * 0.68 };
-        p.text(c, egui::Align2::CENTER_CENTER, text, egui::FontId::new(size, semibold()), if d.cached { ink.gamma_multiply(0.6) } else { ink });
+        p.text(c, egui::Align2::CENTER_CENTER, ts(text), egui::FontId::new(size, semibold()), if d.cached { ink.gamma_multiply(0.6) } else { ink });
         if d.charging {
             charging_badge(p, c, radius, pal().card);
         }
@@ -319,7 +319,7 @@ pub fn value_text(d: &Shown) -> String {
 /// The quiet line under a device's name: what it is and how it connects.
 pub fn sub_text(d: &Shown) -> String {
     if d.wired {
-        return if d.kind.is_empty() { "No battery".to_string() } else { format!("{} · no battery", d.kind) };
+        return if d.kind.is_empty() { "No battery".to_string() } else { tf!("{} · no battery", d.kind) };
     }
     let mut parts: Vec<&str> = [d.kind.as_str(), d.origin.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
     if d.charging && (d.percent.is_some() || d.level.is_some()) {
@@ -350,16 +350,13 @@ impl App {
         if super::battery_dock::take_goto(hwnd) {
             self.page = super::Page::Battery;
         }
-        if super::battery_dock::take_refresh(hwnd) {
-            battery::refresh();
-        }
         if !cfg.battery.low_alert || self.snapshot.is_some() {
             return;
         }
         let shown = battery::shown(&battery::snapshot().devices, cfg.battery.low_at);
         self.battery_warned.retain(|k| shown.iter().any(|d| d.low && &d.key == k));
         let fresh: Vec<&Shown> = shown.iter().filter(|d| d.low && !d.cached && !self.battery_warned.contains(&d.key)).collect();
-        let lines: Vec<String> = fresh.iter().map(|d| format!("{} battery is low ({})", d.name, value_text(d))).collect();
+        let lines: Vec<String> = fresh.iter().map(|d| tf!("{} battery is low ({})", d.name, value_text(d))).collect();
         self.battery_warned.extend(fresh.iter().map(|d| d.key.clone()));
         for line in lines {
             self.notify(line, false);
@@ -371,7 +368,7 @@ impl App {
         let low_at = cfg.battery.low_at;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Battery", cfg);
-            ui.label(RichText::new("The battery of your wireless mouse, keyboard, headset and controllers. Read when Padloom starts, when a device connects and when you press Refresh.").size(12.0).color(pal().muted));
+            ui.label(rt("The battery of your wireless mouse, keyboard, headset and controllers. Read when Padloom starts, when a device connects and when you press Refresh.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 card().show(ui, |ui| {
@@ -394,15 +391,15 @@ impl App {
                             let when = if snap.reading {
                                 "Reading…".to_string()
                             } else {
-                                snap.when.and_then(|t| t.elapsed().ok()).map_or(String::new(), |d| format!("Read {}", age(d)))
+                                snap.when.and_then(|t| t.elapsed().ok()).map_or(String::new(), |d| tf!("Read {}", age(d)))
                             };
-                            ui.label(RichText::new(when).size(12.0).color(pal().muted));
+                            ui.label(rt(when).size(12.0).color(pal().muted));
                         });
                     });
                     ui.add_space(6.0);
                     if shown.is_empty() {
                         let text = if snap.when.is_none() { "Looking for your devices…" } else { "No battery found yet. Turn a wireless device on, or press Refresh." };
-                        ui.label(RichText::new(text).color(pal().muted));
+                        ui.label(rt(text).color(pal().muted));
                     }
                     for d in &shown {
                         let entry = snap.devices.iter().find(|e| e.key == d.key);
@@ -416,14 +413,14 @@ impl App {
                     card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         section_title(ui, "Waiting for your permission");
-                        ui.label(RichText::new("These only tell their battery when asked. Asking sends the device one short question for its battery level and nothing else. Allowing a brand covers all its devices.").size(12.0).color(pal().muted));
+                        ui.label(rt("These only tell their battery when asked. Asking sends the device one short question for its battery level and nothing else. Allowing a brand covers all its devices.").size(12.0).color(pal().muted));
                         ui.add_space(6.0);
                         for (vid, name) in &snap.waiting {
                             ui.horizontal(|ui| {
                                 let name = if name.trim().is_empty() { "A device".to_string() } else { name.clone() };
-                                ui.label(format!("{name}  ·  {}", brand(*vid)));
+                                ui.label(tx(format!("{name}  ·  {}", brand(*vid))));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.add(primary_button(&format!("Allow {}", brand(*vid)))).clicked() && !cfg.battery.allowed.contains(vid) {
+                                    if ui.add(primary_button(&tf!("Allow {}", brand(*vid)))).clicked() && !cfg.battery.allowed.contains(vid) {
                                         cfg.battery.allowed.push(*vid);
                                         cfg.battery.allowed.sort_unstable();
                                     }
@@ -439,7 +436,7 @@ impl App {
                     section_title(ui, "Dock");
                     toggle_row(ui, "Show the dock", "A small strip of battery rings at the side of the screen", &mut cfg.battery.dock);
                     toggle_row(ui, "Tuck it away", "Only a thin bar shows at the edge; point at the bar and the dock slides out", &mut cfg.battery.dock_autohide);
-                    ui.label(RichText::new("Rest the pointer on it and it opens out with names. Click it for the full panel, where a device Padloom can't read can be reported. Drag it up, down or to the other side. It hides while a full-screen app is in front, and never takes the keyboard from what you are doing.").size(12.0).color(pal().muted));
+                    ui.label(rt("Rest the pointer on it and it opens out with names. Click it for the full panel, where a device Padloom can't read can be reported. Drag it up, down or to the other side. It hides while a full-screen app is in front, and never takes the keyboard from what you are doing.").size(12.0).color(pal().muted));
                     if !shown.is_empty() {
                         // What it looks like, closed and opened out.
                         ui.add_space(8.0);
@@ -450,13 +447,13 @@ impl App {
                         super::battery_dock::paint(ui.painter(), closed, &shown, &super::battery_dock::View::still(false, 0.0));
                         let open = egui::Rect::from_min_size(egui::pos2(rect.right() - size.x, rect.top() + 8.0), size);
                         super::battery_dock::paint(ui.painter(), open, &shown, &super::battery_dock::View::still(true, 1.0));
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "at rest   ·   pointer resting on it", egui::FontId::proportional(11.5), pal().faint);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ts("at rest   ·   pointer resting on it"), egui::FontId::proportional(11.5), pal().faint);
                     }
                     ui.add_space(8.0);
                     toggle_row(ui, "Warn when a battery is low", "A note in Padloom, and a red ring on the dock", &mut cfg.battery.low_alert);
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label("Low at");
+                        ui.label(tx("Low at"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(egui::Slider::new(&mut cfg.battery.low_at, 5..=50).suffix("%"));
                         });
@@ -470,11 +467,11 @@ impl App {
                     toggle_row(ui, "Listen only", "Never ask a device anything. Only what devices and Windows report by themselves is shown.", &mut cfg.battery.listen_only);
                     if !cfg.battery.allowed.is_empty() {
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Brands Padloom may ask").size(12.0).color(pal().muted));
+                        ui.label(rt("Brands Padloom may ask").size(12.0).color(pal().muted));
                         let mut drop = None;
                         for vid in &cfg.battery.allowed {
                             ui.horizontal(|ui| {
-                                ui.label(brand(*vid));
+                                ui.label(tx(brand(*vid)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui.add(ghost_button("Stop asking")).clicked() {
                                         drop = Some(*vid);
@@ -494,7 +491,7 @@ impl App {
                     card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         section_title(ui, "Connected, no battery shown");
-                        ui.label(RichText::new("Wired devices have none. If one of these is wireless and should show a battery, report it: the report opens on Padloom's GitHub page already filled in, and you only say what the device is.").size(12.0).color(pal().muted));
+                        ui.label(rt("Wired devices have none. If one of these is wireless and should show a battery, report it: the report opens on Padloom's GitHub page already filled in, and you only say what the device is.").size(12.0).color(pal().muted));
                         ui.add_space(6.0);
                         for e in others {
                             other_row(ui, e);
@@ -504,9 +501,9 @@ impl App {
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(RichText::new("Battery reading is a port of ").size(11.5).color(pal().faint));
-                    ui.hyperlink_to(RichText::new("Joule").size(11.5), "https://github.com/DillanCidral/Joule");
-                    ui.label(RichText::new(" by Dillan Cidral, under the AGPL-3.0 licence.").size(11.5).color(pal().faint));
+                    ui.label(rt("Battery reading is a port of ").size(11.5).color(pal().faint));
+                    ui.hyperlink_to(rt("Joule").size(11.5), "https://github.com/DillanCidral/Joule");
+                    ui.label(rt(" by Dillan Cidral, under the AGPL-3.0 licence.").size(11.5).color(pal().faint));
                 });
             });
         });
@@ -522,15 +519,15 @@ fn device_row(ui: &mut egui::Ui, d: &Shown, entry: Option<&Entry>, low_at: u8) {
     ring(p, rect.left_center() + vec2(30.0, 0.0), 19.0, d, low_at, pal().text);
     let mut sub = sub_text(d);
     if let Some(c) = entry.filter(|_| d.cached).and_then(|e| e.cache.as_ref()) {
-        sub += &format!("{}last seen {}", if sub.is_empty() { "" } else { " · " }, age(c.age()));
+        sub += &tf!("{}last seen {}", if sub.is_empty() { "" } else { " · " }, age(c.age()));
     } else if entry.is_some_and(|e| e.live) {
         sub += if sub.is_empty() { "live" } else { " · live" };
     }
     let x = rect.left() + 62.0;
-    p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, &d.name, egui::FontId::new(14.0, semibold()), pal().text);
-    p.text(egui::pos2(x, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(12.0), pal().muted);
+    p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, ts(&d.name), egui::FontId::new(14.0, semibold()), pal().text);
+    p.text(egui::pos2(x, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, ts(sub), egui::FontId::proportional(12.0), pal().muted);
     let col = if d.low { pal().danger } else { pal().text };
-    p.text(rect.right_center() - vec2(14.0, 0.0), egui::Align2::RIGHT_CENTER, value_text(d), egui::FontId::new(16.0, semibold()), col);
+    p.text(rect.right_center() - vec2(14.0, 0.0), egui::Align2::RIGHT_CENTER, ts(value_text(d)), egui::FontId::new(16.0, semibold()), col);
     ui.add_space(4.0);
 }
 
@@ -538,20 +535,20 @@ fn other_row(ui: &mut egui::Ui, e: &Entry) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(&e.name);
+            ui.label(tx(&e.name));
             let why = match e.reading.status {
                 Status::Unsupported => e.reading.detail.clone().unwrap_or_default(),
-                Status::Error => format!("Couldn't be read: {}", e.reading.detail.clone().unwrap_or_default()),
+                Status::Error => tf!("Couldn't be read: {}", e.reading.detail.clone().unwrap_or_default()),
                 _ => e.reading.detail.clone().unwrap_or_else(|| "Nothing came back this time".to_string()),
             };
             let line = [e.kind.label(), e.hardware_id.as_str(), why.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            ui.label(RichText::new(line).size(11.5).color(pal().muted));
+            ui.label(rt(line).size(11.5).color(pal().muted));
         });
         if e.reading.status == Status::Unsupported {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let text = RichText::new("Not recognised? Report it").size(12.0).color(pal().accent);
+                let text = rt("Not recognised? Report it").size(12.0).color(pal().accent);
                 let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what this device says it is (never a serial number). You only type what the device is, then press Submit. You need a GitHub account.";
-                if ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                if ui.add(egui::Label::new(tx(text)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx(tip)).clicked() {
                     crate::report::open_battery(e.name.clone(), e.hardware_id.clone(), e.kind.label().to_string());
                 }
             });

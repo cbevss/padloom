@@ -4,7 +4,7 @@ use super::App;
 use super::theme::*;
 use crate::model::*;
 use crate::presets;
-use eframe::egui::{self, RichText, Rounding, Stroke};
+use eframe::egui::{self, Rounding, Stroke};
 use std::time::Instant;
 
 impl App {
@@ -17,8 +17,8 @@ impl App {
         let mut add: Vec<MacroDef> = Vec::new();
 
         egui::SidePanel::left("game_list").exact_width(250.0).resizable(false).frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 26.0, right: 8.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
-            ui.heading("Game macros");
-            ui.label(RichText::new("Chat, single-player cheats, shortcuts and offline practice macros.").size(12.0).color(pal().muted));
+            ui.heading(rt("Game macros"));
+            ui.label(rt("Chat, single-player cheats, shortcuts and offline practice macros.").size(12.0).color(pal().muted));
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, g) in library.iter().enumerate() {
@@ -30,8 +30,8 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(g.game).family(semibold()));
-                            ui.label(RichText::new(format!("{} macros", g.macros.len())).size(12.0).color(pal().muted));
+                            ui.label(rt(g.game).family(semibold()));
+                            ui.label(rt(format!("{} macros", g.macros.len())).size(12.0).color(pal().muted));
                         })
                         .response
                         .interact(egui::Sense::click());
@@ -50,7 +50,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(g.game).size(18.0).family(semibold()));
+                        ui.label(rt(g.game).size(18.0).family(semibold()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let missing: Vec<&presets::PresetMacro> = g.macros.iter().filter(|m| !existing.contains(&format!("{} · {}", g.game, m.name))).collect();
                             if ui.add_enabled(!missing.is_empty(), primary_button("Add all")).clicked() {
@@ -60,7 +60,7 @@ impl App {
                             }
                         });
                     });
-                    ui.label(RichText::new(g.note).size(12.0).color(pal().muted));
+                    ui.label(rt(g.note).size(12.0).color(pal().muted));
                 });
                 ui.add_space(12.0);
                 for m in &g.macros {
@@ -73,13 +73,13 @@ impl App {
                                 // Leave room for the button so long descriptions wrap instead of running under it.
                                 ui.set_max_width((ui.available_width() - 170.0).max(160.0));
                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(RichText::new(m.name).family(semibold()));
-                                ui.label(RichText::new(m.description).size(12.0).color(pal().muted));
-                                ui.label(RichText::new(format!("{} steps", m.steps.len())).size(11.0).color(pal().faint));
+                                ui.label(rt(m.name).family(semibold()));
+                                ui.label(rt(m.description).size(12.0).color(pal().muted));
+                                ui.label(rt(format!("{} steps", m.steps.len())).size(11.0).color(pal().faint));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if added {
-                                    ui.label(RichText::new("Added").color(pal().teal));
+                                    ui.label(rt("Added").color(pal().teal));
                                 } else if ui.add(ghost_button("Add to my macros")).clicked() {
                                     add.push(MacroDef { name: full.clone(), steps: m.steps.clone(), repeat: 1, hotkey: None });
                                 }
@@ -88,7 +88,7 @@ impl App {
                     });
                     ui.add_space(8.0);
                 }
-                ui.label(RichText::new("Added macros appear in the Macros tab. Bind one in the Controller tab with Add action → Saved macro.").size(12.0).color(pal().faint));
+                ui.label(rt("Added macros appear in the Macros tab. Bind one in the Controller tab with Add action → Saved macro.").size(12.0).color(pal().faint));
             });
         });
 
@@ -102,7 +102,7 @@ impl App {
                 }
             }
             self.mac.dirty = Some(Instant::now());
-            self.toast = Some((format!("Added {n} macro{} to your library", if n == 1 { "" } else { "s" }), Instant::now(), false));
+            self.toast = Some((tf!("Added {n} macro{} to your library", if n == 1 { "" } else { "s" }), Instant::now(), false));
         }
     }
 }

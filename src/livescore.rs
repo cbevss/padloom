@@ -213,7 +213,7 @@ fn install() -> Vec<(Game, Setup)> {
                 None => Setup::NotInstalled,
                 Some(dir) => match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(CFG_NAME), cfg_text(g, &token))) {
                     Ok(()) => Setup::Ready,
-                    Err(e) => Setup::Failed(format!("couldn't write to {}: {e}", dir.display())),
+                    Err(e) => Setup::Failed(tf!("couldn't write to {}: {e}", dir.display())),
                 },
             };
             (g, state)
@@ -266,7 +266,7 @@ fn listen() {
     let listener = match std::net::TcpListener::bind(("127.0.0.1", PORT)) {
         Ok(l) => l,
         Err(e) => {
-            *LISTENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(format!("couldn't listen on this PC's port {PORT}: {e}")));
+            *LISTENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(tf!("couldn't listen on this PC's port {PORT}: {e}")));
             return;
         }
     };

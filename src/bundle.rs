@@ -46,9 +46,18 @@ pub fn bindings_mut(p: &mut Profile) -> Vec<&mut Binding> {
         }
         for s in &mut set.sticks {
             out.extend([&mut s.up, &mut s.down, &mut s.left, &mut s.right]);
+            out.extend(s.radial.iter_mut());
         }
+        out.extend(set.keys.values_mut());
     }
     out
+}
+
+/// How many of a profile's actions start a program. Worth saying when the profile came from
+/// somebody else.
+pub fn programs_run(p: &Profile) -> usize {
+    let mut p = p.clone();
+    bindings_mut(&mut p).into_iter().map(|b| b.actions.iter().chain(&b.hold_actions).chain(&b.double_actions).filter(|a| matches!(a, Action::Run { .. })).count()).sum()
 }
 
 /// Names of library macros the profile binds, in first-use order.

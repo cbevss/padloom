@@ -53,7 +53,7 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
 
 /// Uses Windows' TLS stack (SChannel) so certificates trusted by the system store are honored.
 pub(crate) fn agent() -> Result<ureq::Agent, String> {
-    let tls = native_tls::TlsConnector::new().map_err(|e| format!("TLS setup failed: {e}"))?;
+    let tls = native_tls::TlsConnector::new().map_err(|e| tf!("TLS setup failed: {e}"))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls))
         .timeout_connect(Duration::from_secs(10))
@@ -66,9 +66,9 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let resp = agent()?.get(&url).set("Accept", "application/vnd.github+json").call();
     let json: serde_json::Value = match resp {
-        Ok(r) => r.into_json().map_err(|e| format!("Bad response from GitHub: {e}"))?,
+        Ok(r) => r.into_json().map_err(|e| tf!("Bad response from GitHub: {e}"))?,
         Err(ureq::Error::Status(404, _)) => return Ok(None),
-        Err(e) => return Err(format!("Update check failed: {e}")),
+        Err(e) => return Err(tf!("Update check failed: {e}")),
     };
     let tag = json["tag_name"].as_str().ok_or("Release has no tag")?;
     if !is_newer(tag, current_version()) {
@@ -79,7 +79,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
         assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string)
     };
     let Some(exe_url) = find(EXE_ASSET) else {
-        return Err(format!("Release {tag} is missing {EXE_ASSET}"));
+        return Err(tf!("Release {tag} is missing {EXE_ASSET}"));
     };
     // GitHub publishes a SHA-256 for every release file; older releases also had a .sha256 file.
     let digest = assets
@@ -91,7 +91,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
     let sha_url = match (&digest, find(SHA_ASSET)) {
         (Some(d), _) => format!("sha256:{d}"),
         (None, Some(u)) => u,
-        (None, None) => return Err(format!("Release {tag} has no checksum for {EXE_ASSET}")),
+        (None, None) => return Err(tf!("Release {tag} has no checksum for {EXE_ASSET}")),
     };
     Ok(Some(UpdateInfo {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
@@ -102,9 +102,9 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
 }
 
 pub(crate) fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let resp = agent()?.get(url).call().map_err(|e| format!("Download failed: {e}"))?;
+    let resp = agent()?.get(url).call().map_err(|e| tf!("Download failed: {e}"))?;
     let mut buf = Vec::new();
-    resp.into_reader().take(limit + 1).read_to_end(&mut buf).map_err(|e| format!("Download failed: {e}"))?;
+    resp.into_reader().take(limit + 1).read_to_end(&mut buf).map_err(|e| tf!("Download failed: {e}"))?;
     if buf.len() as u64 > limit {
         return Err("Download is larger than expected".into());
     }
@@ -139,23 +139,23 @@ pub fn install(info: &UpdateInfo) -> Result<PathBuf, String> {
     let data = download(&info.exe_url, MAX_DOWNLOAD)?;
     let actual = sha256_hex(&data);
     if actual != expected {
-        return Err(format!("Checksum mismatch (expected {expected}, got {actual}); update refused"));
+        return Err(tf!("Checksum mismatch (expected {expected}, got {actual}); update refused"));
     }
     if data.len() < 2 || &data[..2] != b"MZ" {
         return Err("Downloaded file is not a Windows executable".into());
     }
     let staged = exe.with_extension("exe.new");
-    std::fs::write(&staged, &data).map_err(|e| format!("Can't write next to {}: {e}", exe.display()))?;
+    std::fs::write(&staged, &data).map_err(|e| tf!("Can't write next to {}: {e}", exe.display()))?;
     let old = old_path(&exe);
     let _ = std::fs::remove_file(&old);
     std::fs::rename(&exe, &old).map_err(|e| {
         let _ = std::fs::remove_file(&staged);
-        format!("Can't replace the running exe: {e}")
+        tf!("Can't replace the running exe: {e}")
     })?;
     if let Err(e) = std::fs::rename(&staged, &exe) {
         let _ = std::fs::rename(&old, &exe);
         let _ = std::fs::remove_file(&staged);
-        return Err(format!("Can't move the new exe into place: {e}"));
+        return Err(tf!("Can't move the new exe into place: {e}"));
     }
     Ok(exe)
 }
@@ -174,7 +174,7 @@ pub fn relaunch(exe: &Path) -> Result<(), String> {
         .arg(std::process::id().to_string())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Couldn't start the new version: {e}"))
+        .map_err(|e| tf!("Couldn't start the new version: {e}"))
 }
 
 /// How often to look for a new release.

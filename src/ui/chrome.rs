@@ -32,6 +32,9 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
+            // Who makes Padloom, along the top.
+            ui.painter().text(Pos2::new(rect.right() - 3.0 * BTN_W - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, "@cbevs", egui::FontId::proportional(12.0), if focused { pal().muted } else { pal().faint });
+
             let mut x = rect.right();
             for b in [WinBtn::Close, WinBtn::Maximize, WinBtn::Minimize] {
                 x -= BTN_W;
@@ -74,7 +77,7 @@ impl App {
                     WinBtn::Maximize => "Maximize",
                     WinBtn::Close => "Close",
                 };
-                if resp.on_hover_text(tip).clicked() {
+                if resp.on_hover_text(tx(tip)).clicked() {
                     ctx.send_viewport_cmd(match b {
                         WinBtn::Minimize => ViewportCommand::Minimized(true),
                         WinBtn::Maximize => ViewportCommand::Maximized(!maximized),

@@ -2,7 +2,7 @@
 
 use super::theme::*;
 use crate::model::ControllerKind;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 /// Where the person is in setup, used to tick off finished steps.
 pub struct Progress {
@@ -27,12 +27,12 @@ fn step(ui: &mut egui::Ui, n: usize, done: bool, title: &str, body: &str) {
             p.add(egui::Shape::line(tick, egui::Stroke::new(1.8_f32, pal().teal)));
         } else {
             p.circle_filled(c, 9.0, pal().accent.gamma_multiply(0.22));
-            p.text(c, egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), pal().accent);
+            p.text(c, egui::Align2::CENTER_CENTER, ts(n.to_string()), egui::FontId::proportional(11.0), pal().accent);
         }
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(13.0).color(if done { pal().muted } else { pal().text }));
+            ui.label(rt(title).size(13.0).color(if done { pal().muted } else { pal().text }));
             if !body.is_empty() {
-                ui.label(RichText::new(body).size(12.0).color(pal().faint));
+                ui.label(rt(body).size(12.0).color(pal().faint));
             }
         });
     });
@@ -51,15 +51,15 @@ pub fn virtual_guide(ui: &mut egui::Ui, kind: Option<ControllerKind>, p: &Progre
     let playstation = matches!(kind, Some(ControllerKind::PlayStation | ControllerKind::PlayStation4));
     let shows_as = if playstation && p.ps4_output { "a PS4 controller" } else { "an Xbox 360 controller" };
     let header = match kind {
-        Some(_) => format!("Setup guide for your {name}"),
+        Some(_) => tf!("Setup guide for your {name}"),
         None => "Setup guide".to_string(),
     };
-    egui::CollapsingHeader::new(RichText::new(header).size(13.0).color(pal().text))
+    egui::CollapsingHeader::new(rt(header).size(13.0).color(pal().text))
         .id_salt("virtual_guide")
         .default_open(!(p.running && p.hidden))
         .show(ui, |ui| {
             if kind.is_none() {
-                ui.label(RichText::new("Connect a controller to see the steps for it.").size(12.0).color(pal().muted));
+                ui.label(rt("Connect a controller to see the steps for it.").size(12.0).color(pal().muted));
                 ui.add_space(4.0);
             }
             let mut n = 0;
@@ -81,14 +81,14 @@ pub fn virtual_guide(ui: &mut egui::Ui, kind: Option<ControllerKind>, p: &Progre
                 "Install HidHide",
                 "Hides your real controller from games so they only see the virtual one. Padloom sets it up for you. Don't open HidHide's own app: while it's open, Padloom can't change anything.",
             );
-            step(ui, next(), p.running, "Turn on Virtual controller", &format!("Your {name} will show up in games as {shows_as}."));
+            step(ui, next(), p.running, "Turn on Virtual controller", &tf!("Your {name} will show up in games as {shows_as}."));
             let replug = match kind {
                 Some(ControllerKind::Xbox) => "Unplug it and plug it back in. On the wireless adapter, pull the adapter out and back in. On Bluetooth, hold the Xbox button to turn it off, then turn it on again.",
                 Some(ControllerKind::Nintendo) => "Unplug it and plug it back in. On Bluetooth, press the small sync button to turn it off, then press Home to reconnect.",
                 Some(_) => "Unplug it and plug it back in. On Bluetooth, hold the PS button for 10 seconds to turn it off, then press it again.",
                 None => "Unplug it and plug it back in, or turn it off and on if it's wireless.",
             };
-            step(ui, next(), p.hidden, &format!("Reconnect your {name} once"), &format!("HidHide only hides a controller after it reconnects. {replug}"));
+            step(ui, next(), p.hidden, &tf!("Reconnect your {name} once"), &tf!("HidHide only hides a controller after it reconnects. {replug}"));
             match kind {
                 Some(ControllerKind::PlayStation | ControllerKind::PlayStation4) => {
                     step(
@@ -137,8 +137,8 @@ pub fn virtual_guide(ui: &mut egui::Ui, kind: Option<ControllerKind>, p: &Progre
                     ui,
                     next(),
                     false,
-                    &format!("Restart {g}"),
-                    &format!("{g} is open. Games only look for controllers when they start, so close it and open it again to pick up the virtual one."),
+                    &tf!("Restart {g}"),
+                    &tf!("{g} is open. Games only look for controllers when they start, so close it and open it again to pick up the virtual one."),
                 ),
                 None => step(
                     ui,

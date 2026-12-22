@@ -136,7 +136,6 @@ fn covers(window: &RECT, screen: &RECT) -> bool {
 // ---- Telling the main window to open the Battery page ----
 
 const GOTO_PROP: &str = "PadloomGotoBattery";
-const REFRESH_PROP: &str = "PadloomBatteryRefresh";
 
 fn take(hwnd: isize, prop: &str) -> bool {
     if hwnd == 0 {
@@ -149,11 +148,6 @@ fn take(hwnd: isize, prop: &str) -> bool {
 /// Called by the main app every frame: true once after the dock asked for Padloom.
 pub fn take_goto(hwnd: isize) -> bool {
     take(hwnd, GOTO_PROP)
-}
-
-/// Called by the main app every frame: true once after the dock's Refresh was pressed.
-pub fn take_refresh(hwnd: isize) -> bool {
-    take(hwnd, REFRESH_PROP)
 }
 
 fn tell_padloom(prop: &str, show: bool) {
@@ -240,7 +234,7 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, items: &[Shown], v: &View) -> 
         for (i, d) in items.iter().enumerate() {
             let y = card.top() + 10.0 + i as f32 * ITEM_H;
             ring_with_icon(&p, egui::pos2(x, y + 16.0), 16.0, d, l.window, fx(d));
-            p.text(egui::pos2(x, y + 41.0), egui::Align2::CENTER_CENTER, value_text(d), egui::FontId::proportional(10.5), if d.low { l.alert } else if d.cached { l.text3 } else { l.text });
+            p.text(egui::pos2(x, y + 41.0), egui::Align2::CENTER_CENTER, ts(value_text(d)), egui::FontId::proportional(10.5), if d.low { l.alert } else if d.cached { l.text3 } else { l.text });
         }
     }
 
@@ -267,7 +261,7 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, items: &[Shown], v: &View) -> 
             let row = egui::Rect::from_min_size(egui::pos2(whole.left() + 8.0, whole.top() + HEAD_H + i as f32 * ROW_H), vec2(OPEN_W - 16.0, ROW_H)).translate(slide);
             rp.rect_filled(row.shrink2(vec2(0.0, 1.0)), Rounding::same(6.0), l.card_hover.gamma_multiply(lit(p, ("row", i), row, v.pointer)));
             ring_with_icon(&rp, egui::pos2(row.left() + 22.0, row.center().y), 16.0, d, l.window, fx(d));
-            let value = rp.text(egui::pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, value_text(d), egui::FontId::new(14.0, semibold()), if d.low { l.alert } else if d.cached { l.text3 } else { l.text });
+            let value = rp.text(egui::pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, ts(value_text(d)), egui::FontId::new(14.0, semibold()), if d.low { l.alert } else if d.cached { l.text3 } else { l.text });
             let text_x = row.left() + 48.0;
             let room = (value.left() - 8.0 - text_x).max(20.0);
             let name = fit(&rp, &d.name, egui::FontId::proportional(13.0), l.text, room);
@@ -277,7 +271,7 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, items: &[Shown], v: &View) -> 
         }
         let (bp, slide) = part(items.len() + 1);
         bp.rect_filled(button.translate(slide), Rounding::same(4.0), mix(l.card, l.card_hover, lit(p, "open", button, v.pointer)));
-        bp.text(button.center() + slide, egui::Align2::CENTER_CENTER, "Open Padloom", egui::FontId::proportional(12.0), l.text2);
+        bp.text(button.center() + slide, egui::Align2::CENTER_CENTER, ts("Open Padloom"), egui::FontId::proportional(12.0), l.text2);
     }
     Parts { card, refresh, button }
 }
@@ -359,9 +353,9 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
         let value = match d.percent {
             Some(n) => {
                 let sign = p.text(value_right + vec2(0.0, 2.5), egui::Align2::RIGHT_CENTER, "%", egui::FontId::proportional(12.0), if d.low { l.alert } else { l.text3 });
-                p.text(egui::pos2(sign.left() - 1.0, value_right.y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::new(20.0, semibold()), ink)
+                p.text(egui::pos2(sign.left() - 1.0, value_right.y), egui::Align2::RIGHT_CENTER, ts(n.to_string()), egui::FontId::new(20.0, semibold()), ink)
             }
-            None => p.text(value_right, egui::Align2::RIGHT_CENTER, value_text(d), egui::FontId::new(16.0, semibold()), ink),
+            None => p.text(value_right, egui::Align2::RIGHT_CENTER, ts(value_text(d)), egui::FontId::new(16.0, semibold()), ink),
         };
         let text_x = tile.right() + 12.0;
         let room = value.left() - 10.0 - text_x;
@@ -397,8 +391,8 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
     if !data.others.is_empty() {
         let row = egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + P_TOGGLE));
         p.rect_filled(row.shrink2(vec2(0.0, 3.0)), Rounding::same(4.0), l.card_hover.gamma_multiply(lit(p, "others", row, v.pointer)));
-        let label = format!("{} others ({})", if show_others { "Hide" } else { "Show" }, data.others.len());
-        p.text(egui::pos2(row.left() + 8.0, row.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), l.text2);
+        let label = tf!("{} others ({})", if show_others { "Hide" } else { "Show" }, data.others.len());
+        p.text(egui::pos2(row.left() + 8.0, row.center().y), egui::Align2::LEFT_CENTER, ts(label), egui::FontId::proportional(12.5), l.text2);
         // The arrow turns over as the list opens.
         let turn = p.ctx().animate_bool_with_time(egui::Id::new("battery-dock-others-arrow"), show_others, 0.2) * 2.0 - 1.0;
         let c = egui::pos2(row.right() - 16.0, row.center().y);
@@ -417,7 +411,7 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
                 let text_x = tile.right() + 12.0;
                 let mut room = row.right() - 8.0 - text_x;
                 if o.can_report {
-                    let link = p.text(egui::pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, "Report", egui::FontId::proportional(12.0), l.accent);
+                    let link = p.text(egui::pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, ts("Report"), egui::FontId::proportional(12.0), l.accent);
                     let hit = link.expand2(vec2(8.0, 8.0));
                     let under = lit(p, ("report", i), hit, v.pointer);
                     p.line_segment([link.left_bottom(), link.left_bottom() + vec2(link.width() * under, 0.0)], Stroke::new(1.0_f32, l.accent));
@@ -439,13 +433,13 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
         match data.when {
             Some(secs) => {
                 let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(secs, |d| d.as_secs());
-                format!("Last read {}", age(Duration::from_secs(now.saturating_sub(secs))))
+                tf!("Last read {}", age(Duration::from_secs(now.saturating_sub(secs))))
             }
             None => "Not read yet".to_string(),
         }
     };
     p.line_segment([egui::pos2(whole.left(), whole.bottom() - P_FOOT), egui::pos2(whole.right(), whole.bottom() - P_FOOT)], Stroke::new(1.0_f32, l.divider));
-    p.text(egui::pos2(left + 6.0, whole.bottom() - P_FOOT / 2.0), egui::Align2::LEFT_CENTER, read, egui::FontId::proportional(11.5), l.text3);
+    p.text(egui::pos2(left + 6.0, whole.bottom() - P_FOOT / 2.0), egui::Align2::LEFT_CENTER, ts(read), egui::FontId::proportional(11.5), l.text3);
     PanelParts { refresh, settings, toggle, reports }
 }
 
@@ -588,6 +582,7 @@ impl DockApp {
         if m != self.config_mtime {
             self.config_mtime = m;
             self.config = storage::load_config();
+            sync_lang(ctx, self.config.language);
             sync(ctx, self.config.theme, self.config.accent, self.config.input_glow);
         }
         let demo = std::env::var_os("PADLOOM_SNAPSHOT_BATTERY").is_some();
@@ -764,10 +759,11 @@ impl eframe::App for DockApp {
                 let parts = paint_panel(&p, whole.translate(vec2(0.0, (1.0 - tp) * 8.0)), &self.data, self.show_others, &view);
                 ui.interact(card, ui.id().with("panel"), egui::Sense::click());
                 if tp > 0.9 {
-                    if hand(ui.interact(parts.refresh, ui.id().with("panel-refresh"), egui::Sense::click())).on_hover_text("Read the devices again").clicked() {
-                        tell_padloom(REFRESH_PROP, false);
+                    if hand(ui.interact(parts.refresh, ui.id().with("panel-refresh"), egui::Sense::click())).on_hover_text(tx("Read the devices again")).clicked() {
+                        battery::ask_refresh();
+                        self.data.reading = true;
                     }
-                    if hand(ui.interact(parts.settings, ui.id().with("panel-settings"), egui::Sense::click())).on_hover_text("Open Padloom's Battery page").clicked() {
+                    if hand(ui.interact(parts.settings, ui.id().with("panel-settings"), egui::Sense::click())).on_hover_text(tx("Open Padloom's Battery page")).clicked() {
                         tell_padloom(GOTO_PROP, true);
                     }
                     if parts.toggle.is_some_and(|r| hand(ui.interact(r, ui.id().with("panel-others"), egui::Sense::click())).clicked()) {
@@ -775,7 +771,7 @@ impl eframe::App for DockApp {
                     }
                     for (i, r) in parts.reports {
                         let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what this device says it is. You only type what the device is, then press Submit.";
-                        if hand(ui.interact(r, ui.id().with(("panel-report", i)), egui::Sense::click())).on_hover_text(tip).clicked() {
+                        if hand(ui.interact(r, ui.id().with(("panel-report", i)), egui::Sense::click())).on_hover_text(tx(tip)).clicked() {
                             let o = &self.data.others[i];
                             crate::report::open_battery(o.name.clone(), o.hardware_id.clone(), o.kind.clone());
                         }
@@ -797,9 +793,10 @@ impl eframe::App for DockApp {
             hand(resp);
             // Refresh only exists opened out: pointing at the dock never reads anything by itself.
             if t > 0.9 {
-                let refresh = hand(ui.interact(parts.refresh, ui.id().with("dock-refresh"), egui::Sense::click())).on_hover_text("Read the devices again");
+                let refresh = hand(ui.interact(parts.refresh, ui.id().with("dock-refresh"), egui::Sense::click())).on_hover_text(tx("Read the devices again"));
                 if refresh.clicked() {
-                    tell_padloom(REFRESH_PROP, false);
+                    battery::ask_refresh();
+                        self.data.reading = true;
                 }
                 if hand(ui.interact(parts.button, ui.id().with("dock-open"), egui::Sense::click())).clicked() {
                     tell_padloom(GOTO_PROP, true);

@@ -7,7 +7,7 @@ use super::App;
 use crate::emulation::{self, Api, Draw};
 use crate::execution::{self as exec, adapters, Class, ExecScript, Language, Level, Refusal, Runtime, Saved, ScriptKind, State, LUAU, PERMIT_INPUT, SIMULATION, STANDALONE};
 use crate::model::Config;
-use eframe::egui::{self, text::LayoutJob, vec2, Color32, FontId, RichText, Rounding, Stroke, TextFormat};
+use eframe::egui::{self, text::LayoutJob, vec2, Color32, FontId, Rounding, Stroke, TextFormat};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -575,9 +575,9 @@ fn badge(ui: &mut egui::Ui, class: Class) -> egui::Response {
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.7)))
         .rounding(Rounding::same(6.0))
         .inner_margin(egui::Margin::symmetric(7.0, 2.0))
-        .show(ui, |ui| ui.label(RichText::new(class.label()).size(11.5).color(color).family(semibold())))
+        .show(ui, |ui| ui.label(rt(class.label()).size(11.5).color(color).family(semibold())))
         .response
-        .on_hover_text(class.about())
+        .on_hover_text(tx(class.about()))
 }
 
 fn duration(seconds: f32) -> String {
@@ -593,9 +593,9 @@ fn ago(ms: u64) -> String {
     let s = now.saturating_sub(ms) / 1000;
     match s {
         0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", s / 60),
-        3600..=86_399 => format!("{} h ago", s / 3600),
-        _ => format!("{} d ago", s / 86_400),
+        60..=3599 => tf!("{} min ago", s / 60),
+        3600..=86_399 => tf!("{} h ago", s / 3600),
+        _ => tf!("{} d ago", s / 86_400),
     }
 }
 
@@ -634,10 +634,10 @@ fn execute(saved: &Saved, index: usize, st: &mut PageState) {
 
 fn permission_label(id: &str) -> String {
     if let Some(lang) = id.strip_prefix("run:") {
-        return format!("Run {} scripts as programs on this PC", exec::language(lang).map_or(lang, |l| l.name.as_str()));
+        return tf!("Run {} scripts as programs on this PC", exec::language(lang).map_or(lang, |l| l.name.as_str()));
     }
     if let Some(a) = id.strip_prefix("connect:") {
-        return format!("Connect to {}", adapters::adapter(a).map_or(a, |x| x.name.as_str()));
+        return tf!("Connect to {}", adapters::adapter(a).map_or(a, |x| x.name.as_str()));
     }
     id.to_string()
 }
@@ -705,20 +705,20 @@ impl App {
                 let run = current.as_ref().and_then(exec::run_of);
                 let running = run.as_ref().is_some_and(|r| r.running());
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(current.is_some(), primary_button("▶ Execute")).on_hover_text("Runs the selected script on its target").clicked() {
+                    if ui.add_enabled(current.is_some(), primary_button("▶ Execute")).on_hover_text(tx("Runs the selected script on its target")).clicked() {
                         execute(&saved, sel, &mut st);
                     }
-                    if ui.add_enabled(running, ghost_button("Stop")).on_hover_text("Ends the script, even one stuck in a loop").clicked() {
+                    if ui.add_enabled(running, ghost_button("Stop")).on_hover_text(tx("Ends the script, even one stuck in a loop")).clicked() {
                         if let Some(r) = &run {
                             r.job.stop();
                         }
                     }
-                    if ui.add_enabled(running, ghost_button("Restart")).on_hover_text("Stops it, then runs the script as it is now").clicked() {
+                    if ui.add_enabled(running, ghost_button("Restart")).on_hover_text(tx("Stops it, then runs the script as it is now")).clicked() {
                         execute(&saved, sel, &mut st);
                     }
                     if let Some(r) = run.as_ref().filter(|r| r.running() && r.job.can_pause()) {
                         let paused = r.job.state() == State::Paused;
-                        if ui.add(ghost_button(if paused { "Resume" } else { "Pause" })).on_hover_text("Freezes the script and its clock").clicked() {
+                        if ui.add(ghost_button(if paused { "Resume" } else { "Pause" })).on_hover_text(tx("Freezes the script and its clock")).clicked() {
                             r.job.set_paused(!paused);
                         }
                     }
@@ -726,21 +726,21 @@ impl App {
                         Some(r) => {
                             let (label, color) = match r.job.ended() {
                                 None if r.job.state() == State::Paused => ("Paused".to_string(), pal().face_y),
-                                None => (format!("Running · {}", duration(r.seconds())), pal().teal),
+                                None => (tf!("Running · {}", duration(r.seconds())), pal().teal),
                                 Some((_, outcome, _)) => (outcome.label().to_string(), if outcome == exec::Outcome::Finished { pal().muted } else { pal().face_y }),
                             };
-                            ui.label(RichText::new(label).color(color).family(semibold()));
+                            ui.label(rt(label).color(color).family(semibold()));
                         }
                         None => {
-                            ui.label(RichText::new("Not run yet").color(pal().faint).family(semibold()));
+                            ui.label(rt("Not run yet").color(pal().faint).family(semibold()));
                         }
                     }
                     ui.separator();
-                    ui.menu_button("+ New", |ui| {
+                    ui.menu_button(tx("+ New"), |ui| {
                         ui.set_min_width(230.0);
                         let mut made: Option<ExecScript> = None;
                         let mut add = |ui: &mut egui::Ui, label: &str, hint: &str, script: ExecScript| {
-                            if ui.button(label).on_hover_text(hint).clicked() {
+                            if ui.button(tx(label)).on_hover_text(tx(hint)).clicked() {
                                 made = Some(script);
                                 ui.close_menu();
                             }
@@ -751,7 +751,7 @@ impl App {
                             add(ui, &lang.name, &lang.about, ExecScript { name, language: lang.id.clone(), target: first.id, kind: ScriptKind::Script, code: lang.starter.clone(), enabled: true });
                             if lang.id == LUAU {
                                 for kind in ScriptKind::ALL {
-                                    add(ui, &format!("    Roblox {}", kind.label()), &format!("For the Roblox simulation; lives in {}", kind.home()), ExecScript { name: kind.label().to_string(), language: LUAU.into(), target: SIMULATION.into(), kind, code: starter(kind).into(), enabled: true });
+                                    add(ui, &tf!("    Roblox {}", kind.label()), &tf!("For the Roblox simulation; lives in {}", kind.home()), ExecScript { name: kind.label().to_string(), language: LUAU.into(), target: SIMULATION.into(), kind, code: starter(kind).into(), enabled: true });
                                 }
                             }
                         }
@@ -761,7 +761,7 @@ impl App {
                             sel = saved.scripts.len() - 1;
                         }
                     });
-                    if ui.add(ghost_button("Import file…")).on_hover_text("The language is picked from the file's extension").clicked() {
+                    if ui.add(ghost_button("Import file…")).on_hover_text(tx("The language is picked from the file's extension")).clicked() {
                         if let Some(path) = crate::platform::open_script_dialog(hwnd) {
                             match std::fs::read(&path) {
                                 Ok(bytes) => {
@@ -785,11 +785,11 @@ impl App {
                                     saved.scripts.push(script);
                                     sel = saved.scripts.len() - 1;
                                 }
-                                Err(e) => self.notify(format!("Could not read the file: {e}"), true),
+                                Err(e) => self.notify(tf!("Could not read the file: {e}"), true),
                             }
                         }
                     }
-                    if ui.add(ghost_button("Paste as new")).on_hover_text("Makes a Luau script from what you've copied; change its language afterwards if it is something else").clicked() {
+                    if ui.add(ghost_button("Paste as new")).on_hover_text(tx("Makes a Luau script from what you've copied; change its language afterwards if it is something else")).clicked() {
                         if let Some(text) = crate::platform::clipboard_text() {
                             let code = text.replace("\r\n", "\n");
                             if !code.trim().is_empty() {
@@ -800,29 +800,29 @@ impl App {
                             }
                         }
                     }
-                    ui.menu_button("Library", |ui| {
+                    ui.menu_button(tx("Library"), |ui| {
                         ui.set_min_width(330.0);
                         for e in EXAMPLES {
                             let class = exec::target(e.language, e.target).map(|t| t.class);
                             ui.horizontal(|ui| {
-                                if ui.add(egui::Button::new(RichText::new(e.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(e.about).clicked() {
+                                if ui.add(egui::Button::new(rt(e.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(tx(e.about)).clicked() {
                                     saved.scripts.push(ExecScript { name: unique(&saved.scripts, &e.name.replace(|c: char| !c.is_ascii_alphanumeric(), "")), language: e.language.into(), target: e.target.into(), kind: e.kind, code: e.code.into(), enabled: true });
                                     sel = saved.scripts.len() - 1;
                                     ui.close_menu();
                                 }
                                 if let Some(class) = class {
-                                    ui.label(RichText::new(class.label()).size(11.0).color(class_color(class)));
+                                    ui.label(rt(class.label()).size(11.0).color(class_color(class)));
                                 }
                             });
                         }
                     });
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new(INTRO).size(12.0).color(pal().muted));
+                ui.label(rt(INTRO).size(12.0).color(pal().muted));
                 ui.add_space(10.0);
 
                 if saved.scripts.is_empty() {
-                    ui.label(RichText::new("No scripts yet. Make one with + New, import a file, or take one from the Library.").color(pal().faint));
+                    ui.label(rt("No scripts yet. Make one with + New, import a file, or take one from the Library.").color(pal().faint));
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         for (i, s) in saved.scripts.iter().enumerate() {
@@ -841,13 +841,13 @@ impl App {
                             }
                             job.append(&tag(s), 0.0, TextFormat { font_id: FontId::monospace(10.5), color: pal().faint, ..Default::default() });
                             job.append(&s.name, 7.0, TextFormat { font_id: FontId::proportional(13.5), color, ..Default::default() });
-                            let b = egui::Button::new(job)
+                            let b = egui::Button::new(tx(job))
                                 .min_size(vec2(0.0, CTL_H))
                                 .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
                                 .stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border }))
                                 .rounding(Rounding::same(7.0));
                             let hint = format!("{} · {}", exec::language(&s.language).map_or(s.language.as_str(), |l| l.name.as_str()), exec::target(&s.language, &s.target).map_or_else(|| s.target.clone(), |t| t.name));
-                            if ui.add(b).on_hover_text(hint).clicked() {
+                            if ui.add(b).on_hover_text(tx(hint)).clicked() {
                                 sel = i;
                                 st.suggest = Suggest::default();
                             }
@@ -859,7 +859,7 @@ impl App {
                     card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Name");
+                            ui.label(tx("Name"));
                             let old = saved.scripts[sel].name.clone();
                             let r = ui.add(egui::TextEdit::singleline(&mut saved.scripts[sel].name).desired_width(170.0));
                             if r.lost_focus() && (saved.scripts[sel].name.trim().is_empty() || saved.scripts.iter().filter(|s| s.name == saved.scripts[sel].name).count() > 1) {
@@ -869,11 +869,11 @@ impl App {
                             if ui.max_rect().right() - ui.cursor().left() < 230.0 {
                                 ui.end_row();
                             }
-                            ui.label("Language");
-                            let lang_name = exec::language(&saved.scripts[sel].language).map_or_else(|| format!("{} (not installed)", saved.scripts[sel].language), |l| l.name.clone());
-                            egui::ComboBox::from_id_salt("exec-language").width(150.0).selected_text(lang_name).show_ui(ui, |ui| {
+                            ui.label(tx("Language"));
+                            let lang_name = exec::language(&saved.scripts[sel].language).map_or_else(|| tf!("{} (not installed)", saved.scripts[sel].language), |l| l.name.clone());
+                            egui::ComboBox::from_id_salt("exec-language").width(150.0).selected_text(tx(lang_name)).show_ui(ui, |ui| {
                                 for lang in exec::languages() {
-                                    if ui.selectable_label(saved.scripts[sel].language == lang.id, &lang.name).on_hover_text(&lang.about).clicked() && saved.scripts[sel].language != lang.id {
+                                    if ui.selectable_label(saved.scripts[sel].language == lang.id, tx(&lang.name)).on_hover_text(tx(&lang.about)).clicked() && saved.scripts[sel].language != lang.id {
                                         saved.scripts[sel].language = lang.id.clone();
                                         settle_target(&mut saved.scripts[sel]);
                                         st.refusal = None;
@@ -883,17 +883,17 @@ impl App {
                             if ui.max_rect().right() - ui.cursor().left() < 330.0 {
                                 ui.end_row();
                             }
-                            ui.label("Runs on");
+                            ui.label(tx("Runs on"));
                             let targets = exec::targets(&saved.scripts[sel].language);
                             let target_name = targets.iter().find(|t| t.id == saved.scripts[sel].target).map_or_else(|| "Pick a target".to_string(), |t| t.name.clone());
-                            egui::ComboBox::from_id_salt("exec-target").width(250.0).selected_text(target_name).show_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt("exec-target").width(250.0).selected_text(tx(target_name)).show_ui(ui, |ui| {
                                 for t in &targets {
                                     ui.horizontal(|ui| {
-                                        if ui.selectable_label(saved.scripts[sel].target == t.id, &t.name).on_hover_text(t.class.about()).clicked() {
+                                        if ui.selectable_label(saved.scripts[sel].target == t.id, tx(&t.name)).on_hover_text(tx(t.class.about())).clicked() {
                                             saved.scripts[sel].target = t.id.clone();
                                             st.refusal = None;
                                         }
-                                        ui.label(RichText::new(t.class.label()).size(11.0).color(class_color(t.class)));
+                                        ui.label(rt(t.class.label()).size(11.0).color(class_color(t.class)));
                                     });
                                 }
                             });
@@ -913,11 +913,11 @@ impl App {
                             };
                             egui::Frame::none().fill(color.gamma_multiply(0.1)).stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.7))).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(RichText::new(title).color(color).family(semibold()));
-                                ui.label(RichText::new(refusal.text()).size(12.5));
+                                ui.label(rt(title).color(color).family(semibold()));
+                                ui.label(rt(refusal.text()).size(12.5));
                                 ui.horizontal(|ui| {
                                     if let Refusal::Permission { id, .. } = &refusal {
-                                        if ui.add(primary_button("Allow and run")).on_hover_text("Remembered until you take it back under Settings").clicked() {
+                                        if ui.add(primary_button("Allow and run")).on_hover_text(tx("Remembered until you take it back under Settings")).clicked() {
                                             allow = Some(id.clone());
                                         }
                                     }
@@ -932,8 +932,8 @@ impl App {
                         if let Some(r) = exec::run_of(&saved.scripts[sel]).filter(|r| r.target.id != SIMULATION) {
                             let found = r.diagnostics();
                             for d in found.iter().skip(found.len().saturating_sub(3)) {
-                                let line = d.line.map_or(String::new(), |n| format!("line {n}: "));
-                                ui.label(RichText::new(format!("Last run · {line}{}", d.text)).size(12.5).color(pal().danger));
+                                let line = d.line.map_or(String::new(), |n| tf!("line {n}: "));
+                                ui.label(rt(tf!("Last run · {line}{}", d.text)).size(12.5).color(pal().danger));
                             }
                         }
                     });
@@ -956,7 +956,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let active = exec::active().len();
-                    let running_label = if active > 0 { format!("Running ({active})") } else { "Running".to_string() };
+                    let running_label = if active > 0 { tf!("Running ({active})") } else { "Running".to_string() };
                     segmented(ui, &mut st.panel, &[(Panel::Console, "Console"), (Panel::Running, running_label.as_str()), (Panel::History, "History"), (Panel::Explorer, "Explorer"), (Panel::Preview, "Preview"), (Panel::Reference, "Reference"), (Panel::Settings, "Settings")]);
                     ui.add_space(8.0);
                     match st.panel {
@@ -993,7 +993,7 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(wait));
         if saved != before && !snapshot {
             if let Err(e) = exec::save(&saved) {
-                self.notify(format!("Could not save the scripts: {e}"), true);
+                self.notify(tf!("Could not save the scripts: {e}"), true);
             }
         }
         ctx.data_mut(|d| {
@@ -1050,13 +1050,13 @@ impl App {
             ui.fonts(|f| f.layout_job(job))
         };
         let hint = match lang {
-            Some(l) => format!("Write or paste {} here", l.name),
+            Some(l) => tf!("Write or paste {} here", l.name),
             None => "Write or paste a script here".to_string(),
         };
         let output = egui::ScrollArea::vertical()
             .id_salt("exec-code")
             .max_height(400.0)
-            .show(ui, |ui| egui::TextEdit::multiline(code).id(id).code_editor().desired_rows(18).desired_width(f32::INFINITY).hint_text(hint).layouter(&mut layouter).show(ui))
+            .show(ui, |ui| egui::TextEdit::multiline(code).id(id).code_editor().desired_rows(18).desired_width(f32::INFINITY).hint_text(tx(hint)).layouter(&mut layouter).show(ui))
             .inner;
 
         // Suggestions for the word at the cursor.
@@ -1087,12 +1087,12 @@ impl App {
                             let first = st.suggest.picked.saturating_sub(4).min(st.suggest.items.len().saturating_sub(9));
                             for (i, item) in st.suggest.items.iter().enumerate().skip(first).take(9) {
                                 let on = i == st.suggest.picked;
-                                let text = RichText::new(item).monospace().size(12.5).color(if on { pal().text } else { pal().muted });
-                                if ui.add(egui::Button::new(text).fill(if on { pal().accent_dim } else { Color32::TRANSPARENT }).frame(on)).clicked() {
+                                let text = rt(item).monospace().size(12.5).color(if on { pal().text } else { pal().muted });
+                                if ui.add(egui::Button::new(tx(text)).fill(if on { pal().accent_dim } else { Color32::TRANSPARENT }).frame(on)).clicked() {
                                     clicked = Some(item.clone());
                                 }
                             }
-                            ui.label(RichText::new("Tab to take it, Esc to close").size(11.0).color(pal().faint));
+                            ui.label(rt("Tab to take it, Esc to close").size(11.0).color(pal().faint));
                         });
                     });
                 }
@@ -1110,15 +1110,15 @@ impl App {
         if is_luau {
             match emulation::check(code) {
                 Some((line, message)) => {
-                    ui.label(RichText::new(format!("Line {line}: {message}")).size(12.5).color(pal().danger));
+                    ui.label(rt(tf!("Line {line}: {message}")).size(12.5).color(pal().danger));
                 }
                 None => {
-                    ui.label(RichText::new(format!("No syntax errors · {lines} lines")).size(12.0).color(pal().faint));
+                    ui.label(rt(tf!("No syntax errors · {lines} lines")).size(12.0).color(pal().faint));
                 }
             }
         } else {
             let who = if game_only { "the game" } else { "its interpreter" };
-            ui.label(RichText::new(format!("{lines} lines · {who} checks the syntax when it runs")).size(12.0).color(pal().faint));
+            ui.label(rt(tf!("{lines} lines · {who} checks the syntax when it runs")).size(12.0).color(pal().faint));
         }
     }
 }
@@ -1126,8 +1126,8 @@ impl App {
 fn dot(ui: &mut egui::Ui, color: Color32, text: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new("●").size(11.0).color(color));
-        ui.label(RichText::new(text).size(12.5));
+        ui.label(rt("●").size(11.0).color(color));
+        ui.label(rt(text).size(12.5));
     });
 }
 
@@ -1138,7 +1138,7 @@ fn target_status(ui: &mut egui::Ui, saved: &mut Saved, sel: usize, st: &mut Page
     let Some(target) = exec::target(&script.language, &script.target) else { return };
     ui.horizontal_wrapped(|ui| {
         badge(ui, target.class);
-        ui.label(RichText::new(target.class.about()).size(12.0).color(pal().muted));
+        ui.label(rt(target.class.about()).size(12.0).color(pal().muted));
     });
     if target.id == SIMULATION {
         ui.horizontal(|ui| {
@@ -1146,39 +1146,39 @@ fn target_status(ui: &mut egui::Ui, saved: &mut Saved, sel: usize, st: &mut Page
             if segmented(ui, &mut kind, &[(ScriptKind::Script, "Script"), (ScriptKind::LocalScript, "LocalScript"), (ScriptKind::ModuleScript, "ModuleScript")]) {
                 saved.scripts[sel].kind = kind;
             }
-            toggle(ui, &mut saved.scripts[sel].enabled).on_hover_text("Switched-off scripts are left out of the simulated world");
-            ui.label(RichText::new("In the world").color(pal().muted));
+            toggle(ui, &mut saved.scripts[sel].enabled).on_hover_text(tx("Switched-off scripts are left out of the simulated world"));
+            ui.label(rt("In the world").color(pal().muted));
         });
         let together = saved.scripts.iter().filter(|s| s.language == LUAU && s.target == SIMULATION && s.enabled).count();
-        dot(ui, pal().teal, &format!("Connection: none needed. Execute starts the simulated world with every simulation script that is switched on ({together} now). This one lives in {}.{}", script.kind.home(), script.name));
+        dot(ui, pal().teal, &tf!("Connection: none needed. Execute starts the simulated world with every simulation script that is switched on ({together} now). This one lives in {}.{}", script.kind.home(), script.name));
         return;
     }
     if target.id == STANDALONE {
         match exec::runtime(&script.language) {
             Runtime::Builtin => dot(ui, pal().teal, "Runtime: Luau, built into Padloom. Ready."),
-            Runtime::Found { exe, version, .. } => dot(ui, pal().teal, &format!("Runtime: {version}, at {}. Ready.", exe.display())),
+            Runtime::Found { exe, version, .. } => dot(ui, pal().teal, &tf!("Runtime: {version}, at {}. Ready.", exe.display())),
             Runtime::Checking => dot(ui, pal().muted, "Runtime: looking for it on this PC…"),
             Runtime::Missing | Runtime::GameOnly => {
                 let name = exec::language(&script.language).map_or(script.language.as_str(), |l| l.name.as_str());
-                dot(ui, pal().danger, &format!("Runtime: {name} is not installed on this PC, so this script cannot run here. Install it, then press Look again under Settings."));
+                dot(ui, pal().danger, &tf!("Runtime: {name} is not installed on this PC, so this script cannot run here. Install it, then press Look again under Settings."));
             }
         }
         return;
     }
     let Some(a) = adapters::adapter(&target.id) else { return };
     let found = match (adapters::installed(a), adapters::running(a)) {
-        (_, true) => format!("{} is running on this PC.", a.game),
-        (Some(path), false) => format!("{} is installed ({path}) but not running on this PC.", a.game),
-        (None, false) => format!("{} was not found on this PC. A server on another machine works too.", a.game),
+        (_, true) => tf!("{} is running on this PC.", a.game),
+        (Some(path), false) => tf!("{} is installed ({path}) but not running on this PC.", a.game),
+        (None, false) => tf!("{} was not found on this PC. A server on another machine works too.", a.game),
     };
-    ui.label(RichText::new(found).size(12.0).color(pal().muted));
+    ui.label(rt(found).size(12.0).color(pal().muted));
     match adapters::link(a, &saved.settings) {
-        adapters::Link::Connected(t) => dot(ui, pal().teal, &format!("Connected: {t}")),
-        adapters::Link::Ready(t) => dot(ui, pal().teal, &format!("Ready: {t}")),
+        adapters::Link::Connected(t) => dot(ui, pal().teal, &tf!("Connected: {t}")),
+        adapters::Link::Ready(t) => dot(ui, pal().teal, &tf!("Ready: {t}")),
         adapters::Link::Checking => dot(ui, pal().muted, "Checking the connection…"),
-        adapters::Link::NotConfigured(t) => dot(ui, pal().face_y, &format!("Not set up: {t}")),
-        adapters::Link::Failed(t) => dot(ui, pal().danger, &format!("Not connected: {t}")),
-        adapters::Link::Unavailable(t) => dot(ui, pal().danger, &format!("No integration: {t}")),
+        adapters::Link::NotConfigured(t) => dot(ui, pal().face_y, &tf!("Not set up: {t}")),
+        adapters::Link::Failed(t) => dot(ui, pal().danger, &tf!("Not connected: {t}")),
+        adapters::Link::Unavailable(t) => dot(ui, pal().danger, &tf!("No integration: {t}")),
     }
     if a.kind == "unavailable" {
         return;
@@ -1188,23 +1188,23 @@ fn target_status(ui: &mut egui::Ui, saved: &mut Saved, sel: usize, st: &mut Page
     ui.horizontal_wrapped(|ui| {
         let typed = st.typed_secret.entry(a.id.clone()).or_default();
         if a.kind == "rcon" {
-            ui.label("Host");
+            ui.label(tx("Host"));
             ui.add(egui::TextEdit::singleline(&mut c.host).desired_width(130.0));
-            ui.label("Port");
+            ui.label(tx("Port"));
             ui.add(egui::DragValue::new(&mut c.port).range(1..=65535).speed(1.0));
-            ui.label("RCON password");
+            ui.label(tx("RCON password"));
         } else {
-            ui.label("Universe ID");
+            ui.label(tx("Universe ID"));
             ui.add(egui::TextEdit::singleline(&mut c.universe).desired_width(110.0));
-            ui.label("Place ID");
+            ui.label(tx("Place ID"));
             ui.add(egui::TextEdit::singleline(&mut c.place).desired_width(110.0));
-            ui.label("API key");
+            ui.label(tx("API key"));
         }
         let hint = if c.secret.is_empty() { "not set" } else { "saved (type to replace)" };
-        if ui.add(egui::TextEdit::singleline(typed).password(true).desired_width(170.0).hint_text(hint)).changed() && !typed.is_empty() {
+        if ui.add(egui::TextEdit::singleline(typed).password(true).desired_width(170.0).hint_text(tx(hint))).changed() && !typed.is_empty() {
             c.set_secret(typed);
         }
-        if !c.secret.is_empty() && ui.add(ghost_button("Forget")).on_hover_text("Removes the saved password or key").clicked() {
+        if !c.secret.is_empty() && ui.add(ghost_button("Forget")).on_hover_text(tx("Removes the saved password or key")).clicked() {
             c.secret.clear();
             typed.clear();
         }
@@ -1212,9 +1212,9 @@ fn target_status(ui: &mut egui::Ui, saved: &mut Saved, sel: usize, st: &mut Page
     if c != before {
         saved.settings.connections.insert(a.id.clone(), c);
     }
-    egui::CollapsingHeader::new(RichText::new("How to set this up").size(12.5)).id_salt(("exec-setup", &a.id)).show(ui, |ui| {
-        ui.label(RichText::new(&a.setup).size(12.5));
-        ui.label(RichText::new("The password or key is stored encrypted for your Windows account, and is only ever sent to the server you enter here.").size(12.0).color(pal().muted));
+    egui::CollapsingHeader::new(rt("How to set this up").size(12.5)).id_salt(("exec-setup", &a.id)).show(ui, |ui| {
+        ui.label(rt(&a.setup).size(12.5));
+        ui.label(rt("The password or key is stored encrypted for your Windows account, and is only ever sent to the server you enter here.").size(12.0).color(pal().muted));
     });
 }
 
@@ -1223,20 +1223,20 @@ fn console_panel(ui: &mut egui::Ui, st: &mut PageState, run: Option<Arc<exec::Ru
     ui.horizontal_wrapped(|ui| {
         match &run {
             Some(r) => {
-                ui.label(RichText::new(&r.title).family(semibold()));
+                ui.label(rt(&r.title).family(semibold()));
                 badge(ui, r.target.class);
-                ui.label(RichText::new(&r.target.name).size(12.0).color(pal().muted));
+                ui.label(rt(&r.target.name).size(12.0).color(pal().muted));
                 let state = match r.job.ended() {
-                    None => format!("running · {}", duration(r.seconds())),
+                    None => tf!("running · {}", duration(r.seconds())),
                     Some((_, outcome, detail)) => format!("{} after {}{}", outcome.label().to_lowercase(), duration(r.seconds()), if detail.is_empty() { String::new() } else { format!(" · {detail}") }),
                 };
-                ui.label(RichText::new(state).size(12.0).color(pal().muted));
+                ui.label(rt(state).size(12.0).color(pal().muted));
                 if st.console_run.is_some() && ui.add(ghost_button("Follow selected script")).clicked() {
                     st.console_run = None;
                 }
             }
             None => {
-                ui.label(RichText::new("The selected script has not run yet").color(pal().faint));
+                ui.label(rt("The selected script has not run yet").color(pal().faint));
             }
         }
         if ui.add(ghost_button("Clear console")).clicked() {
@@ -1253,7 +1253,7 @@ fn console_panel(ui: &mut egui::Ui, st: &mut PageState, run: Option<Arc<exec::Ru
         segmented(ui, &mut st.filter, &[(Filter::All, "All"), (Filter::Warnings, "Warnings"), (Filter::Errors, "Errors")]);
         let errors = lines.iter().filter(|l| l.level == Level::Error).count();
         let warnings = lines.iter().filter(|l| l.level == Level::Warn).count();
-        ui.label(RichText::new(format!("{} lines · {warnings} warnings · {errors} errors", lines.len())).size(12.0).color(pal().muted));
+        ui.label(rt(tf!("{} lines · {warnings} warnings · {errors} errors", lines.len())).size(12.0).color(pal().muted));
     });
     ui.add_space(6.0);
     // One row per text line, so error traces keep their shape.
@@ -1276,10 +1276,10 @@ fn console_panel(ui: &mut egui::Ui, st: &mut PageState, run: Option<Arc<exec::Ru
                 let mut job = LayoutJob::default();
                 job.append(&stamp, 0.0, TextFormat { font_id: font.clone(), color: pal().faint, ..Default::default() });
                 job.append(text, 0.0, TextFormat { font_id: font, color: level_color(*level), ..Default::default() });
-                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                ui.add(egui::Label::new(tx(job)).wrap_mode(egui::TextWrapMode::Extend));
             }
             if rows.is_empty() {
-                ui.label(RichText::new(if run.is_none() { "Press Execute: what the script prints, its warnings and its errors show up here." } else { "Nothing printed." }).size(12.0).color(pal().faint));
+                ui.label(rt(if run.is_none() { "Press Execute: what the script prints, its warnings and its errors show up here." } else { "Nothing printed." }).size(12.0).color(pal().faint));
             }
         });
     });
@@ -1287,9 +1287,9 @@ fn console_panel(ui: &mut egui::Ui, st: &mut PageState, run: Option<Arc<exec::Ru
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let live = r.running();
-        ui.label(RichText::new(">").monospace().color(pal().accent));
+        ui.label(rt(">").monospace().color(pal().accent));
         let hint = if live { "Run a line of Luau inside the running script, e.g. print(1 + 1)" } else { "Command bar: the script is not running" };
-        let field = ui.add_enabled(live, egui::TextEdit::singleline(&mut st.command).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 70.0).hint_text(hint));
+        let field = ui.add_enabled(live, egui::TextEdit::singleline(&mut st.command).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 70.0).hint_text(tx(hint)));
         if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             if let Some(last) = st.history.last() {
                 st.command = last.clone();
@@ -1309,7 +1309,7 @@ fn running_panel(ui: &mut egui::Ui, st: &mut PageState, saved: &Saved) {
     let runs = exec::runs();
     ui.horizontal(|ui| {
         let active = runs.iter().filter(|r| r.running()).count();
-        ui.label(RichText::new(format!("{active} running · {} ended", runs.len() - active)).size(12.0).color(pal().muted));
+        ui.label(rt(tf!("{active} running · {} ended", runs.len() - active)).size(12.0).color(pal().muted));
         if ui.add_enabled(active > 0, ghost_button("Stop all")).clicked() {
             exec::stop_all();
         }
@@ -1319,7 +1319,7 @@ fn running_panel(ui: &mut egui::Ui, st: &mut PageState, saved: &Saved) {
     });
     ui.add_space(6.0);
     if runs.is_empty() {
-        ui.label(RichText::new("Nothing is running. Scripts you execute are listed here; several can run at the same time.").size(12.0).color(pal().faint));
+        ui.label(rt("Nothing is running. Scripts you execute are listed here; several can run at the same time.").size(12.0).color(pal().faint));
         return;
     }
     egui::ScrollArea::vertical().id_salt("exec-running").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -1334,12 +1334,12 @@ fn running_panel(ui: &mut egui::Ui, st: &mut PageState, saved: &Saved) {
                         Some((_, exec::Outcome::Finished, _)) => ("Finished", pal().muted),
                         Some((_, outcome, _)) => (outcome.label(), pal().face_y),
                     };
-                    ui.label(RichText::new(&r.title).family(semibold()));
+                    ui.label(rt(&r.title).family(semibold()));
                     badge(ui, r.target.class);
-                    ui.label(RichText::new(format!("{} · {}", exec::language(&r.language).map_or(r.language.as_str(), |l| l.name.as_str()), r.target.name)).size(12.0).color(pal().muted));
-                    ui.label(RichText::new(mark).size(12.0).color(color).family(semibold()));
+                    ui.label(rt(format!("{} · {}", exec::language(&r.language).map_or(r.language.as_str(), |l| l.name.as_str()), r.target.name)).size(12.0).color(pal().muted));
+                    ui.label(rt(mark).size(12.0).color(color).family(semibold()));
                     let detail = ended.as_ref().map(|e| e.2.as_str()).filter(|d| !d.is_empty()).map_or(String::new(), |d| format!(" · {d}"));
-                    ui.label(RichText::new(format!("{}{detail}", duration(r.seconds()))).size(12.0).color(pal().muted));
+                    ui.label(rt(format!("{}{detail}", duration(r.seconds()))).size(12.0).color(pal().muted));
                     if ended.is_none() {
                         if ui.add(ghost_button("Stop")).clicked() {
                             r.job.stop();
@@ -1351,14 +1351,14 @@ fn running_panel(ui: &mut egui::Ui, st: &mut PageState, saved: &Saved) {
                             }
                         }
                     }
-                    if ui.add(ghost_button("Restart")).on_hover_text("Runs it again as it was started").clicked() {
+                    if ui.add(ghost_button("Restart")).on_hover_text(tx("Runs it again as it was started")).clicked() {
                         // The scripts as they are now, so the simulation gets every one of them.
                         match exec::execute(&r.script, &saved.scripts, &saved.settings) {
                             Ok(_) => st.console_run = None,
                             Err(refusal) => st.refusal = Some((r.script.name.clone(), refusal)),
                         }
                     }
-                    if ui.add(ghost_button("Console")).on_hover_text("Shows this run's output").clicked() {
+                    if ui.add(ghost_button("Console")).on_hover_text(tx("Shows this run's output")).clicked() {
                         st.console_run = Some(r.id);
                         st.panel = Panel::Console;
                     }
@@ -1372,34 +1372,34 @@ fn running_panel(ui: &mut egui::Ui, st: &mut PageState, saved: &Saved) {
 fn history_panel(ui: &mut egui::Ui) {
     let past = exec::history();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("The last {} runs, newest first. Kept between sessions.", past.len())).size(12.0).color(pal().muted));
+        ui.label(rt(tf!("The last {} runs, newest first. Kept between sessions.", past.len())).size(12.0).color(pal().muted));
         if ui.add_enabled(!past.is_empty(), ghost_button("Clear history")).clicked() {
             exec::clear_history();
         }
     });
     ui.add_space(6.0);
     if past.is_empty() {
-        ui.label(RichText::new("No runs yet.").size(12.0).color(pal().faint));
+        ui.label(rt("No runs yet.").size(12.0).color(pal().faint));
         return;
     }
     egui::ScrollArea::both().id_salt("exec-history").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("exec-history-grid").num_columns(6).striped(true).spacing(vec2(16.0, 5.0)).show(ui, |ui| {
             for head in ["When", "Script", "Language", "Ran on", "Took", "Result"] {
-                ui.label(RichText::new(head).size(11.5).color(pal().faint));
+                ui.label(rt(head).size(11.5).color(pal().faint));
             }
             ui.end_row();
             for p in &past {
-                ui.label(RichText::new(ago(p.started_ms)).size(12.0).color(pal().muted));
-                ui.label(RichText::new(&p.script).size(12.5));
-                ui.label(RichText::new(&p.language).size(12.0).color(pal().muted));
-                ui.label(RichText::new(format!("{} ({})", p.target, p.class)).size(12.0).color(pal().muted));
-                ui.label(RichText::new(duration(p.seconds)).size(12.0).color(pal().muted));
+                ui.label(rt(ago(p.started_ms)).size(12.0).color(pal().muted));
+                ui.label(rt(&p.script).size(12.5));
+                ui.label(rt(&p.language).size(12.0).color(pal().muted));
+                ui.label(rt(format!("{} ({})", p.target, p.class)).size(12.0).color(pal().muted));
+                ui.label(rt(duration(p.seconds)).size(12.0).color(pal().muted));
                 let color = match p.outcome.as_str() {
                     "Finished" => pal().teal,
                     "Stopped" => pal().muted,
                     _ => pal().danger,
                 };
-                ui.label(RichText::new(if p.detail.is_empty() { p.outcome.clone() } else { format!("{} · {}", p.outcome, p.detail) }).size(12.0).color(color));
+                ui.label(rt(if p.detail.is_empty() { p.outcome.clone() } else { format!("{} · {}", p.outcome, p.detail) }).size(12.0).color(color));
                 ui.end_row();
             }
         });
@@ -1408,7 +1408,7 @@ fn history_panel(ui: &mut egui::Ui) {
 
 fn emulation_explorer(ui: &mut egui::Ui, st: &mut PageState, run_state: State) {
     if run_state == State::Idle {
-        ui.label(RichText::new("Press Run to see the world's Instances here, live.").size(12.0).color(pal().faint));
+        ui.label(rt("Press Run to see the world's Instances here, live.").size(12.0).color(pal().faint));
         return;
     }
     emulation::watch();
@@ -1424,8 +1424,8 @@ fn emulation_explorer(ui: &mut egui::Ui, st: &mut PageState, run_state: State) {
     ui.horizontal_wrapped(|ui| {
         for line in stats.lines() {
             if let Some((k, v)) = line.split_once('\t') {
-                ui.label(RichText::new(format!("{k}: ")).size(12.0).color(pal().muted));
-                ui.label(RichText::new(v).size(12.0).family(semibold()));
+                ui.label(rt(format!("{k}: ")).size(12.0).color(pal().muted));
+                ui.label(rt(v).size(12.0).family(semibold()));
                 ui.add_space(8.0);
             }
         }
@@ -1438,12 +1438,12 @@ fn emulation_explorer(ui: &mut egui::Ui, st: &mut PageState, run_state: State) {
                 ui.horizontal(|ui| {
                     ui.add_space(*depth as f32 * 14.0);
                     let on = *id == st.inspect;
-                    let text = RichText::new(*name).size(12.5).color(if on { pal().text } else { pal().muted });
-                    if ui.add(egui::Button::new(text).fill(if on { pal().accent_dim } else { Color32::TRANSPARENT }).frame(on).min_size(vec2(0.0, row_h - 2.0))).clicked() {
+                    let text = rt(*name).size(12.5).color(if on { pal().text } else { pal().muted });
+                    if ui.add(egui::Button::new(tx(text)).fill(if on { pal().accent_dim } else { Color32::TRANSPARENT }).frame(on).min_size(vec2(0.0, row_h - 2.0))).clicked() {
                         st.inspect = *id;
                     }
                     if class != name {
-                        ui.label(RichText::new(*class).size(11.0).color(pal().faint));
+                        ui.label(rt(*class).size(11.0).color(pal().faint));
                     }
                 });
             }
@@ -1452,14 +1452,14 @@ fn emulation_explorer(ui: &mut egui::Ui, st: &mut PageState, run_state: State) {
         let ui = &mut cols[1];
         let properties = emulation::properties();
         if st.inspect == 0 || properties.is_empty() {
-            ui.label(RichText::new("Pick an Instance to see its properties, attributes and tags.").size(12.0).color(pal().faint));
+            ui.label(rt("Pick an Instance to see its properties, attributes and tags.").size(12.0).color(pal().faint));
         } else {
             egui::ScrollArea::vertical().id_salt("emu-props").max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Grid::new("emu-prop-grid").num_columns(2).striped(true).spacing(vec2(12.0, 3.0)).show(ui, |ui| {
                     for line in properties.lines() {
                         if let Some((k, v)) = line.split_once('\t') {
-                            ui.label(RichText::new(k).size(12.0).color(pal().muted));
-                            ui.label(RichText::new(v).size(12.0).monospace());
+                            ui.label(rt(k).size(12.0).color(pal().muted));
+                            ui.label(rt(v).size(12.0).monospace());
                             ui.end_row();
                         }
                     }
@@ -1495,7 +1495,7 @@ fn emulation_preview(ui: &mut egui::Ui, st: &mut PageState, run_state: State, hw
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, Rounding::same(7.0), Color32::from_rgb(132, 178, 222));
     if run_state == State::Idle || frame.size[0] <= 1.0 {
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, if run_state == State::Idle { "Press Run to see the world" } else { "Starting…" }, FontId::proportional(14.0), Color32::from_rgb(30, 50, 70));
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, ts(if run_state == State::Idle { "Press Run to see the world" } else { "Starting…" }), FontId::proportional(14.0), Color32::from_rgb(30, 50, 70));
     } else {
         // The world is drawn for whatever window is in front; fit that picture into the panel.
         let scale = (rect.width() / frame.size[0]).min(rect.height() / frame.size[1]);
@@ -1524,25 +1524,25 @@ fn emulation_preview(ui: &mut egui::Ui, st: &mut PageState, run_state: State, hw
     } else {
         "Click the preview to play in it. With a game or another window in front, the scripts read your keys, mouse and controller there instead."
     };
-    ui.label(RichText::new(hint).size(12.0).color(pal().muted));
+    ui.label(rt(hint).size(12.0).color(pal().muted));
 }
 
 /// What the selected script's language and target offer, and where the limits are.
 fn reference_panel(ui: &mut egui::Ui, st: &mut PageState, script: Option<&ExecScript>, api: &Api) {
     let Some(script) = script else {
-        ui.label(RichText::new("Select a script to see what its language and target offer.").size(12.0).color(pal().faint));
+        ui.label(rt("Select a script to see what its language and target offer.").size(12.0).color(pal().faint));
         return;
     };
     let lang = exec::language(&script.language);
     let target = exec::target(&script.language, &script.target);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("{} on {}", lang.map_or(script.language.as_str(), |l| l.name.as_str()), target.as_ref().map_or(script.target.as_str(), |t| t.name.as_str()))).family(semibold()));
+        ui.label(rt(format!("{} on {}", lang.map_or(script.language.as_str(), |l| l.name.as_str()), target.as_ref().map_or(script.target.as_str(), |t| t.name.as_str()))).family(semibold()));
         if let Some(t) = &target {
             badge(ui, t.class);
         }
     });
     if let Some(l) = lang.filter(|_| script.target == STANDALONE) {
-        ui.label(RichText::new(&l.about).size(12.5));
+        ui.label(rt(&l.about).size(12.5));
     }
     if script.language == LUAU && script.target == SIMULATION {
         ui.add_space(6.0);
@@ -1581,15 +1581,15 @@ fn reference_panel(ui: &mut egui::Ui, st: &mut PageState, script: Option<&ExecSc
     ui.add_space(4.0);
     for note in notes {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("•").color(pal().accent));
-            ui.label(RichText::new(note).size(12.5));
+            ui.label(rt("•").color(pal().accent));
+            ui.label(rt(note).size(12.5));
         });
     }
-    ui.label(RichText::new("The full write-up is in docs/execution.md.").size(12.0).color(pal().faint));
+    ui.label(rt("The full write-up is in docs/execution.md.").size(12.0).color(pal().faint));
 }
 
 fn luau_reference(ui: &mut egui::Ui, st: &mut PageState, api: &Api) {
-    ui.label(RichText::new("Everything listed here is implemented and tested. Anything not listed raises an error when a script uses it, the same way a misspelt name does in Roblox.").size(12.0).color(pal().muted));
+    ui.label(rt("Everything listed here is implemented and tested. Anything not listed raises an error when a script uses it, the same way a misspelt name does in Roblox.").size(12.0).color(pal().muted));
     ui.add_space(4.0);
     for note in [
         "One local play session: the server side and one client (Player1) share a single world, so a module is loaded once for both and there is no network delay or replication boundary.",
@@ -1602,15 +1602,15 @@ fn luau_reference(ui: &mut egui::Ui, st: &mut PageState, api: &Api) {
         "A task that runs for ten seconds without yielding is ended with a script timeout, and the session has a 512 MB memory cap, so a runaway script cannot freeze Padloom.",
     ] {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("•").color(pal().accent));
-            ui.label(RichText::new(note).size(12.0));
+            ui.label(rt("•").color(pal().accent));
+            ui.label(rt(note).size(12.0));
         });
     }
-    ui.label(RichText::new("The full write-up is in docs/execution.md.").size(12.0).color(pal().faint));
+    ui.label(rt("The full write-up is in docs/execution.md.").size(12.0).color(pal().faint));
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label("Find");
-        ui.add(egui::TextEdit::singleline(&mut st.reference_filter).desired_width(220.0).hint_text("a name, e.g. Touched or Tween"));
+        ui.label(tx("Find"));
+        ui.add(egui::TextEdit::singleline(&mut st.reference_filter).desired_width(220.0).hint_text(tx("a name, e.g. Touched or Tween")));
     });
     let needle = st.reference_filter.trim().to_ascii_lowercase();
     ui.add_space(4.0);
@@ -1620,7 +1620,7 @@ fn luau_reference(ui: &mut egui::Ui, st: &mut PageState, api: &Api) {
             let shown: Vec<&String> = names
                 .iter()
                 .filter(|n| {
-                    let member_key = if key == "enums" { format!("Enum.{n}") } else { (*n).clone() };
+                    let member_key = if key == "enums" { tf!("Enum.{n}") } else { (*n).clone() };
                     needle.is_empty() || n.to_ascii_lowercase().contains(&needle) || api.members.get(&member_key).is_some_and(|m| m.iter().any(|x| x.to_ascii_lowercase().contains(&needle)))
                 })
                 .collect();
@@ -1629,21 +1629,21 @@ fn luau_reference(ui: &mut egui::Ui, st: &mut PageState, api: &Api) {
             }
             section_title(ui, &format!("{title} ({})", shown.len()));
             for name in shown {
-                let member_key = if key == "enums" { format!("Enum.{name}") } else { name.clone() };
+                let member_key = if key == "enums" { tf!("Enum.{name}") } else { name.clone() };
                 match api.members.get(&member_key) {
                     Some(members) if !members.is_empty() => {
-                        egui::CollapsingHeader::new(RichText::new(name).monospace().size(12.5)).id_salt(("emu-ref", key, name)).default_open(!needle.is_empty() && !name.to_ascii_lowercase().contains(&needle)).show(ui, |ui| {
+                        egui::CollapsingHeader::new(rt(name).monospace().size(12.5)).id_salt(("emu-ref", key, name)).default_open(!needle.is_empty() && !name.to_ascii_lowercase().contains(&needle)).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
                                 for m in members {
                                     let hit = !needle.is_empty() && m.to_ascii_lowercase().contains(&needle);
-                                    ui.label(RichText::new(m).monospace().size(12.0).color(if hit { pal().accent } else { pal().muted }));
+                                    ui.label(rt(m).monospace().size(12.0).color(if hit { pal().accent } else { pal().muted }));
                                 }
                             });
                         });
                     }
                     _ => {
-                        ui.label(RichText::new(name).monospace().size(12.5));
+                        ui.label(rt(name).monospace().size(12.5));
                     }
                 }
             }
@@ -1657,20 +1657,20 @@ fn settings_panel(ui: &mut egui::Ui, saved: &mut Saved) {
         section_title(ui, "Limits");
         let s = &mut saved.settings;
         egui::Grid::new("exec-limits").num_columns(3).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-            ui.label("Memory per script");
+            ui.label(tx("Memory per script"));
             ui.add(egui::DragValue::new(&mut s.memory_mb).range(16..=4096).speed(8.0).suffix(" MB"));
-            ui.label(RichText::new("A Luau script's own memory, or a program together with everything it starts.").size(12.0).color(pal().muted));
+            ui.label(rt("A Luau script's own memory, or a program together with everything it starts.").size(12.0).color(pal().muted));
             ui.end_row();
-            ui.label("Luau watchdog");
+            ui.label(tx("Luau watchdog"));
             ui.add(egui::DragValue::new(&mut s.luau_timeout_s).range(1..=600).speed(0.2).suffix(" s"));
-            ui.label(RichText::new("How long a Luau task may run without yielding before it is ended.").size(12.0).color(pal().muted));
+            ui.label(rt("How long a Luau task may run without yielding before it is ended.").size(12.0).color(pal().muted));
             ui.end_row();
-            ui.label("Program time limit");
+            ui.label(tx("Program time limit"));
             ui.add(egui::DragValue::new(&mut s.time_limit_s).range(0..=86_400).speed(1.0).suffix(" s"));
-            ui.label(RichText::new("Ends a standalone program after this long. 0 lets it run until it ends or you stop it.").size(12.0).color(pal().muted));
+            ui.label(rt("Ends a standalone program after this long. 0 lets it run until it ends or you stop it.").size(12.0).color(pal().muted));
             ui.end_row();
         });
-        ui.label(RichText::new("Limits apply to scripts started from now on.").size(12.0).color(pal().faint));
+        ui.label(rt("Limits apply to scripts started from now on.").size(12.0).color(pal().faint));
 
         ui.add_space(8.0);
         section_title(ui, "Permissions");
@@ -1684,11 +1684,11 @@ fn settings_panel(ui: &mut egui::Ui, saved: &mut Saved) {
         }
         let granted: Vec<String> = s.permissions.iter().filter(|p| *p != PERMIT_INPUT).cloned().collect();
         if granted.is_empty() {
-            ui.label(RichText::new("Nothing else is allowed yet. Padloom asks the first time a script needs to run as a program or connect to a game.").size(12.0).color(pal().muted));
+            ui.label(rt("Nothing else is allowed yet. Padloom asks the first time a script needs to run as a program or connect to a game.").size(12.0).color(pal().muted));
         }
         for p in granted {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(permission_label(&p)).size(12.5));
+                ui.label(rt(permission_label(&p)).size(12.5));
                 if ui.add(ghost_button("Take back")).clicked() {
                     s.permissions.remove(&p);
                 }
@@ -1698,10 +1698,10 @@ fn settings_panel(ui: &mut egui::Ui, saved: &mut Saved) {
         ui.add_space(8.0);
         section_title(ui, "Languages");
         ui.horizontal(|ui| {
-            if ui.add(ghost_button("Look again")).on_hover_text("Searches this PC for the interpreters again").clicked() {
+            if ui.add(ghost_button("Look again")).on_hover_text(tx("Searches this PC for the interpreters again")).clicked() {
                 exec::redetect();
             }
-            if ui.add(ghost_button("Open languages folder")).on_hover_text("A .json manifest put here adds a language the next time Padloom starts").clicked() {
+            if ui.add(ghost_button("Open languages folder")).on_hover_text(tx("A .json manifest put here adds a language the next time Padloom starts")).clicked() {
                 let dir = exec::manifest_dir("languages");
                 std::fs::create_dir_all(&dir).ok();
                 crate::platform::open_folder(&dir);
@@ -1709,7 +1709,7 @@ fn settings_panel(ui: &mut egui::Ui, saved: &mut Saved) {
         });
         egui::Grid::new("exec-languages").num_columns(2).striped(true).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
             for lang in exec::languages() {
-                ui.label(RichText::new(format!("{}{}", lang.name, if lang.user { " (added)" } else { "" })).size(12.5));
+                ui.label(rt(format!("{}{}", lang.name, if lang.user { " (added)" } else { "" })).size(12.5));
                 let (text, color) = match exec::runtime(&lang.id) {
                     Runtime::Builtin => ("Built in".to_string(), pal().teal),
                     Runtime::Found { exe, version, .. } => (format!("{version} · {}", exe.display()), pal().teal),
@@ -1717,33 +1717,33 @@ fn settings_panel(ui: &mut egui::Ui, saved: &mut Saved) {
                     Runtime::Checking => ("Looking…".to_string(), pal().muted),
                     Runtime::GameOnly => ("Runs only inside its game".to_string(), pal().muted),
                 };
-                ui.label(RichText::new(text).size(12.0).color(color));
+                ui.label(rt(text).size(12.0).color(color));
                 ui.end_row();
             }
         });
 
         ui.add_space(8.0);
         section_title(ui, "Game adapters");
-        if ui.add(ghost_button("Open adapters folder")).on_hover_text("A .json manifest put here adds a game the next time Padloom starts").clicked() {
+        if ui.add(ghost_button("Open adapters folder")).on_hover_text(tx("A .json manifest put here adds a game the next time Padloom starts")).clicked() {
             let dir = exec::manifest_dir("adapters");
             std::fs::create_dir_all(&dir).ok();
             crate::platform::open_folder(&dir);
         }
         egui::Grid::new("exec-adapters").num_columns(3).striped(true).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
             for a in adapters::adapters() {
-                ui.label(RichText::new(format!("{}{}", a.name, if a.user { " (added)" } else { "" })).size(12.5));
+                ui.label(rt(format!("{}{}", a.name, if a.user { " (added)" } else { "" })).size(12.5));
                 let kind = match a.kind.as_str() {
                     "rcon" => "Remote console (RCON)",
                     "roblox-cloud" => "Roblox Open Cloud",
                     _ => "No integration exists",
                 };
-                ui.label(RichText::new(kind).size(12.0).color(if a.kind == "unavailable" { pal().danger } else { pal().muted }));
+                ui.label(rt(kind).size(12.0).color(if a.kind == "unavailable" { pal().danger } else { pal().muted }));
                 let seen = match (adapters::running(a), adapters::installed(a)) {
                     (true, _) => "running now",
                     (false, Some(_)) => "installed",
                     (false, None) => "not found on this PC",
                 };
-                ui.label(RichText::new(seen).size(12.0).color(pal().muted));
+                ui.label(rt(seen).size(12.0).color(pal().muted));
                 ui.end_row();
             }
         });
