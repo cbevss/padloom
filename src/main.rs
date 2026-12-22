@@ -26,6 +26,7 @@ mod gallery;
 mod games;
 mod clips;
 mod motion;
+mod ranks;
 mod toast;
 mod tracker;
 mod screenscore;
@@ -268,6 +269,25 @@ fn main() -> eframe::Result<()> {
             }
         }
         println!("readings in {seen} of 20 looks");
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--match-card") {
+        // Dev aid: draws the after-match card for the first match of a saved list to a PNG
+        // (png, matches.json, config.json); with PADLOOM_NOTE_SHOW also shows it for real.
+        let read = |n: usize| args.get(i + n).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let (Some(list), config) = (read(2), read(3)) else { return Ok(()) };
+        let (lines, accent) = tracker::card_lines(config.as_ref(), &list[0]);
+        let (w, h, mut dots) = toast::render_lines(&lines, accent, 1.5, tracker::card_art(&list[0]).as_ref());
+        for d in dots.chunks_mut(4) {
+            d.swap(0, 2);
+        }
+        if let (Some(path), Some(img)) = (args.get(i + 1), image::RgbaImage::from_raw(w as u32, h as u32, dots)) {
+            let _ = img.save(path);
+        }
+        if std::env::var("PADLOOM_NOTE_SHOW").is_ok() {
+            tracker::show_card(config.as_ref(), &list[0]);
+            std::thread::sleep(Duration::from_secs(13));
+        }
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--note-test") {

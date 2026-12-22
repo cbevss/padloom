@@ -65,3 +65,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Rainbow Six Siege rank badges
+
+The rank badges in `assets/ranks` and the reference sheets in `tools/rank-sheets` are artwork
+from Tom Clancy's Rainbow Six Siege, which belongs to Ubisoft Entertainment. They are not covered
+by Padloom's licence. The sheets credit stats.cc and Tracker Network as where the artwork was
+gathered from. Padloom is not affiliated with or endorsed by Ubisoft. The badges are cut from the
+sheets by `examples/extract_ranks.rs`; none is redrawn.

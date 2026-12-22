@@ -11,8 +11,57 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+/// One line of a card: its words, how big, what colour (red, green, blue) and whether in bold.
+#[derive(Clone)]
+pub struct Line {
+    pub text: String,
+    pub size: f32,
+    pub colour: [u8; 3],
+    pub strong: bool,
+}
+
+/// A picture for a card: square, each dot red, green, blue and how solid, the colours already
+/// scaled by how solid it is.
+#[derive(Clone)]
+pub struct Art {
+    pub side: u32,
+    pub dots: Vec<u8>,
+}
+
+impl Art {
+    /// A square PNG, read.
+    pub fn of(png: &[u8]) -> Option<Art> {
+        let mut img = image::load_from_memory(png).ok()?.to_rgba8();
+        if img.width() != img.height() {
+            return None;
+        }
+        // Scaled by how solid first, so that shrinking it never drags in the colour of clear dots.
+        for p in img.pixels_mut() {
+            let a = p.0[3] as u32;
+            for k in 0..3 {
+                p.0[k] = (p.0[k] as u32 * a / 255) as u8;
+            }
+        }
+        Some(Art { side: img.width(), dots: img.into_raw() })
+    }
+
+    /// The same picture at another size; never made larger than it is.
+    pub fn sized(&self, side: u32) -> Art {
+        if side >= self.side || side == 0 {
+            return self.clone();
+        }
+        let Some(img) = image::RgbaImage::from_raw(self.side, self.side, self.dots.clone()) else { return self.clone() };
+        Art { side, dots: image::imageops::resize(&img, side, side, image::imageops::FilterType::Lanczos3).into_raw() }
+    }
+}
+
 struct Note {
     text: String,
+    /// A card's picture, set at its right.
+    art: Option<std::sync::Arc<Art>>,
+    /// A card's lines; a plain note has none.
+    lines: Vec<Line>,
+    accent: [u8; 3],
     /// When it was first asked for (it fades in from here) and when it should be gone.
     since: Instant,
     until: Instant,
@@ -39,11 +88,29 @@ fn put(text: &str, stay: Duration) {
     let mut note = lock();
     // The same words again keep the banner up instead of fading it in afresh.
     let since = note.as_ref().filter(|n| n.text == text && n.until > now).map_or(now, |n| n.since);
-    *note = Some(Note { text: text.to_string(), since, until: now + stay });
+    *note = Some(Note { text: text.to_string(), art: None, lines: Vec::new(), accent: ACCENT, since, until: now + stay });
     drop(note);
+    start();
+}
+
+const ACCENT: [u8; 3] = [0x7C, 0x6C, 0xFF];
+
+fn start() {
     if !RUNNING.swap(true, Ordering::AcqRel) {
         let _ = std::thread::Builder::new().name("padloom-notes".into()).spawn(run);
     }
+}
+
+/// Shows a card of several lines in the top right corner, with its own colour down the edge.
+/// It has its own setting, so the notes' setting doesn't hide it.
+pub fn card(lines: Vec<Line>, accent: [u8; 3], stay: Duration, art: Option<Art>) {
+    if lines.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+    *lock() = Some(Note { text, art: art.map(std::sync::Arc::new), lines, accent, since: now, until: now + stay });
+    start();
 }
 
 /// Shows a note for a couple of seconds.
@@ -59,19 +126,39 @@ pub fn hold(text: &str) {
 /// The banner as a picture: width, height, and its dots as blue, green, red and how solid, each
 /// colour already scaled by how solid it is (what Windows wants for a see-through window).
 pub fn render(text: &str, scale: f32) -> (i32, i32, Vec<u8>) {
-    let wide: Vec<u16> = text.encode_utf16().collect();
+    render_lines(&[Line { text: text.to_string(), size: 15.0, colour: [0xF2, 0xF2, 0xF2], strong: true }], ACCENT, scale, None)
+}
+
+/// A card of lines as a picture, in the same form as `render`.
+pub fn render_lines(lines: &[Line], accent: [u8; 3], scale: f32, art: Option<&Art>) -> (i32, i32, Vec<u8>) {
     let px = |v: f32| (v * scale).round() as i32;
+    let many = lines.len() > 1;
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
-        let face: Vec<u16> = "Segoe UI Semibold\0".encode_utf16().collect();
-        let font = CreateFontW(-px(15.0), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        let old_font = SelectObject(dc, font);
-        let mut size = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        let (pad_x, pad_y, bar) = (px(16.0), px(10.0), px(4.0));
-        let w = (size.right + pad_x * 2 + bar + px(6.0)).min(px(900.0));
-        let h = size.bottom + pad_y * 2;
+        let wides: Vec<Vec<u16>> = lines.iter().map(|l| l.text.encode_utf16().collect()).collect();
+        let fonts: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                let face: Vec<u16> = if l.strong { "Segoe UI Semibold\0" } else { "Segoe UI\0" }.encode_utf16().collect();
+                CreateFontW(-px(l.size), 0, 0, 0, if l.strong { 600 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
+            })
+            .collect();
+        let old_font = SelectObject(dc, fonts[0]);
+        let mut sizes = Vec::new();
+        for (wide, font) in wides.iter().zip(&fonts) {
+            SelectObject(dc, *font);
+            let mut size = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            sizes.push((size.right, size.bottom));
+        }
+        let (pad_x, pad_y, bar, gap) = (px(16.0), px(if many { 14.0 } else { 10.0 }), px(if many { 5.0 } else { 4.0 }), px(5.0));
+        // A picture stands at the right, as tall as the card allows up to a fair size.
+        let text_h = sizes.iter().map(|s| s.1).sum::<i32>() + gap * (lines.len() as i32 - 1);
+        let art = art.map(|a| a.sized(text_h.min(px(120.0)).max(1) as u32));
+        let art_w = art.as_ref().map_or(0, |a| a.side as i32 + px(14.0));
+        let w = (sizes.iter().map(|s| s.0).max().unwrap_or(0) + pad_x * 2 + bar + px(6.0)).min(px(900.0)) + art_w;
+        let h = text_h + pad_y * 2;
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..std::mem::zeroed() };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -80,19 +167,41 @@ pub fn render(text: &str, scale: f32) -> (i32, i32, Vec<u8>) {
         if !bmp.is_null() && !bits.is_null() {
             let old_bmp = SelectObject(dc, bmp);
             let dots = std::slice::from_raw_parts_mut(bits as *mut u8, out.len());
-            // The dark card, with the accent's bar down its left edge.
+            // The dark card, with the accent's bar down its left edge. A card of several lines
+            // also carries a wash of its colour, strongest at the top.
+            let edge = [accent[2], accent[1], accent[0]];
             for y in 0..h {
+                let wash = if many { 0.22 * (1.0 - y as f32 / h as f32).powi(2) } else { 0.0 };
+                let base = [0x1C_u8, 0x18, 0x17].map(|c| c as f32);
+                let back = [0, 1, 2].map(|k| (base[k] + (edge[k] as f32 - base[k]) * wash) as u8);
                 for x in 0..w {
                     let i = ((y * w + x) * 4) as usize;
-                    let c = if x < bar { [0xFF, 0x6C, 0x7C] } else { [0x1C, 0x18, 0x17] };
-                    dots[i..i + 3].copy_from_slice(&c);
+                    dots[i..i + 3].copy_from_slice(if x < bar { &edge } else { &back });
                 }
             }
             SetBkMode(dc, 1);
-            SetTextColor(dc, 0x00F2F2F2);
-            let mut at = RECT { left: bar + pad_x, top: pad_y, right: w - pad_x, bottom: h - pad_y };
-            DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut at, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            let mut top = pad_y;
+            for (n, line) in lines.iter().enumerate() {
+                SelectObject(dc, fonts[n]);
+                SetTextColor(dc, line.colour[0] as u32 | (line.colour[1] as u32) << 8 | (line.colour[2] as u32) << 16);
+                let mut at = RECT { left: bar + pad_x, top, right: w - pad_x, bottom: top + sizes[n].1 };
+                DrawTextW(dc, wides[n].as_ptr(), wides[n].len() as i32, &mut at, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+                top += sizes[n].1 + gap;
+            }
             GdiFlush();
+            if let Some(a) = &art {
+                let (side, left, top) = (a.side as i32, w - pad_x - a.side as i32, (h - a.side as i32) / 2);
+                for y in 0..side.min(h - top) {
+                    for x in 0..side {
+                        let (s, d) = (((y * side + x) * 4) as usize, (((top + y) * w + left + x) * 4) as usize);
+                        let clear = 255 - a.dots[s + 3] as u32;
+                        // The card's dots are blue, green, red; the picture's red, green, blue.
+                        for k in 0..3 {
+                            dots[d + k] = (a.dots[s + 2 - k] as u32 + dots[d + k] as u32 * clear / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
             // Round the corners: each dot is as solid as it is inside the rounded shape.
             let r = px(9.0) as f32;
             for y in 0..h {
@@ -113,7 +222,9 @@ pub fn render(text: &str, scale: f32) -> (i32, i32, Vec<u8>) {
             DeleteObject(bmp);
         }
         SelectObject(dc, old_font);
-        DeleteObject(font);
+        for font in fonts {
+            DeleteObject(font);
+        }
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
         (w, h, out)
@@ -169,9 +280,9 @@ fn run() {
                 DispatchMessageW(&msg);
             }
             let now = Instant::now();
-            let showing = lock().as_ref().filter(|n| n.until > now).map(|n| (n.text.clone(), n.since, n.until));
+            let showing = lock().as_ref().filter(|n| n.until > now).map(|n| (n.text.clone(), n.lines.clone(), n.art.clone(), n.accent, n.since, n.until));
             match showing {
-                Some((text, since, until)) => {
+                Some((text, lines, art, accent, since, until)) => {
                     quiet_since = now;
                     // It fades in quickly and out a little slower.
                     let come = (now.duration_since(since).as_secs_f32() / 0.12).min(1.0);
@@ -180,7 +291,7 @@ fn run() {
                     let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 1 };
                     if text != drawn {
                         let (area, scale) = screen();
-                        let (w, h, dots) = render(&text, scale);
+                        let (w, h, dots) = if lines.is_empty() { render(&text, scale) } else { render_lines(&lines, accent, scale, art.as_deref()) };
                         let screen_dc = GetDC(std::ptr::null_mut());
                         let dc = CreateCompatibleDC(screen_dc);
                         let mut info: BITMAPINFO = std::mem::zeroed();
@@ -190,7 +301,9 @@ fn run() {
                         if !bmp.is_null() && !bits.is_null() {
                             std::ptr::copy_nonoverlapping(dots.as_ptr(), bits as *mut u8, dots.len());
                             let old = SelectObject(dc, bmp);
-                            let at = POINT { x: (area.left + area.right - w) / 2, y: area.top + (28.0 * scale) as i32 };
+                            // A note sits top centre; a card keeps out of the way in the top right corner.
+                            let x = if lines.is_empty() { (area.left + area.right - w) / 2 } else { area.right - w - (24.0 * scale) as i32 };
+                            let at = POINT { x, y: area.top + (28.0 * scale) as i32 };
                             let (sz, zero) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
                             UpdateLayeredWindow(hwnd, screen_dc, &at, &sz, dc, &zero, 0, &blend, ULW_ALPHA);
                             SelectObject(dc, old);

@@ -1646,13 +1646,21 @@ pub enum ClipQuality {
 }
 
 /// The Siege tracker: which player is you. Nothing else about it is kept.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct TrackerCfg {
     /// Your Ubisoft name; empty until you give it.
     pub username: String,
     /// "pc", "playstation" or "xbox".
     pub platform: String,
+    /// A card on screen after each match, while Siege is running.
+    pub card: bool,
+}
+
+impl Default for TrackerCfg {
+    fn default() -> Self {
+        TrackerCfg { username: String::new(), platform: String::new(), card: true }
+    }
 }
 
 /// Clips: the game recorded as it is played, with the last stretch saved at a key press.

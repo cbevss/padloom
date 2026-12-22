@@ -36,6 +36,8 @@ pub(super) struct Ui {
     board_platform: usize,
     /// The name and platform being typed in before they are saved as yours.
     my_name: String,
+    /// The after-match card was asked for, to see it.
+    preview: bool,
     my_platform: usize,
 }
 
@@ -104,6 +106,30 @@ fn waiting(ui: &mut egui::Ui, answer: &Answer) -> bool {
             false
         }
     }
+}
+
+/// A rank's picture at a size, made once and kept: the built-in PNG brought down to the dots
+/// it will fill, so it stays sharp when small and on a scaled-up screen.
+fn rank_texture(ctx: &egui::Context, name: &'static str, size: f32) -> Option<egui::TextureHandle> {
+    let px = ((size * ctx.pixels_per_point()).ceil() as u32).clamp(8, 512);
+    let id = egui::Id::new(("rank-art", name, px));
+    if let Some(kept) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(kept);
+    }
+    let art = crate::toast::Art::of(crate::ranks::art(name)?)?.sized(px);
+    let texture = ctx.load_texture(format!("rank-{name}-{px}"), egui::ColorImage::from_rgba_premultiplied([art.side as usize, art.side as usize], &art.dots), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    Some(texture)
+}
+
+/// A rank's badge: the game's own picture for it, with its name when pointed at. A rank with
+/// no picture leaves its space empty rather than show a stand-in.
+fn rank_badge(ui: &mut egui::Ui, config: Option<&Value>, rank: &str, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    if let Some(texture) = crate::ranks::icon_for_slug(rank).and_then(|name| rank_texture(ui.ctx(), name, size)) {
+        ui.painter().image(texture.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    if rank.is_empty() { response } else { response.on_hover_text(tracker::name(config, "ranks", rank)) }
 }
 
 fn outcome_colour(outcome: &str) -> Color32 {
@@ -232,7 +258,7 @@ impl App {
                 }
                 let Some(id) = profile["id"].as_str().map(str::to_string) else { return };
                 match self.tracker.tab {
-                    Tab::Overview => self.tracker_overview(ui, ctx, config, profile, &id),
+                    Tab::Overview => self.tracker_overview(ui, ctx, cfg, config, profile, &id),
                     Tab::Matches => self.tracker_matches(ui, ctx, config, &id),
                     Tab::Operators => tracker_operators(ui, ctx, config, &id),
                     Tab::Maps => tracker_maps(ui, ctx, config, &id),
@@ -263,7 +289,7 @@ impl App {
         });
     }
 
-    fn tracker_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, id: &str) {
+    fn tracker_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, profile: &Value, id: &str) {
         let seasons = tracker::seasons_of(config, profile);
         let current = tracker::current_season(config).filter(|s| seasons.contains(s)).or_else(|| seasons.first().cloned());
         let season = self.tracker.season.clone().filter(|s| seasons.contains(s)).or(current);
@@ -301,21 +327,61 @@ impl App {
         ui.add_space(8.0);
 
         // Rank, for each ranked queue played that season.
-        let ranks = [("Ranked", &profile["ranked_season_records"][&season]), ("Ranked Solo/Duo", &profile["ranked_solo_season_records"][&season])];
+        // Each playlist keeps its own record. Which playlists a season had comes from the rank registry.
+        use crate::ranks::Playlist;
+        let when = config.map_or((0, 0), |c| (tracker::n(&c["seasons"][&season]["year"]) as u8, tracker::n(&c["seasons"][&season]["season"]) as u8));
+        let split = crate::ranks::available_playlists(when.0, when.1, None).contains(&Playlist::RankedFlex);
+        let ranks = [
+            (if split { Playlist::RankedFlex } else { Playlist::Ranked }.name(), &profile["ranked_season_records"][&season]),
+            (Playlist::RankedSoloDuo.name(), &profile["ranked_solo_season_records"][&season]),
+            (Playlist::Legend.name(), &profile["legend_season_records"][&season]),
+        ];
         if ranks.iter().any(|(_, r)| r.is_object()) {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (queue, rec) in ranks {
-                    let Some(rank) = rec["rank"].as_str() else { continue };
-                    ui.horizontal(|ui| {
-                        ui.label(rt(queue).size(12.0).color(pal().muted));
-                        ui.label(plain(tracker::name(config, "ranks", rank)).size(15.0).strong().color(tracker::rank_colour(config, rank).map_or(pal().text, rgb)));
-                        ui.label(rt(tf!("{} RP", num(tracker::n(&rec["rank_points"])))).size(13.0).color(pal().text));
-                        if let Some(best) = rec["max_rank"].as_str() {
-                            ui.label(rt(tf!("best {} at {} RP", tracker::name(config, "ranks", best), num(tracker::n(&rec["max_rank_points"])))).size(11.5).color(pal().faint));
+                ui.horizontal(|ui| {
+                    for (queue, rec) in ranks {
+                        let Some(rank) = rec["rank"].as_str() else { continue };
+                        rank_badge(ui, config, rank, 76.0);
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(rt(queue).size(11.5).color(pal().muted));
+                            ui.label(plain(tracker::name(config, "ranks", rank)).size(20.0).strong().color(tracker::rank_colour(config, rank).map_or(pal().text, rgb)));
+                            ui.label(rt(tf!("{} RP", num(tracker::n(&rec["rank_points"])))).size(14.0).strong().color(pal().text));
+                            if let Some(best) = rec["max_rank"].as_str() {
+                                ui.label(rt(tf!("best {} at {} RP", tracker::name(config, "ranks", best), num(tracker::n(&rec["max_rank_points"])))).size(11.5).color(pal().faint));
+                            }
+                        });
+                        ui.add_space(44.0);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+        }
+
+        // The season's whole ladder, from the registry, with this player's ranks lit.
+        let ladder = crate::ranks::available_ranks(when.0, when.1, None);
+        if !ladder.is_empty() {
+            let mine: Vec<&'static str> = ranks.iter().filter_map(|(_, rec)| crate::ranks::icon_for_slug(rec["rank"].as_str()?)).collect();
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(1.0, 2.0);
+                    for rank in ladder {
+                        let Some(meta) = crate::ranks::historical_rank_metadata(rank, when.0, when.1) else { continue };
+                        let Some(icon) = meta.icon else { continue };
+                        let lit = mine.contains(&icon);
+                        let size = if lit { 40.0 } else { 26.0 };
+                        let (rect, response) = ui.allocate_exact_size(vec2(size, 40.0), egui::Sense::hover());
+                        if let Some(texture) = rank_texture(ui.ctx(), icon, size) {
+                            let at = egui::Rect::from_center_size(rect.center(), vec2(size, size));
+                            ui.painter().image(texture.id(), at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), if lit { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.38) });
                         }
-                    });
-                }
+                        let spans = meta.ranges.iter().map(|(from, to)| format!("{} \u{2013} {}", crate::ranks::season_name(*from), to.map(crate::ranks::season_name).unwrap_or_default())).collect::<Vec<_>>().join(", ");
+                        response.on_hover_text(format!("{}\n{}  \u{00B7}  {}", meta.name, meta.system, spans.trim_end()));
+                    }
+                });
             });
             ui.add_space(8.0);
         }
@@ -382,6 +448,29 @@ impl App {
             painter.text(rect.left_bottom(), egui::Align2::LEFT_BOTTOM, num(lo), small.clone(), pal().faint);
             painter.text(rect.right_bottom(), egui::Align2::RIGHT_BOTTOM, ts(tf!("{} matches, now {} RP", points.len(), num(*points.last().unwrap_or(&0.0)))), small, pal().faint);
         });
+        // The card after a match is for your own matches, so it is set only on your own page.
+        if self.tracker.viewing.is_none() {
+            ui.add_space(8.0);
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                toggle_row(ui, "Card after each match", "While Siege is running, Padloom asks stats.cc every few minutes and puts your result, rank points and report in the corner of the screen when a match is in, a minute or two after it ends. It never takes the mouse or the keyboard.", &mut cfg.tracker.card);
+                if ui.add(ghost_button("Show the last one now")).clicked() {
+                    self.tracker.preview = true;
+                }
+            });
+        }
+        if self.tracker.preview {
+            match tracker::get(ctx, &format!("/profile/{id}/matches?limit=20")) {
+                Answer::Ready(list) => {
+                    self.tracker.preview = false;
+                    if list[0].is_object() {
+                        tracker::show_card(config, &list[0]);
+                    }
+                }
+                Answer::Problem(_) => self.tracker.preview = false,
+                Answer::Loading => {}
+            }
+        }
     }
 
     fn tracker_matches(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, id: &str) {
@@ -396,36 +485,41 @@ impl App {
         for m in list {
             let Some(match_id) = m["id"].as_str() else { continue };
             let me = &m["player_summary"];
-            let team = me["team"].as_u64().unwrap_or(0) as usize;
+            let team = (me["team"].as_u64().unwrap_or(0) as usize).min(1);
             let outcome = me["outcome"].as_str().unwrap_or("");
+            let tint = outcome_colour(outcome);
             let open = self.tracker.open_match.as_deref() == Some(match_id);
-            let shown = card().show(ui, |ui| {
+            // Each match wears its result: a wash of its colour, and a brighter edge when open.
+            let frame = card().fill(lerp_color(pal().card, tint, 0.08)).stroke(egui::Stroke::new(1.0_f32, lerp_color(pal().border, tint, if open { 0.7 } else { 0.28 })));
+            let shown = frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let (bar, _) = ui.allocate_exact_size(vec2(4.0, 34.0), egui::Sense::hover());
-                    ui.painter().rect_filled(bar, egui::Rounding::same(2.0), outcome_colour(outcome));
+                    let (bar, _) = ui.allocate_exact_size(vec2(5.0, 44.0), egui::Sense::hover());
+                    ui.painter().rect_filled(bar, egui::Rounding::same(2.5), tint);
+                    ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(plain(tracker::name(config, "profile_match_outcomes", outcome)).size(13.5).strong().color(outcome_colour(outcome)));
-                            ui.label(plain(format!("{} \u{2013} {}", tracker::n(&m["scores"][team]), tracker::n(&m["scores"][1 - team.min(1)]))).size(13.5).strong().color(pal().text));
-                            ui.label(plain(tracker::name(config, "maps", m["map"].as_str().unwrap_or(""))).size(13.0).color(pal().text));
+                            ui.label(plain(tracker::name(config, "profile_match_outcomes", outcome).to_uppercase()).size(15.0).strong().color(tint));
+                            ui.label(plain(format!("{} \u{2013} {}", tracker::n(&m["scores"][team]), tracker::n(&m["scores"][1 - team]))).size(20.0).strong().color(pal().text));
+                            ui.label(plain(tracker::name(config, "maps", m["map"].as_str().unwrap_or(""))).size(14.5).color(pal().text));
                         });
                         ui.label(plain(format!("{}  \u{00B7}  {}  \u{00B7}  {}", tracker::name(config, "playlists", m["playlist"].as_str().unwrap_or("")), tracker::ago(m["ended_at"].as_str().unwrap_or("")), tracker::length(m["started_at"].as_str().unwrap_or(""), m["ended_at"].as_str().unwrap_or("")))).size(11.5).color(pal().faint));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(plain(if open { "\u{2013}" } else { "+" }).size(15.0).color(pal().muted));
-                        let rp = ["ranked_session", "ranked_solo_session", "legend_session"].iter().find_map(|k| m[*k]["rank_points_delta"].as_f64());
-                        if let Some(rp) = rp {
-                            ui.label(rt(tf!("{} RP", signed(rp))).size(12.5).color(if rp >= 0.0 { pal().teal } else { pal().danger }));
+                        ui.label(plain(if open { "\u{2013}" } else { "+" }).size(16.0).color(pal().muted));
+                        if let Some(s) = ["ranked_session", "ranked_solo_session", "legend_session"].iter().map(|k| &m[*k]).find(|s| s.is_object()) {
+                            let rp = tracker::n(&s["rank_points_delta"]);
+                            ui.label(rt(tf!("{} RP", signed(rp))).size(15.0).strong().color(if rp >= 0.0 { pal().teal } else { pal().danger }));
+                            rank_badge(ui, config, s["rank"].as_str().unwrap_or(""), 46.0);
+                            ui.add_space(8.0);
                         }
                         let (k, d, a) = (tracker::n(&me["kills"]), tracker::n(&me["deaths"]), tracker::n(&me["assists"]));
-                        ui.label(plain(format!("{} / {} / {}", num(k), num(d), num(a))).size(13.0).color(pal().text));
-                        ui.label(rt("K / D / A").size(11.0).color(pal().faint));
+                        ui.label(plain(format!("{} / {} / {}", num(k), num(d), num(a))).size(16.0).strong().color(pal().text));
+                        ui.label(rt("K / D / A").size(10.5).color(pal().faint));
                     });
                 });
                 if open {
-                    ui.add_space(6.0);
-                    ui.separator();
+                    ui.add_space(4.0);
                     self.tracker_match(ui, ctx, config, match_id, id);
                 }
             });
@@ -447,13 +541,27 @@ impl App {
         let empty = Vec::new();
         let players = m["player_summaries"].as_array().unwrap_or(&empty);
         let profiles = m["profiles"].as_array().unwrap_or(&empty);
-        let my_team = players.iter().find(|p| p["profile_id"].as_str() == Some(me)).and_then(|p| p["team"].as_u64()).unwrap_or(0);
+        let my_team = players.iter().find(|p| p["profile_id"].as_str() == Some(me)).and_then(|p| p["team"].as_u64()).unwrap_or(0).min(1);
+        // The most kills in the match, whichever team.
+        let best = players.iter().max_by(|a, b| tracker::n(&a["kills"]).total_cmp(&tracker::n(&b["kills"]))).and_then(|p| p["profile_id"].as_str());
+        let gold = Color32::from_rgb(0xFF, 0xD1, 0x66);
         let mut look_up = None;
-        for team in [my_team, 1 - my_team.min(1)] {
+        for team in [my_team, 1 - my_team] {
+            let ours = team == my_team;
+            let tint = if ours { pal().teal } else { pal().danger };
+            ui.add_space(8.0);
+            egui::Frame::none().fill(tint.gamma_multiply(0.14)).rounding(egui::Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(12.0, 5.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(rt(if ours { "Your team" } else { "Their team" }).size(13.0).strong().color(tint));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(plain(format!("{}", tracker::n(&m["scores"][team as usize]))).size(20.0).strong().color(tint));
+                    });
+                });
+            });
             ui.add_space(4.0);
-            ui.label(rt(if team == my_team { tf!("Your team: {}", tracker::n(&m["scores"][team as usize])) } else { tf!("Their team: {}", tracker::n(&m["scores"][team as usize])) }).size(12.0).strong().color(if team == my_team { pal().teal } else { pal().face_y }));
-            egui::Grid::new(("tracker-team", match_id, team)).num_columns(7).striped(true).spacing(vec2(18.0, 5.0)).show(ui, |ui| {
-                heads(ui, &["Player", "Rank", "K", "D", "A", "Headshots", "First kills / deaths"]);
+            egui::Grid::new(("tracker-team", match_id, team)).num_columns(8).striped(true).spacing(vec2(20.0, 6.0)).show(ui, |ui| {
+                heads(ui, &["Player", "Rank", "K", "D", "A", "K/D", "Headshots", "First kills / deaths"]);
                 let mut team_players: Vec<&Value> = players.iter().filter(|p| p["team"].as_u64() == Some(team)).collect();
                 team_players.sort_by(|a, b| tracker::n(&b["kills"]).total_cmp(&tracker::n(&a["kills"])));
                 for p in team_players {
@@ -461,23 +569,38 @@ impl App {
                     let prof = profiles.iter().find(|q| q["id"].as_str() == Some(pid));
                     let name = p["username"].as_str().or_else(|| prof.and_then(|q| q["username"].as_str())).unwrap_or("?");
                     let mine = pid == me;
-                    let label = ui.add(egui::Label::new(plain(name).size(12.5).strong().color(if mine { pal().accent } else { pal().text })).sense(egui::Sense::click()));
-                    if !mine {
-                        if let Some(platform) = prof.and_then(|q| q["platform"].as_str()) {
-                            if label.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx("Look this player up")).clicked() {
-                                look_up = Some((platform.to_string(), name.to_string()));
+                    ui.horizontal(|ui| {
+                        // The same width in both teams' tables, so their columns line up.
+                        ui.set_min_width(210.0);
+                        let label = ui.add(egui::Label::new(plain(name).size(13.0).strong().color(if mine { pal().accent } else { pal().text })).sense(egui::Sense::click()));
+                        if !mine {
+                            if let Some(platform) = prof.and_then(|q| q["platform"].as_str()) {
+                                if label.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx("Look this player up")).clicked() {
+                                    look_up = Some((platform.to_string(), name.to_string()));
+                                }
                             }
                         }
-                    }
-                    let rank = prof.and_then(|q| ["ranked_session", "ranked_solo_session", "legend_session"].iter().find_map(|k| q[*k]["rank"].as_str()));
-                    match rank {
-                        Some(r) => ui.label(plain(tracker::name(config, "ranks", r)).size(12.0).color(tracker::rank_colour(config, r).map_or(pal().muted, rgb))),
-                        None => ui.label(plain("\u{2013}").size(12.0).color(pal().faint)),
-                    };
-                    cell(ui, num(tracker::n(&p["kills"])));
-                    cell(ui, num(tracker::n(&p["deaths"])));
+                        if best == Some(pid) {
+                            egui::Frame::none().fill(gold.gamma_multiply(0.18)).rounding(egui::Rounding::same(4.0)).inner_margin(egui::Margin::symmetric(5.0, 0.0)).show(ui, |ui| {
+                                ui.label(rt("Most kills").size(10.5).strong().color(gold));
+                            });
+                        }
+                    });
+                    let rank = prof.and_then(|q| ["ranked_session", "ranked_solo_session", "legend_session"].iter().find_map(|k| q[*k]["rank"].as_str())).unwrap_or("");
+                    ui.horizontal(|ui| {
+                        ui.set_min_width(104.0);
+                        rank_badge(ui, config, rank, 28.0);
+                        if !rank.is_empty() {
+                            ui.label(plain(tracker::name(config, "ranks", rank)).size(12.0).color(tracker::rank_colour(config, rank).map_or(pal().muted, rgb)));
+                        }
+                    });
+                    let (k, d) = (tracker::n(&p["kills"]), tracker::n(&p["deaths"]));
+                    cell(ui, num(k));
+                    cell(ui, num(d));
                     cell(ui, num(tracker::n(&p["assists"])));
-                    cell(ui, format!("{:.0}%", tracker::share(tracker::n(&p["headshots"]), tracker::n(&p["kills"]))));
+                    let kd = tracker::ratio(k, d);
+                    ui.label(plain(format!("{kd:.2}")).size(12.5).strong().color(if kd >= 1.0 { pal().teal } else { pal().muted }));
+                    cell(ui, format!("{:.0}%", tracker::share(tracker::n(&p["headshots"]), k)));
                     cell(ui, format!("{} / {}", num(tracker::n(&p["opening_kills"])), num(tracker::n(&p["opening_deaths"]))));
                     ui.end_row();
                 }
@@ -491,28 +614,48 @@ impl App {
 
         // The player's own report, from the match's totals and its rounds.
         let Some(mine) = players.iter().find(|p| p["profile_id"].as_str() == Some(me)) else { return };
-        ui.add_space(8.0);
-        ui.label(rt("Your report").size(12.0).strong().color(pal().text));
+        ui.add_space(12.0);
+        ui.label(rt("Your report").size(13.0).strong().color(pal().text));
+        ui.add_space(2.0);
         let g = |k: &str| tracker::n(&mine[k]);
         let clutches: f64 = (1..=5).map(|i| g(&format!("clutch_1v{i}_wins"))).sum();
+        let wide = ((ui.available_width() - 5.0 * 8.0) / 6.0).max(104.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            tile(ui, wide, "Kills", num(g("kills")), tf!("{} deaths, {} assists", num(g("deaths")), num(g("assists"))));
+            tile(ui, wide, "Headshots", format!("{:.0}%", tracker::share(g("headshots"), g("kills"))), String::new());
+            tile(ui, wide, "First kills", num(g("opening_kills")), tf!("first to die in {}", num(g("opening_deaths"))));
+            tile(ui, wide, "Rounds survived", format!("{} / {}", num(g("round_survivals")), num(g("rounds"))), String::new());
+            tile(ui, wide, "Trades", num(g("trades")), String::new());
+            tile(ui, wide, "Clutches won", num(clutches), String::new());
+        });
         let multi = [("kills_5k", "ace"), ("kills_4k", "4 kills"), ("kills_3k", "3 kills"), ("kills_2k", "2 kills")].iter().filter(|(k, _)| g(k) > 0.0).map(|(k, what)| format!("{} \u{00D7} {}", num(g(k)), ts(*what))).collect::<Vec<_>>().join(", ");
-        ui.label(rt(tf!("{} kills ({:.0}% headshots), {} deaths, {} assists. First kill in {} rounds, first to die in {}. Survived {} of {} rounds. {} trades, {} clutches won.", num(g("kills")), tracker::share(g("headshots"), g("kills")), num(g("deaths")), num(g("assists")), num(g("opening_kills")), num(g("opening_deaths")), num(g("round_survivals")), num(g("rounds")), num(g("trades")), num(clutches))).size(12.5).color(pal().text));
         if !multi.is_empty() {
-            ui.label(rt(tf!("Rounds with several kills: {multi}")).size(12.0).color(pal().muted));
+            ui.add_space(4.0);
+            ui.label(rt(tf!("Rounds with several kills: {multi}")).size(12.0).strong().color(gold));
         }
-        ui.add_space(4.0);
-        egui::Grid::new(("tracker-rounds", match_id)).num_columns(6).striped(true).spacing(vec2(18.0, 4.0)).show(ui, |ui| {
-            heads(ui, &["Round", "Result", "How it ended", "Operator", "K", "D"]);
+        ui.add_space(8.0);
+        // Round by round: a chip each, in the round's colour.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for round in m["rounds"].as_array().unwrap_or(&empty) {
                 let Some(r) = round["player_summaries"].as_array().and_then(|l| l.iter().find(|p| p["profile_id"].as_str() == Some(me))) else { continue };
-                cell(ui, num(tracker::n(&round["index"]) + 1.0));
                 let outcome = r["outcome"].as_str().unwrap_or("");
-                ui.label(plain(tracker::name(config, "profile_match_outcomes", outcome)).size(12.5).color(outcome_colour(outcome)));
-                cell(ui, tracker::name(config, "round_end_reasons", round["end_reason"].as_str().unwrap_or("")));
-                cell(ui, r["operator"].as_str().map_or_else(|| "\u{2013}".to_string(), |o| tracker::name(config, "operators", o)));
-                cell(ui, num(tracker::n(&r["kills"])));
-                cell(ui, num(tracker::n(&r["deaths"])));
-                ui.end_row();
+                let tint = outcome_colour(outcome);
+                let chip = egui::Frame::none().fill(lerp_color(pal().card_hi, tint, 0.16)).stroke(egui::Stroke::new(1.0_f32, tint.gamma_multiply(0.55))).rounding(egui::Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(9.0, 6.0)).show(ui, |ui| {
+                    ui.set_width(82.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
+                            ui.label(plain(num(tracker::n(&round["index"]) + 1.0)).size(11.0).color(pal().faint));
+                            ui.label(plain(tracker::name(config, "profile_match_outcomes", outcome)).size(11.5).strong().color(tint));
+                        });
+                        let operator = r["operator"].as_str();
+                        ui.label(plain(operator.map_or_else(|| "\u{2013}".to_string(), |o| tracker::name(config, "operators", o))).size(13.0).strong().color(pal().text));
+                        ui.label(plain(format!("{} K   {} D", num(tracker::n(&r["kills"])), num(tracker::n(&r["deaths"])))).size(11.5).color(pal().muted));
+                    });
+                });
+                chip.response.on_hover_text(tracker::name(config, "round_end_reasons", round["end_reason"].as_str().unwrap_or("")));
             }
         });
     }
@@ -544,7 +687,10 @@ impl App {
                         look_up = p["platform"].as_str().map(|pl| (pl.to_string(), name.to_string()));
                     }
                     let rank = p["ranked_season_record"]["rank"].as_str().unwrap_or("");
-                    ui.label(plain(tracker::name(config, "ranks", rank)).size(12.0).color(tracker::rank_colour(config, rank).map_or(pal().muted, rgb)));
+                    ui.horizontal(|ui| {
+                        rank_badge(ui, config, rank, 28.0);
+                        ui.label(plain(tracker::name(config, "ranks", rank)).size(12.0).color(tracker::rank_colour(config, rank).map_or(pal().muted, rgb)));
+                    });
                     cell(ui, num(tracker::n(&e["value"])));
                     let rec = &p["ranked_season_mode_record"];
                     cell(ui, format!("{} / {}", num(tracker::n(&rec["wins"])), num(tracker::n(&rec["losses"]))));
@@ -603,6 +749,7 @@ impl App {
                         if let Some(rank) = p["ranked_season_record"]["rank"].as_str() {
                             ui.label(rt(tf!("{} RP", num(tracker::n(&p["ranked_season_record"]["rank_points"])))).size(12.0).color(pal().text));
                             ui.label(plain(tracker::name(config, "ranks", rank)).size(12.5).strong().color(tracker::rank_colour(config, rank).map_or(pal().muted, rgb)));
+                            rank_badge(ui, config, rank, 32.0);
                         }
                     });
                 });

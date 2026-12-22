@@ -885,6 +885,7 @@ fn run(shared: Arc<Shared>) {
         let mut haptic_pads: Vec<(u16, haptics::Output)> = Vec::new();
         let mut set_light: Option<([u8; 3], crate::model::LightFx)> = None;
         crate::toast::set_enabled(config.notes);
+        crate::tracker::watch(&config.tracker);
         let switch_to = shared.switch_set.swap(u8::MAX, Ordering::AcqRel);
         for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
             let kind = ControllerKind::detect(vendor, product, &name);
