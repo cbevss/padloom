@@ -11,6 +11,7 @@ mod battery_page;
 mod battery_dock;
 mod discord_page;
 mod clips_page;
+mod tracker_page;
 mod kbm_overlay;
 mod game_macros;
 mod macros;
@@ -54,6 +55,7 @@ enum Page {
     Battery,
     Discord,
     Clips,
+    Tracker,
     Designer,
     Profiles,
     Macros,
@@ -74,6 +76,7 @@ pub struct App {
     tray: Option<tray::Tray>,
     /// The game's clock as last given to Discord, and when.
     game_clock: Option<(Instant, crate::screenscore::Clock)>,
+    tracker: tracker_page::Ui,
     tray_error: Option<String>,
     /// Driver install progress, and the last checked (ViGEmBus, HidHide) installed state.
     drivers: crate::drivers::Shared,
@@ -159,6 +162,7 @@ impl SnapshotJob {
             "battery" => (Page::Battery, Element::Button(Btn::A)),
             "discord" => (Page::Discord, Element::Button(Btn::A)),
             "clips" => (Page::Clips, Element::Button(Btn::A)),
+            "tracker" => (Page::Tracker, Element::Button(Btn::A)),
             "overlay-kbm" | "overlay-kbm-small" | "overlay-kbm-gaming" => (Page::Overlay, Element::Button(Btn::A)),
             "controller-options" => (Page::Controller, Element::Button(Btn::A)),
             "export" => (Page::Profiles, Element::Button(Btn::A)),
@@ -275,6 +279,7 @@ impl App {
             hwnd,
             tray,
             game_clock: None,
+            tracker: Default::default(),
             tray_error,
             drivers: Default::default(),
             driver_status: None,
@@ -566,13 +571,18 @@ impl App {
 
             // The pages, in sections that slide open and shut. A section's name is a button like the
             // pages are; which ones are shut is remembered.
-            let sections: [(&str, &[(Page, &str)]); 5] = [
+            // The Siege tracker is there once Siege is: installed, running, or a player already given.
+            let siege = self.page == Page::Tracker || !cfg.tracker.username.is_empty() || tracker_page::siege_installed() || status.games.iter().any(|(_, name)| name.to_lowercase().contains("rainbow six"));
+            let mut sections: Vec<(&str, &[(Page, &str)])> = vec![
                 ("Devices", &[(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery")]),
                 ("Automation", &[(Page::Profiles, "Profiles"), (Page::AutoSwitch, "Auto-switch"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution")]),
                 ("Appearance", &[(Page::Designer, "Designer"), (Page::Overlay, "Overlay")]),
                 ("Sharing", &[(Page::Discord, "Discord"), (Page::Clips, "Clips")]),
                 ("Padloom", &[(Page::Settings, "Settings")]),
             ];
+            if siege {
+                sections.insert(4, ("Rainbow Six Siege", &[(Page::Tracker, "Tracker")]));
+            }
             let mut target = None;
             let mut highlight = None;
             let nav = egui::ScrollArea::vertical().id_salt("nav-pages").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -1893,6 +1903,7 @@ impl eframe::App for App {
             Page::Battery => self.battery_page(ctx, &mut cfg),
             Page::Discord => self.discord_page(ctx, &mut cfg, &status),
             Page::Clips => self.clips_page(ctx, &mut cfg),
+            Page::Tracker => self.tracker_page(ctx, &mut cfg),
             Page::Designer => self.designer_page(ctx, &mut cfg),
             Page::Profiles => self.profiles_page(ctx, &mut cfg, &status),
             Page::Macros => self.macros_page(ctx, &mut cfg),
@@ -2005,6 +2016,12 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.line_segment([c + vec2(-4.0, 4.5), c + vec2(-6.0, 7.5)], st);
             p.circle_filled(c + vec2(-3.0, -1.0), 1.3, col);
             p.circle_filled(c + vec2(3.0, -1.0), 1.3, col);
+        }
+        Page::Tracker => {
+            // Three bars of a chart.
+            p.rect_filled(r(-5.5, 3.0, 3.0, 6.0), Rounding::same(1.0), col);
+            p.rect_filled(r(0.0, 0.5, 3.0, 11.0), Rounding::same(1.0), col);
+            p.rect_filled(r(5.5, 2.0, 3.0, 8.0), Rounding::same(1.0), col);
         }
         Page::Clips => {
             // A screen with a play mark in it.

@@ -27,6 +27,7 @@ mod games;
 mod clips;
 mod motion;
 mod toast;
+mod tracker;
 mod screenscore;
 mod mice;
 mod mapping;

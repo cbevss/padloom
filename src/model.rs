@@ -1287,6 +1287,7 @@ pub struct Config {
     pub notes: bool,
     pub clips: ClipsCfg,
     pub discord: DiscordCfg,
+    pub tracker: TrackerCfg,
     /// The language the app is shown in.
     pub language: crate::lang::Lang,
     /// App look: the original dark blue, neutral dark, or light.
@@ -1644,6 +1645,16 @@ pub enum ClipQuality {
     High,
 }
 
+/// The Siege tracker: which player is you. Nothing else about it is kept.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct TrackerCfg {
+    /// Your Ubisoft name; empty until you give it.
+    pub username: String,
+    /// "pc", "playstation" or "xbox".
+    pub platform: String,
+}
+
 /// Clips: the game recorded as it is played, with the last stretch saved at a key press.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -1913,6 +1924,7 @@ impl Default for Config {
             notes: true,
             clips: ClipsCfg::default(),
             discord: DiscordCfg::default(),
+            tracker: TrackerCfg::default(),
             language: crate::lang::Lang::System,
             theme: ThemeMode::Default,
             christmas_given: false,
