@@ -1,8 +1,7 @@
 //! The DualSense's orange mute light. On a PS5 the console switches it on and off as the mute
 //! button is pressed; on a PC nothing does, and the controller doesn't report it either. So
 //! Padloom keeps the state itself: each press of the mute button flips it, the controller's
-//! light is set to match (over USB; Bluetooth needs a checksum, so there only the picture
-//! shows it), and the picture shows the button lit while it is on.
+//! light is set to match, and the picture shows the button lit while it is on.
 //!
 //! The state is kept in a small file, so it is remembered from one run to the next: someone
 //! still muted on Discord after a restart finds the light still on. The engine owns the state;
@@ -35,12 +34,12 @@ fn report(len: usize, on: bool) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// Sets the light on every DualSense on a cable. Returns how many took it.
+/// Sets the light on every DualSense. Returns how many took it.
 fn write_all(on: bool) -> usize {
     lighting::hid_paths()
         .iter()
         .filter(|p| matches!(lighting::pad_kind(p), Some((Pad::DualSense, _))))
-        .filter(|p| lighting::open_output(p).is_some_and(|(h, len)| report(len, on).is_some_and(|r| h.write(&r))))
+        .filter(|p| lighting::open_output(p).is_some_and(|(h, len)| lighting::framed(&Pad::DualSense, len, |n| report(n, on)).is_some_and(|r| lighting::send(&h, &r, len))))
         .count()
 }
 

@@ -228,14 +228,74 @@ pub fn cut_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)
     // The video made here states a length longer than what is in it, which players then show as
     // an empty stretch at the end. Copying it once more writes the length afresh from what it holds.
     let rough = out.with_extension("making.mp4");
-    let made = make_exact(path, from, to, &rough, told).and_then(|_| join(&[Part::whole(rough.clone())], out));
+    let made = make_exact(path, from, to, &rough, None, told).and_then(|_| join(&[Part::whole(rough.clone())], out));
     let _ = std::fs::remove_file(&rough);
     made
 }
 
-fn make_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)) -> Result<i64> {
+/// How a video is made smaller: how many bits a second its pictures get, and how tall they
+/// may be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Smaller {
+    pub bits: u32,
+    pub max_h: u32,
+}
+
+impl Smaller {
+    /// What fits a video of this length, with this many sound tracks, into `max_bytes`: the
+    /// sound is kept as it is, the pictures get what is left, and the fewer bits there are to
+    /// go round the smaller the pictures are made, so they stay clear rather than blocky.
+    pub fn to_fit(length: i64, sounds: u32, max_bytes: u64) -> Smaller {
+        let secs = (length as f64 / SECOND as f64).max(1.0);
+        // Each sound track is 24,000 bytes a second; a little is left for the file's own bookkeeping.
+        let for_pictures = max_bytes as f64 * 0.96 - secs * 24_000.0 * sounds as f64;
+        let bits = (for_pictures * 8.0 / secs).clamp(150_000.0, 40_000_000.0) as u32;
+        let max_h = match bits {
+            b if b >= 5_000_000 => 1080,
+            b if b >= 1_800_000 => 720,
+            b if b >= 700_000 => 480,
+            _ => 360,
+        };
+        Smaller { bits, max_h }
+    }
+}
+
+/// Makes a copy of a whole video that is no bigger than `max_bytes`, for places that only take
+/// small files. The pictures are made again with fewer bits, and smaller where that is needed;
+/// the sound is copied. `told` hears how far along it is. Gives the size of the copy in bytes.
+pub fn shrink(path: &Path, out: &Path, max_bytes: u64, told: &dyn Fn(f32)) -> Result<u64> {
+    let about = info(path)?;
+    let rough = out.with_extension("making.mp4");
+    let mut how = Smaller::to_fit(about.length, about.sounds, max_bytes);
+    let mut size = 0;
+    // The encoder aims at a number of bits rather than promising it, so a first go that comes
+    // out too big is made once more with that much less.
+    for go in 0..2 {
+        let made = make_exact(path, 0, i64::MAX / 4, &rough, Some(how), &|at| told((go as f32 + at) / 2.0)).and_then(|_| join(&[Part::whole(rough.clone())], out));
+        let _ = std::fs::remove_file(&rough);
+        made?;
+        size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+        if size <= max_bytes {
+            break;
+        }
+        how.bits = ((how.bits as f64 * max_bytes as f64 / size as f64 * 0.92) as u32).max(100_000);
+    }
+    told(1.0);
+    Ok(size)
+}
+
+fn make_exact(path: &Path, from: i64, to: i64, out: &Path, smaller: Option<Smaller>, told: &dyn Fn(f32)) -> Result<i64> {
     unsafe {
-        let r = reader(path, false)?;
+        // Making the pictures smaller is the reader's work, which it does only when asked to.
+        let r = if smaller.is_some() {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
+            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?
+        } else {
+            reader(path, false)?
+        };
         r.SetStreamSelection(ALL, true)?;
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1)?;
@@ -254,18 +314,26 @@ fn make_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)) -
                 let plain = MFCreateMediaType()?;
                 plain.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 plain.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                let full = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                let size = smaller.map_or(full, |s| {
+                    let (w, h) = super::video::fit((full >> 32) as u32, full as u32, s.max_h);
+                    (w as u64) << 32 | h as u64
+                });
+                if size != full {
+                    plain.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                }
                 r.SetCurrentMediaType(i, None, &plain)?;
                 let opened = r.GetCurrentMediaType(i)?;
                 let made = MFCreateMediaType()?;
                 made.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 made.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
                 made.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                made.SetUINT64(&MF_MT_FRAME_SIZE, kind.GetUINT64(&MF_MT_FRAME_SIZE)?)?;
+                made.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
                 made.SetUINT64(&MF_MT_FRAME_RATE, kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or((60 << 32) | 1))?;
                 made.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
                 // As many bits a second as the video has now and a little over, so it loses little.
                 let now = if length > 0 { (bytes as f64 * 8.0 * SECOND as f64 / length as f64) as u32 } else { 0 };
-                made.SetUINT32(&MF_MT_AVG_BITRATE, ((now as f64 * 1.15) as u32).clamp(1_500_000, 80_000_000))?;
+                made.SetUINT32(&MF_MT_AVG_BITRATE, smaller.map_or(((now as f64 * 1.15) as u32).clamp(1_500_000, 80_000_000), |s| s.bits))?;
                 let stream = w.AddStream(&made)?;
                 w.SetInputMediaType(stream, &opened, None)?;
                 map.push(stream);
@@ -317,6 +385,26 @@ fn make_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)) -
         }
         w.Finalize()?;
         Ok(end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_copy_gets_the_bits_that_fit_and_smaller_pictures_when_they_are_few() {
+        // Thirty seconds with one sound track into 10 MB: about 2.4 million bits a second for the pictures.
+        let short = Smaller::to_fit(30 * SECOND, 1, 10_000_000);
+        assert!((2_300_000..2_500_000).contains(&short.bits), "{}", short.bits);
+        assert_eq!(short.max_h, 720);
+        // Ten seconds has plenty; two minutes has little, and a second sound track takes its share.
+        assert_eq!(Smaller::to_fit(10 * SECOND, 1, 10_000_000).max_h, 1080);
+        let long = Smaller::to_fit(120 * SECOND, 2, 10_000_000);
+        assert!(long.bits < 300_000 && long.max_h == 360, "{long:?}");
+        // The whole of it stays within the limit: pictures and sound together.
+        let total = |s: Smaller, secs: u64, sounds: u64| s.bits as u64 / 8 * secs + 24_000 * secs * sounds;
+        assert!(total(short, 30, 1) <= 10_000_000 && total(long, 120, 2) <= 10_000_000);
     }
 }
 

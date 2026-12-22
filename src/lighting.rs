@@ -1,6 +1,6 @@
 //! Lights up PlayStation controllers while the virtual controller is on. Normally Steam or the game
 //! sets the lightbar, but they can't see a hidden controller, so it would stay dark. Padloom is
-//! allowed through HidHide, so it writes the light itself. USB only (Bluetooth needs a checksum).
+//! allowed through HidHide, so it writes the light itself, over a cable or over Bluetooth.
 //!
 //! A configuration can also give the light a colour and an effect of its own: `colour_at` says
 //! what an effect shows at a moment, and one thread writes it to the controllers.
@@ -26,17 +26,72 @@ pub enum Pad {
 /// Which controller a HID path belongs to, with its product ID. The first-version DualShock 4 (05C4) is skipped: it has
 /// the same ID as Padloom's own virtual PS4 controller.
 pub fn pad_kind(path: &str) -> Option<(Pad, u16)> {
+    // USB paths say vid_054c&pid_0ce6; Bluetooth ones say vid&0002054c_pid&0ce6.
     let p = path.to_ascii_lowercase();
-    if !p.contains("vid_054c") {
+    if !p.contains("vid_054c") && !p.contains("054c_pid&") {
         return None;
     }
-    [(Pad::DualSense, 0x0CE6), (Pad::DualSense, 0x0DF2), (Pad::Ds4, 0x09CC)].into_iter().find(|(_, id)| p.contains(&format!("pid_{id:04x}")))
+    [(Pad::DualSense, 0x0CE6), (Pad::DualSense, 0x0DF2), (Pad::Ds4, 0x09CC)].into_iter().find(|(_, id)| p.contains(&format!("pid_{id:04x}")) || p.contains(&format!("pid&{id:04x}")))
+}
+
+/// The checksum the controllers want on what is sent over Bluetooth.
+fn crc32(bytes: impl Iterator<Item = u8>) -> u32 {
+    let mut crc = !0u32;
+    for b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
+}
+
+/// A report written for a cable, as it has to be sent over Bluetooth: the same settings two
+/// bytes further in, behind a header, with a checksum on the end.
+fn bluetooth(pad: &Pad, usb: &[u8]) -> Vec<u8> {
+    static COUNT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let mut v = vec![0u8; 78];
+    let body = match pad {
+        Pad::DualSense => {
+            // Each report carries the next number of sixteen, and a tag.
+            (v[0], v[1], v[2]) = (0x31, COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 4, 0x10);
+            47
+        }
+        Pad::Ds4 => {
+            // "This is a full report with a checksum", and the controller keeps reporting every 4 ms.
+            (v[0], v[1]) = (0x11, 0xC0 | 0x04);
+            31
+        }
+    };
+    let n = body.min(usb.len().saturating_sub(1));
+    v[3..3 + n].copy_from_slice(&usb[1..1 + n]);
+    let crc = crc32(std::iter::once(0xA2).chain(v[..74].iter().copied()));
+    v[74..].copy_from_slice(&crc.to_le_bytes());
+    v
+}
+
+/// A report for a controller whose reports are `len` long. `build` writes it for a cable, given
+/// the length to make it; a controller on Bluetooth, whose reports are longer, gets that wrapped.
+pub fn framed(pad: &Pad, len: usize, build: impl FnOnce(usize) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    if len <= 64 {
+        return build(len);
+    }
+    build(match pad {
+        Pad::DualSense => 48,
+        Pad::Ds4 => 32,
+    })
+    .map(|usb| bluetooth(pad, &usb))
+}
+
+/// Writes a report. Over Bluetooth some drivers want it filled out to the full length.
+pub fn send(handle: &Handle, report: &[u8], len: usize) -> bool {
+    handle.write(report) || (len > report.len() && handle.write(&[report, &vec![0u8; len - report.len()][..]].concat()))
 }
 
 /// The USB output report that sets the lightbar and player light, or None if `len` isn't USB.
 /// `setup` also ends the controller's own start-up light; it is sent now and then, not with
 /// every step of an effect.
-fn report(pad: &Pad, len: usize, colour: [u8; 3], setup: bool) -> Option<Vec<u8>> {
+fn report(pad: &Pad, len: usize, colour: [u8; 3], setup: bool, players: u8) -> Option<Vec<u8>> {
     let [r, g, b] = colour;
     match pad {
         Pad::DualSense if len == 48 || len == 64 => {
@@ -48,7 +103,7 @@ fn report(pad: &Pad, len: usize, colour: [u8; 3], setup: bool) -> Option<Vec<u8>
                 v[42] = 0x02; // end the start-up light so ours shows
             }
             v[43] = 0x00; // full brightness
-            v[44] = 0x04; // middle player light
+            v[44] = players; // the five player lights, one bit each
             v[45] = r;
             v[46] = g;
             v[47] = b;
@@ -189,7 +244,7 @@ pub fn open_output(path: &str) -> Option<(Handle, usize)> {
 /// Sets the light on every connected PlayStation controller to a colour. Returns how many were lit.
 #[cfg(test)]
 pub fn light_all(colour: [u8; 3]) -> usize {
-    let lit = |path: &String, pad: &Pad| open_output(path).is_some_and(|(h, len)| report(pad, len, colour, true).is_some_and(|r| h.write(&r)));
+    let lit = |path: &String, pad: &Pad| open_output(path).is_some_and(|(h, len)| framed(pad, len, |n| report(pad, n, colour, true, MIDDLE)).is_some_and(|r| send(&h, &r, len)));
     hid_paths().iter().filter_map(|p| pad_kind(p).map(|(k, _)| (p, k))).filter(|(p, k)| lit(p, k)).count()
 }
 
@@ -285,6 +340,17 @@ fn ring(stops: &[[u8; 3]], at: f32) -> [u8; 3] {
     let x = at.rem_euclid(1.0) * stops.len() as f32;
     let i = (x.floor() as usize).min(stops.len() - 1);
     mix(stops[i], stops[(i + 1) % stops.len()], x.fract())
+}
+
+/// The middle player light alone, as a controller shows for player one.
+const MIDDLE: u8 = 0x04;
+
+/// The player lights for a colour: none for black, up to all five for a colour at full
+/// strength, always even on both sides.
+pub fn players_for(colour: [u8; 3]) -> u8 {
+    const STEPS: [u8; 6] = [0x00, 0x04, 0x0A, 0x15, 0x1B, 0x1F];
+    let level = *colour.iter().max().unwrap_or(&0) as f32 / 255.0;
+    STEPS[(level * 5.0).round() as usize]
 }
 
 /// Nothing flashes more often than this many seconds apart, whatever the speed: quicker than
@@ -477,7 +543,8 @@ fn run() {
         };
         let setup = now.duration_since(set_up) >= Duration::from_secs(3);
         if setup || sent != Some(colour) {
-            pads.retain(|l| report(&l.pad, l.len, colour, setup).is_none_or(|r| l.handle.write(&r)));
+            let players = if show.fx.player_lights && !show.low { players_for(colour) } else { MIDDLE };
+            pads.retain(|l| framed(&l.pad, l.len, |n| report(&l.pad, n, colour, setup, players)).is_none_or(|r| send(&l.handle, &r, l.len)));
             sent = Some(colour);
             if setup {
                 set_up = now;
@@ -571,12 +638,40 @@ mod tests {
         assert_eq!(pad_kind(r"\\?\hid#vid_054c&pid_0ce6&mi_03#8&e7e10de&0&0000#{4d1e55b2}"), Some((Pad::DualSense, 0x0CE6)));
         assert_eq!(pad_kind(r"\\?\hid#vid_054c&pid_05c4#2&18dd2c13#{4d1e55b2}"), None);
         assert_eq!(pad_kind(r"\\?\hid#vid_045e&pid_02ea#x"), None);
-        let r = report(&Pad::DualSense, 48, COLOUR, true).unwrap();
+        let r = report(&Pad::DualSense, 48, COLOUR, true, MIDDLE).unwrap();
         assert_eq!((r[0], r[45], r[46], r[47]), (0x02, 0x7C, 0x6C, 0xFF));
         assert_eq!((r[39], r[42]), (0x02, 0x02));
-        let step = report(&Pad::DualSense, 48, COLOUR, false).unwrap();
+        let step = report(&Pad::DualSense, 48, COLOUR, false, MIDDLE).unwrap();
         assert_eq!((step[39], step[42], step[45]), (0, 0, 0x7C), "a step of an effect only sets the colour");
-        assert!(report(&Pad::DualSense, 547, COLOUR, true).is_none(), "Bluetooth is left alone");
+        assert!(report(&Pad::DualSense, 547, COLOUR, true, MIDDLE).is_none(), "that length is Bluetooth's, which is framed");
+    }
+
+    #[test]
+    fn bluetooth_pads_are_found_and_get_a_framed_report() {
+        assert_eq!(pad_kind(r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6#9&2d1ab8a8&0&0000#{4d1e55b2}"), Some((Pad::DualSense, 0x0CE6)));
+        assert_eq!(pad_kind(r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&09cc#9&2d1ab8a8&0&0000#{4d1e55b2}"), Some((Pad::Ds4, 0x09CC)));
+        // The usual check value of this checksum.
+        assert_eq!(crc32(b"123456789".iter().copied()), 0xCBF4_3926);
+
+        let r = framed(&Pad::DualSense, 547, |n| report(&Pad::DualSense, n, COLOUR, true, 0x1F)).unwrap();
+        assert_eq!((r.len(), r[0], r[1] & 0x0F, r[2]), (78, 0x31, 0, 0x10));
+        // The cable's settings, two bytes further in.
+        assert_eq!((r[4], r[41], r[46], r[47], r[48], r[49]), (0x04 | 0x10, 0x02, 0x1F, 0x7C, 0x6C, 0xFF));
+        assert_eq!(r[74..], crc32(std::iter::once(0xA2).chain(r[..74].iter().copied())).to_le_bytes());
+
+        let d = framed(&Pad::Ds4, 547, |n| report(&Pad::Ds4, n, COLOUR, true, MIDDLE)).unwrap();
+        assert_eq!((d.len(), d[0], d[1], d[3], d[8], d[9], d[10]), (78, 0x11, 0xC4, 0x02, 0x7C, 0x6C, 0xFF));
+        assert_eq!(d[74..], crc32(std::iter::once(0xA2).chain(d[..74].iter().copied())).to_le_bytes());
+        // On a cable nothing is wrapped.
+        assert_eq!(framed(&Pad::DualSense, 48, |n| report(&Pad::DualSense, n, COLOUR, true, MIDDLE)).unwrap().len(), 48);
+    }
+
+    #[test]
+    fn player_lights_fill_up_with_the_colour() {
+        assert_eq!(players_for([0, 0, 0]), 0x00);
+        assert_eq!(players_for([40, 0, 60]), 0x04);
+        assert_eq!(players_for([0, 150, 20]), 0x15);
+        assert_eq!(players_for([255, 10, 10]), 0x1F);
     }
 
     fn fx(mode: LightMode) -> LightFx {

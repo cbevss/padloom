@@ -2,7 +2,7 @@
 //!
 //! Games that use Padloom's virtual controller send their vibration to it, so `listen` picks that up
 //! and the engine passes it to the real controller. The virtual controllers can't receive PS5 trigger
-//! effects, so Padloom makes its own. USB only, like `lighting`. Nothing is written until a setting or
+//! effects, so Padloom makes its own. Over a cable or Bluetooth, like `lighting`. Nothing is written until a setting or
 //! game asks for something, so controllers are otherwise left to Steam and games.
 
 use crate::lighting::{Handle, Pad, interface_paths, open_output, pad_kind};
@@ -243,7 +243,7 @@ fn write_loop(shared: &(Mutex<Wanted>, Condvar)) {
         }
         devices.retain(|_, d| {
             let now = pads.iter().find(|(id, _)| *id == d.product).map(|(_, o)| *o).unwrap_or_default();
-            let ok = report(&d.pad, d.len, &d.last, &now).is_none_or(|r| d.handle.write(&r));
+            let ok = crate::lighting::framed(&d.pad, d.len, |n| report(&d.pad, n, &d.last, &now)).is_none_or(|r| crate::lighting::send(&d.handle, &r, d.len));
             d.last = now;
             // Idle controllers stay open so the next pulse is instant. Unplugged ones fail and go.
             ok

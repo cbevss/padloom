@@ -715,6 +715,122 @@ impl App {
         });
     }
 
+    /// The guided start, over the app, until it is finished or skipped: a welcome with the
+    /// language, connecting a controller, a starter profile for a game, and where things are.
+    fn welcome_ui(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
+        // A test picture shows the step it is asked for and no other.
+        let posed = std::env::var("PADLOOM_SNAPSHOT_WELCOME").ok().and_then(|v| v.parse::<usize>().ok()).filter(|_| self.snapshot.is_some());
+        if (cfg.welcomed || self.snapshot.is_some()) && posed.is_none() {
+            return;
+        }
+        const STEPS: usize = 4;
+        let id = egui::Id::new("welcome-step");
+        let mut step = posed.unwrap_or_else(|| ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0)).min(STEPS - 1);
+        let screen = ctx.screen_rect();
+        // The app behind is dimmed and can't be clicked through.
+        egui::Area::new(egui::Id::new("welcome-shade")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.allocate_rect(screen, egui::Sense::click());
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if pal().light { 110 } else { 170 }));
+        });
+        let names = self.profile_names();
+        let mut done = false;
+        let frame = egui::Frame::none().fill(pal().bg).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(26.0));
+        egui::Window::new("welcome").title_bar(false).resizable(false).collapsible(false).frame(frame).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).fixed_size(vec2(560.0, 0.0)).show(ctx, |ui| {
+            ui.set_width(560.0);
+            // Where you are: a bar per step, filled up to this one.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for i in 0..STEPS {
+                    let (r, _) = ui.allocate_exact_size(vec2(34.0, 4.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, if i <= step { pal().accent } else { pal().card_hi });
+                }
+            });
+            ui.add_space(14.0);
+            let (title, about) = match step {
+                0 => ("Welcome to Padloom", "Padloom turns your controller into a keyboard and mouse, so you can play games and use apps that were never made for one. A few steps and you are playing."),
+                1 => ("Connect your controller", "Plug it in with a cable or pair it over Bluetooth. Xbox, PlayStation and Switch controllers are found by themselves, and most others too."),
+                2 => ("Start from a game", "Pick a game you have and Padloom makes a profile with the usual keys for that kind of game. You can change every button afterwards."),
+                _ => ("You are set", "That is all it takes. Here is where to find things when you want more."),
+            };
+            ui.label(rt(title).size(22.0).family(semibold()).color(pal().text));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(rt(about).size(13.5).color(pal().muted)).wrap());
+            ui.add_space(14.0);
+            match step {
+                0 => {
+                    card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        setting_row(ui, "Language", "The language Padloom is shown in", |ui| {
+                            egui::ComboBox::from_id_salt("welcome-language").width(180.0).selected_text(tr(cfg.language.name())).show_ui(ui, |ui| {
+                                for lang in crate::lang::Lang::ALL {
+                                    ui.selectable_value(&mut cfg.language, lang, tr(lang.name()));
+                                }
+                            });
+                        });
+                    });
+                }
+                1 => {
+                    card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let found = status.pads.first();
+                            let (dot, _) = ui.allocate_exact_size(vec2(14.0, 20.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 5.0, if found.is_some() { pal().teal } else { pal().faint });
+                            match found {
+                                Some(p) => ui.label(rt(tf!("Found: {}", p.name)).color(pal().text)),
+                                None => ui.label(rt("Waiting for a controller… You can also carry on and connect one later.").color(pal().muted)),
+                            };
+                        });
+                    });
+                    ui.ctx().request_repaint_after(Duration::from_millis(300));
+                }
+                2 => self.starter_card(ui, cfg, &names),
+                _ => {
+                    card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for (place, what) in [
+                            ("Controller", "Click any button in the picture to change what it does"),
+                            ("Profiles", "A set of bindings per game; make more or bring in a shared one"),
+                            ("Auto-switch", "The right profile comes on by itself when its game is in front"),
+                            ("Settings", "Language, theme, and this guided start again"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui_with_layout(vec2(110.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.set_min_width(110.0);
+                                    ui.label(rt(place).family(semibold()).color(pal().text));
+                                });
+                                ui.add(egui::Label::new(rt(what).color(pal().muted)).wrap());
+                            });
+                        }
+                    });
+                }
+            }
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                if step + 1 < STEPS && ui.add(egui::Button::new(rt("Skip the guided start").size(12.0).color(pal().faint)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    done = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if step + 1 < STEPS {
+                        if ui.add(primary_button("Next")).clicked() {
+                            step += 1;
+                        }
+                    } else if ui.add(primary_button("Start using Padloom")).clicked() {
+                        done = true;
+                        self.page = Page::Controller;
+                    }
+                    if step > 0 && ui.add(ghost_button("Back")).clicked() {
+                        step -= 1;
+                    }
+                });
+            });
+        });
+        ctx.data_mut(|d| d.insert_temp(id, step));
+        if done {
+            cfg.welcomed = true;
+        }
+    }
+
     /// Plays the start-up intro once. Not when starting hidden in the tray; snapshots render one
     /// frame of it only when PADLOOM_INTRO_T (seconds) is set.
     fn intro_ui(&mut self, ctx: &egui::Context) {
@@ -1348,17 +1464,42 @@ impl App {
                 if cfg.rules.is_empty() {
                     ui.label(rt("No rules yet. Add one below or pick a recently used app.").color(pal().faint));
                 }
+                // A rule can also say which of the profile's configurations comes on with the app,
+                // and with it that configuration's light bar and trigger feel. It is the same
+                // list as "Games with their own set" on the Controller tab.
+                let games = &mut cfg.pad_row.games;
                 for (i, r) in cfg.rules.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut r.exe).hint_text(tx("game.exe")).desired_width(240.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut r.exe).hint_text(tx("game.exe")).desired_width(200.0));
                         ui.label(rt("uses").color(pal().faint));
                         let missing = !names.contains(&r.profile);
                         let label = if missing { rt(format!("{} (missing)", r.profile)).color(pal().danger) } else { rt(&r.profile) };
-                        egui::ComboBox::from_id_salt(("rule", i)).width(200.0).selected_text(tx(label)).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("rule", i)).width(170.0).selected_text(tx(label)).show_ui(ui, |ui| {
                             for n in &names {
                                 ui.selectable_value(&mut r.profile, n.clone(), tx(n));
                             }
                         });
+                        let exe = r.exe.trim();
+                        let at = games.iter().position(|g| !exe.is_empty() && g.exe.trim().eq_ignore_ascii_case(exe));
+                        let mut pick = at.map(|a| games[a].set);
+                        let named = |s: Option<u8>| s.map_or(tr("Keeps its configuration").to_string(), |s| tf!("Configuration {}", s + 1));
+                        let combo = egui::ComboBox::from_id_salt(("rule-set", i)).width(190.0).selected_text(named(pick)).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, None, named(None));
+                            for s in 0..crate::model::SET_COUNT as u8 {
+                                ui.selectable_value(&mut pick, Some(s), named(Some(s)));
+                            }
+                        });
+                        combo.response.on_hover_text(tx("The controller configuration that comes on while this app is in front, with its light bar and trigger feel. The one you were on comes back when you leave"));
+                        if !exe.is_empty() && pick != at.map(|a| games[a].set) {
+                            match (pick, at) {
+                                (Some(s), Some(a)) => games[a].set = s,
+                                (Some(s), None) => games.push(crate::model::GameSet { exe: exe.to_string(), set: s }),
+                                (None, Some(a)) => {
+                                    games.remove(a);
+                                }
+                                (None, None) => {}
+                            }
+                        }
                         if ui.add(egui::Button::new(rt("×").color(pal().muted)).frame(false)).on_hover_text(tx("Remove rule")).clicked() {
                             remove = Some(i);
                         }
@@ -1414,6 +1555,13 @@ impl App {
                             }
                         });
                     });
+                    if crate::lang::now() != crate::lang::Lang::English {
+                        setting_row(ui, "Translations", "They were made by machine and no native speaker has checked them yet. If something reads wrong, say what it should be: it opens a filled-in form on Padloom's GitHub page", |ui| {
+                            if ui.add(ghost_button("Suggest a better translation")).clicked() {
+                                platform::open_url(&crate::lang::suggest_url(cfg.language));
+                            }
+                        });
+                    }
                     setting_row(ui, "Theme", "Graphite or black, or light", |ui| {
                         let opts: Vec<(ThemeMode, &str)> = ThemeMode::ALL.iter().rev().map(|m| (*m, m.label())).collect();
                         segmented(ui, &mut cfg.theme, &opts);
@@ -1461,6 +1609,12 @@ impl App {
                     toggle_row(ui, "Start in tray", "Opening Padloom puts it in the tray instead of showing the window", &mut cfg.start_minimized);
                     toggle_row(ui, "Minimize to tray", "The minimize button hides Padloom to the tray instead of the taskbar", &mut cfg.minimize_to_tray);
                     toggle_row(ui, "Close to tray", "The close button hides the window and mapping keeps running", &mut cfg.close_to_tray);
+                    setting_row(ui, "Guided start", "The few steps shown the first time Padloom opens: connect a controller, pick a game, start from a ready profile", |ui| {
+                        if ui.add(ghost_button("Show it again")).clicked() {
+                            cfg.welcomed = false;
+                            ui.data_mut(|d| d.insert_temp(egui::Id::new("welcome-step"), 0usize));
+                        }
+                    });
                     if let Some(e) = &self.tray_error {
                         ui.label(rt(tf!("Tray icon unavailable: {e}")).size(12.0).color(pal().danger));
                     }
@@ -1747,6 +1901,7 @@ impl eframe::App for App {
             Page::Settings => self.settings_page(ctx, &mut cfg),
         }
         self.export_dialog_ui(ctx, &cfg, &status);
+        self.welcome_ui(ctx, &mut cfg, &status);
         self.intro_ui(ctx);
         self.update_popup(ctx);
         self.edge_resize(ctx);

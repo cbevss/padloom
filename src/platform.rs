@@ -516,6 +516,47 @@ pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Images (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All files (*.*)\0*.*\0\0", "png")
 }
 
+/// Puts a file on the clipboard, as copying it in Explorer does, so it can be pasted into a
+/// chat or a folder. Says whether it worked.
+pub fn copy_file(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::DataExchange::*;
+    use windows_sys::Win32::System::Memory::*;
+    const CF_HDROP: u32 = 15;
+    // A header saying where the names start and that they are wide text, then the one name,
+    // then an empty name to end the list.
+    const HEAD: usize = 20;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, HEAD + name.len() * 2);
+        if h.is_null() {
+            return false;
+        }
+        let p = GlobalLock(h) as *mut u8;
+        if p.is_null() {
+            GlobalFree(h);
+            return false;
+        }
+        std::ptr::write_bytes(p, 0, HEAD);
+        (p as *mut u32).write_unaligned(HEAD as u32);
+        (p.add(16) as *mut u32).write_unaligned(1);
+        std::ptr::copy_nonoverlapping(name.as_ptr() as *const u8, p.add(HEAD), name.len() * 2);
+        GlobalUnlock(h);
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            GlobalFree(h);
+            return false;
+        }
+        EmptyClipboard();
+        // Once the clipboard has it, it is the clipboard's to free.
+        let taken = !SetClipboardData(CF_HDROP, h).is_null();
+        if !taken {
+            GlobalFree(h);
+        }
+        CloseClipboard();
+        taken
+    }
+}
+
 /// Text currently on the clipboard.
 pub fn clipboard_text() -> Option<String> {
     use windows_sys::Win32::System::DataExchange::*;

@@ -293,6 +293,18 @@ fn main() -> eframe::Result<()> {
         println!("saved {:?} trouble {:?}", s.saved.map(|x| x.0), s.trouble);
         return Ok(());
     }
+    if let Some(i) = args.iter().position(|a| a == "--clip-shrink") {
+        // Dev aid: --clip-shrink <video> <out> <megabytes> makes a copy no bigger than that.
+        let (Some(from), Some(out)) = (args.get(i + 1), args.get(i + 2)) else { return Ok(()) };
+        let max = (args.get(i + 3).and_then(|m| m.parse::<f64>().ok()).unwrap_or(10.0) * 1_000_000.0) as u64;
+        let _ = clips::video::start_media();
+        let (from, out) = (std::path::Path::new(from), std::path::Path::new(out));
+        match clips::join::shrink(from, out, max, &|_| {}) {
+            Ok(size) => println!("{size} bytes; was {:?}, now {:?}", clips::join::info(from).ok(), clips::join::info(out).ok()),
+            Err(e) => println!("failed: {}", e.message()),
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--clip-dump") {
         let _ = clips::video::start_media();
         println!("{}", args.get(i + 1).map_or(String::new(), |p| clips::join::dump(std::path::Path::new(p)).unwrap_or_else(|e| e.message())));

@@ -114,9 +114,9 @@ impl App {
                 });
             }
             let note = if cfg.virtual_pad {
-                "Works over USB. Trigger effects need a DualSense. They come from Padloom: games can't send their own through the virtual controller."
+                "Works over a cable or Bluetooth. Trigger effects need a DualSense. They come from Padloom: games can't send their own through the virtual controller."
             } else {
-                "Works over USB. Trigger effects need a DualSense. Turn on Virtual controller above to get vibration from games here; with it off, games that support your controller handle it themselves."
+                "Works over a cable or Bluetooth. Trigger effects need a DualSense. Turn on Virtual controller above to get vibration from games here; with it off, games that support your controller handle it themselves."
             };
             ui.add(egui::Label::new(rt(note).size(12.0).color(pal().faint)).wrap());
             toggle_row(ui, "Pulse the light bar when the battery is low", "Red, while a controller's battery is at or under the level set on the Battery page. Over USB, with battery levels on", &mut cfg.haptics.low_pulse);
@@ -204,7 +204,7 @@ impl App {
             ui.set_width(ui.available_width());
             section_title(ui, "Light bar");
             let mut on = set.light.is_some();
-            if toggle_row(ui, "Give this configuration a colour", &tf!("The light bar shows it while {title} is in use, so a glance at the controller says which one you are on. PlayStation controllers over USB. Off leaves the light as it is"), &mut on) {
+            if toggle_row(ui, "Give this configuration a colour", &tf!("The light bar shows it while {title} is in use, so a glance at the controller says which one you are on. PlayStation controllers, on a cable or Bluetooth. Off leaves the light as it is"), &mut on) {
                 set.light = on.then_some([0x7C, 0x6C, 0xFF]);
                 changed = true;
             }
@@ -244,6 +244,7 @@ impl App {
                 setting_row(ui, "Brightness", "How bright the light bar gets", |ui| {
                     changed |= ui.add(egui::Slider::new(&mut fx.brightness, 10..=100).suffix("%")).changed();
                 });
+                changed |= toggle_row(ui, "Player lights join in", "The five small lights under the DualSense's touchpad fill up as the light bar gets brighter and empty as it dims. Off shows the middle one, as usual", &mut fx.player_lights);
             }
         });
         changed

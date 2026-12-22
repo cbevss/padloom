@@ -54,6 +54,31 @@ static MADE: Mutex<Vec<(PathBuf, join::Info, usize, usize, Vec<u8>)>> = Mutex::n
 /// What a cut running in the background came to, and how far along one is (0 to 1).
 static CUT_DONE: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
 static CUT_AT: Mutex<Option<f32>> = Mutex::new(None);
+/// How far along making a small copy is, and what came of the last one: the copy, its size,
+/// and whether it went on the clipboard.
+static SMALL_AT: Mutex<Option<f32>> = Mutex::new(None);
+static SMALL_DONE: Mutex<Option<Result<(PathBuf, u64, bool), String>>> = Mutex::new(None);
+/// The biggest file Discord takes from someone without Nitro.
+const DISCORD_BYTES: u64 = 10_000_000;
+
+/// Makes a copy of a clip small enough for Discord, and puts it on the clipboard.
+fn make_small(path: &Path) {
+    let out = free_name(path.parent().unwrap_or(Path::new(".")), &format!("{} small", stem(path)));
+    let path = path.to_path_buf();
+    *lock(&SMALL_AT) = Some(0.0);
+    let _ = std::thread::Builder::new().name("padloom-clip-small".into()).spawn(move || {
+        let _ = clips::video::start_media();
+        let made = join::shrink(&path, &out, DISCORD_BYTES, &|at| *lock(&SMALL_AT) = Some(at));
+        *lock(&SMALL_AT) = None;
+        *lock(&SMALL_DONE) = Some(match made {
+            Ok(size) => Ok((out.clone(), size, crate::platform::copy_file(&out))),
+            Err(e) => {
+                let _ = std::fs::remove_file(&out);
+                Err(e.message())
+            }
+        });
+    });
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -86,6 +111,11 @@ fn picture_maker() {
             }
         });
     });
+}
+
+/// Whether a file is small enough for Discord.
+fn size_fits(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() <= DISCORD_BYTES)
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -419,6 +449,21 @@ impl App {
                     });
                     page.listed = None;
                 }
+                if let Some(done) = lock(&SMALL_DONE).take() {
+                    page.note = Some(match done {
+                        Ok((p, size, copied)) => {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let size = megabytes(size);
+                            match (size_fits(&p), copied) {
+                                (true, true) => (tf!("Made {name} ({size}) and copied it: paste it into Discord"), false),
+                                (true, false) => (tf!("Made {name} ({size})"), false),
+                                (false, _) => (tf!("Made {name}, but at {size} it is still over Discord's 10 MB: the clip is too long to fit. Cut it shorter first"), true),
+                            }
+                        }
+                        Err(e) => (tf!("The small copy could not be made: {e}"), true),
+                    });
+                    page.listed = None;
+                }
 
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -439,6 +484,10 @@ impl App {
                         ui.label(rt(text).size(12.0).color(if *bad { pal().danger } else { pal().teal }));
                     }
                     ui.add_space(6.0);
+                    if let Some(at) = *lock(&SMALL_AT) {
+                        ui.label(rt(tf!("Making a small copy: {:.0}%", at * 100.0)).size(12.0).color(pal().muted));
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
                     if let Some(at) = *lock(&CUT_AT) {
                         ui.label(rt(tf!("Saving the stretch: {:.0}%", at * 100.0)).size(12.0).color(pal().muted));
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -525,8 +574,8 @@ impl App {
                                         ui.add(egui::Label::new(rt(&clip.name).family(semibold()).size(12.5)).truncate());
                                     }
                                     ui.add(egui::Label::new(rt(format!("{} · {}", megabytes(clip.bytes), ago(clip.modified))).size(11.5).color(pal().faint)).truncate());
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                         if ui.add(ghost_button("Cut")).on_hover_text(tx("Play it here and keep just part of it, as a new clip")).clicked() {
                                             page.play = Some(open_player(ui.ctx(), &clip.path, page.muted));
                                         }
@@ -534,6 +583,19 @@ impl App {
                                             close_player(page, &clip.path);
                                             page.renaming = Some((clip.path.clone(), clip.name.clone()));
                                         }
+                                        ui.menu_button(rt("Share  ▾").color(pal().text), |ui| {
+                                            ui.set_min_width(250.0);
+                                            if ui.button(tx("Copy the clip")).on_hover_text(tx("Puts the clip on the clipboard, to paste into a chat or a folder")).clicked() {
+                                                page.note = Some(if crate::platform::copy_file(&clip.path) { (tf!("Copied {}: paste it where you want it", clip.name), false) } else { ("The clip could not be copied.".into(), true) });
+                                                ui.close_menu();
+                                            }
+                                            let busy = lock(&SMALL_AT).is_some();
+                                            let small = clip.bytes <= DISCORD_BYTES;
+                                            if ui.add_enabled(!busy && !small, egui::Button::new(tx("Shrink for Discord and copy"))).on_hover_text(tx("Makes a copy under 10 MB, the most Discord takes without Nitro, and puts it on the clipboard. Your clip is kept as it is")).on_disabled_hover_text(tx(if small { "This clip is already small enough for Discord" } else { "A small copy is being made" })).clicked() {
+                                                make_small(&clip.path);
+                                                ui.close_menu();
+                                            }
+                                        });
                                         if ui.add(ghost_button("Show")).on_hover_text(tx("Show it in its folder")).clicked() {
                                             clips::reveal(&clip.path);
                                         }

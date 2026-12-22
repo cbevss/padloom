@@ -915,11 +915,13 @@ pub struct LightFx {
     pub speed: u8,
     /// Per cent, 10 to 100.
     pub brightness: u8,
+    /// The DualSense's five player lights fill up and empty with the effect.
+    pub player_lights: bool,
 }
 
 impl Default for LightFx {
     fn default() -> Self {
-        Self { mode: LightMode::Solid, second: [0xFF, 0x4D, 0xC4], speed: 5, brightness: 100 }
+        Self { mode: LightMode::Solid, second: [0xFF, 0x4D, 0xC4], speed: 5, brightness: 100, player_lights: false }
     }
 }
 
@@ -1231,10 +1233,18 @@ impl Config {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
     pub active_profile: String,
+    /// The guided start has been seen or skipped. A settings file from before there was one
+    /// counts as seen: only a fresh install is walked through.
+    #[serde(default = "yes")]
+    pub welcomed: bool,
     /// Options for the controller's row of sets, and for the keyboard and mouse's.
     pub pad_row: RowCfg,
     pub kbm_row: RowCfg,
@@ -1866,6 +1876,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             active_profile: "Default".into(),
+            welcomed: false,
             pad_row: RowCfg::default(),
             kbm_row: RowCfg::default(),
             set_cycle: None,
