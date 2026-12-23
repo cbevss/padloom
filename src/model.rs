@@ -470,6 +470,8 @@ pub struct Binding {
     pub on_at_start: bool,
     /// A key that switches this rebind's turbo on and off.
     pub turbo_key: Option<crate::scripts::Hotkey>,
+    /// The virtual controller still shows the input itself, alongside what the rebind sends.
+    pub pass: bool,
 }
 
 impl Default for Binding {
@@ -491,6 +493,7 @@ impl Default for Binding {
             enable_key: None,
             on_at_start: false,
             turbo_key: None,
+            pass: false,
         }
     }
 }
@@ -1704,8 +1707,9 @@ pub struct Area {
 }
 
 impl Area {
+    /// A box counts once it has some size: a slip of the mouse draws a speck, not a box.
     pub fn is_set(&self) -> bool {
-        self.w > 0.0 && self.h > 0.0
+        self.w > 0.004 && self.h > 0.004
     }
 }
 
@@ -1725,6 +1729,29 @@ pub struct ScoreAreas {
 impl ScoreAreas {
     /// The quickest and slowest it may be set to look, in seconds.
     pub const EVERY: std::ops::RangeInclusive<f32> = 1.5..=600.0;
+
+    /// Where a game Padloom already knows puts its score and clock, so nobody has to draw the
+    /// boxes: shares of a 16:9 screen with the game's own interface size.
+    pub fn built_in(game: &str) -> Option<ScoreAreas> {
+        let area = |x: f32, y: f32, w: f32, h: f32| Area { x: x / 1920.0, y: y / 1080.0, w: w / 1920.0, h: h / 1080.0 };
+        match game {
+            // The scoreboard at the top: your team's number left of the clock, theirs right of
+            // it. The boxes fit the game's own scoreboard and the wider custom ones alike, and
+            // the clock's takes in an overtime clock that runs on to the right.
+            "Rocket League" => Some(ScoreAreas { game: game.into(), mine: area(812.0, 8.0, 54.0, 58.0), theirs: area(1058.0, 8.0, 50.0, 58.0), clock: area(886.0, 8.0, 164.0, 58.0), every_secs: 1.5 }),
+            _ => None,
+        }
+    }
+
+    /// Has any box been drawn?
+    pub fn any_set(&self) -> bool {
+        self.mine.is_set() || self.theirs.is_set() || self.clock.is_set()
+    }
+
+    /// The boxes to read for a game: the ones drawn for it, or the ones Padloom knows.
+    pub fn for_game(drawn: &[ScoreAreas], game: &str) -> Option<ScoreAreas> {
+        drawn.iter().find(|a| a.game == game && ((a.mine.is_set() && a.theirs.is_set()) || a.clock.is_set())).cloned().or_else(|| Self::built_in(game))
+    }
 }
 
 impl Default for ScoreAreas {

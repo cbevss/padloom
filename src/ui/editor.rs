@@ -107,6 +107,9 @@ pub fn binding_summary(b: &Binding) -> String {
     if b.enable_key.is_some() || b.turbo_key.is_some() {
         tags.push("switch key");
     }
+    if b.pass && !b.is_empty() {
+        tags.push("button too");
+    }
     if !tags.is_empty() {
         s = format!("{s}  [{}]", tags.join(", "));
     }
@@ -475,6 +478,9 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
     changed |= switch_key_row(ui, "Switch key", "A key that turns this rebind on and off while you play", &mut b.enable_key, id.with("enable-key"));
     if b.enable_key.is_some() {
         changed |= toggle_row(ui, "On to begin with", "Off = the rebind does nothing until its key is pressed", &mut b.on_at_start);
+    }
+    if !b.is_empty() {
+        changed |= toggle_row(ui, "Send the button too", "Games get this controller input as well as what it is rebound to. Only matters with the virtual controller on: without it games see the real controller anyway", &mut b.pass);
     }
     ui.add_space(6.0);
     section_title(ui, "Turbo");

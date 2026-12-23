@@ -874,7 +874,7 @@ impl PadRuntime {
         self.virt = PadSnapshot::default();
         for (i, b) in Btn::ALL.into_iter().enumerate() {
             self.virt.buttons[i] = match set.buttons.get(&b) {
-                Some(x) if !x.is_empty() => false,
+                Some(x) if !x.is_empty() => x.pass && snap.buttons[i],
                 Some(x) if x.turbo => {
                     let v = &self.buttons[i];
                     matches!(v.phase, Phase::Active { .. }) && v.turbo_down
@@ -884,14 +884,14 @@ impl PadRuntime {
         }
         for side in 0..2 {
             let t = &set.triggers[side];
-            if t.binding.is_empty() && t.full_binding.is_empty() {
+            if [&t.binding, &t.full_binding].iter().all(|b| b.is_empty() || b.pass) {
                 self.virt.triggers[side] = snap.triggers[side];
             }
             let c = &set.sticks[side];
             let unbound = match c.mode {
                 StickMode::Off => true,
-                StickMode::Keys => [&c.up, &c.down, &c.left, &c.right].iter().all(|b| b.is_empty()),
-                StickMode::Radial => c.radial.iter().all(|b| b.is_empty()),
+                StickMode::Keys => [&c.up, &c.down, &c.left, &c.right].iter().all(|b| b.is_empty() || b.pass),
+                StickMode::Radial => c.radial.iter().all(|b| b.is_empty() || b.pass),
                 _ => false,
             };
             if unbound {
@@ -1172,6 +1172,28 @@ mod tests {
         }
         assert!(seen.iter().any(|x| *x) && seen.iter().any(|x| !*x), "unbound turbo pulses: {seen:?}");
         assert!(mux.sink.log.iter().all(|e| e.ends_with("66")), "turbo with no action sends no keys: {:?}", mux.sink.log);
+    }
+
+    #[test]
+    fn a_rebind_can_send_its_own_button_too() {
+        let mut p = profile_with(Btn::A, Binding { pass: true, ..key(0x4F) });
+        p.sets[0].buttons.insert(Btn::B, key(0x42));
+        p.sets[0].triggers[0].binding = Binding { pass: true, ..key(0x51) };
+        p.sets[0].triggers[1].binding = key(0x45);
+        let mut rt = PadRuntime::default();
+        let mut mux = Mux::new(Rec::default());
+        let mut s = PadSnapshot::default();
+        s.buttons[0] = true;
+        s.buttons[1] = true;
+        s.triggers = [1.0, 1.0];
+        rt.tick(&s, &p, 0.0, 0.004, &mut mux);
+        assert!(rt.virt.buttons[0], "the button is still pressed on the virtual pad");
+        assert!(!rt.virt.buttons[1], "a rebind without the setting keeps its button back");
+        assert_eq!(rt.virt.triggers, [1.0, 0.0], "the same for triggers");
+        assert!(mux.sink.log.contains(&"+79".to_string()), "and the key is pressed as well: {:?}", mux.sink.log);
+        s.buttons[0] = false;
+        rt.tick(&s, &p, 0.01, 0.004, &mut mux);
+        assert!(!rt.virt.buttons[0], "let go, it lets go");
     }
 
     #[test]

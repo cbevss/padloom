@@ -55,6 +55,51 @@ fn foreground_path() -> Option<String> {
     }
 }
 
+/// The program a process runs, by its full path.
+fn path_of_pid(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        (ok != 0 && len > 0 && len as usize <= buf.len()).then(|| OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned())
+    }
+}
+
+/// The window of a running game: the biggest one showing that belongs to a game's program.
+/// It need not be in front.
+pub fn game_window() -> Option<isize> {
+    unsafe extern "system" fn each(hwnd: HWND, best: LPARAM) -> BOOL {
+        unsafe {
+            let best = &mut *(best as *mut (i64, isize));
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == GetCurrentProcessId() {
+                return 1;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut r);
+            let size = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+            if size > best.0 && size >= 320 * 200 && path_of_pid(pid).is_some_and(|p| game_from_path(&p).is_some()) {
+                *best = (size, hwnd as isize);
+            }
+            1
+        }
+    }
+    let mut best = (0i64, 0isize);
+    unsafe {
+        EnumWindows(Some(each), &mut best as *mut (i64, isize) as LPARAM);
+    }
+    (best.1 != 0).then_some(best.1)
+}
+
 fn process_elevated(h: windows_sys::Win32::Foundation::HANDLE) -> bool {
     use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows_sys::Win32::System::Threading::OpenProcessToken;

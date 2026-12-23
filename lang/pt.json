@@ -1828,5 +1828,14 @@
 "Pontuação",
 "{} mortes",
 "{} assistências",
-"{} min"
+"{} min",
+"Enviar o botão também",
+"Os jogos recebem esta entrada do controle além daquilo para que foi remapeada. Só importa com o controle virtual ligado: sem ele, os jogos veem o controle real de qualquer forma",
+"botão também",
+"Os jogos veem um controle virtual. Botões sem atribuição passam direto, assim como os remapeamentos que também enviam o botão, e o turbo em um botão sem atribuição repete esse botão",
+"Role sobre a imagem para aproximar e afastar. Segure o botão direito do mouse para movê-la.",
+"O Rocket League já está configurado: o Padloom sabe onde ficam o placar e o relógio em uma tela 16:9. Se ler errado, tire uma imagem e mude onde eles ficam.",
+"{pictured}: o Padloom já sabe onde ficam o placar e o relógio.",
+"Mudar onde ficam",
+"Clique, mude para o jogo e deixe o placar à mostra. A imagem é só do jogo, não importa o que mais esteja aberto por cima."
 ]

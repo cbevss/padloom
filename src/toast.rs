@@ -55,13 +55,40 @@ impl Art {
     }
 }
 
+/// The card after a match, in the Tracker tab's look: the result and score over a wash of the
+/// result's colour, the rank and its badge at the right, two rows of figures, and tags.
+/// Colours are red, green, blue.
+#[derive(Clone, Default)]
+pub struct Card {
+    pub accent: [u8; 3],
+    pub outcome: String,
+    pub score: String,
+    pub map: String,
+    pub playlist: String,
+    pub rank: String,
+    pub rank_colour: [u8; 3],
+    pub points: String,
+    pub change: String,
+    pub change_colour: [u8; 3],
+    /// What each figure is, the figure, and its colour; drawn five to a row.
+    pub figures: Vec<(String, String, [u8; 3])>,
+    pub tags: Vec<(String, [u8; 3])>,
+    pub credit: String,
+    pub art: Option<Art>,
+}
+
+impl Card {
+    /// Everything the card says, to tell one card from the next.
+    fn words(&self) -> String {
+        let figures: Vec<&str> = self.figures.iter().map(|f| f.1.as_str()).collect();
+        format!("{} {} {} {} {} {} {}", self.outcome, self.score, self.map, self.rank, self.points, self.change, figures.join(" "))
+    }
+}
+
 struct Note {
     text: String,
-    /// A card's picture, set at its right.
-    art: Option<std::sync::Arc<Art>>,
-    /// A card's lines; a plain note has none.
-    lines: Vec<Line>,
-    accent: [u8; 3],
+    /// The after-match card, when this is one; a plain note has none.
+    card: Option<std::sync::Arc<Card>>,
     /// When it was first asked for (it fades in from here) and when it should be gone.
     since: Instant,
     until: Instant,
@@ -88,7 +115,7 @@ fn put(text: &str, stay: Duration) {
     let mut note = lock();
     // The same words again keep the banner up instead of fading it in afresh.
     let since = note.as_ref().filter(|n| n.text == text && n.until > now).map_or(now, |n| n.since);
-    *note = Some(Note { text: text.to_string(), art: None, lines: Vec::new(), accent: ACCENT, since, until: now + stay });
+    *note = Some(Note { text: text.to_string(), card: None, since, until: now + stay });
     drop(note);
     start();
 }
@@ -101,15 +128,11 @@ fn start() {
     }
 }
 
-/// Shows a card of several lines in the top right corner, with its own colour down the edge.
-/// It has its own setting, so the notes' setting doesn't hide it.
-pub fn card(lines: Vec<Line>, accent: [u8; 3], stay: Duration, art: Option<Art>) {
-    if lines.is_empty() {
-        return;
-    }
+/// Shows the after-match card in the top right corner. It has its own setting, so the notes'
+/// setting doesn't hide it.
+pub fn card(card: Card, stay: Duration) {
     let now = Instant::now();
-    let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-    *lock() = Some(Note { text, art: art.map(std::sync::Arc::new), lines, accent, since: now, until: now + stay });
+    *lock() = Some(Note { text: card.words(), card: Some(std::sync::Arc::new(card)), since: now, until: now + stay });
     start();
 }
 
@@ -126,11 +149,11 @@ pub fn hold(text: &str) {
 /// The banner as a picture: width, height, and its dots as blue, green, red and how solid, each
 /// colour already scaled by how solid it is (what Windows wants for a see-through window).
 pub fn render(text: &str, scale: f32) -> (i32, i32, Vec<u8>) {
-    render_lines(&[Line { text: text.to_string(), size: 15.0, colour: [0xF2, 0xF2, 0xF2], strong: true }], ACCENT, scale, None)
+    render_lines(&[Line { text: text.to_string(), size: 15.0, colour: [0xF2, 0xF2, 0xF2], strong: true }], ACCENT, scale)
 }
 
 /// A card of lines as a picture, in the same form as `render`.
-pub fn render_lines(lines: &[Line], accent: [u8; 3], scale: f32, art: Option<&Art>) -> (i32, i32, Vec<u8>) {
+pub fn render_lines(lines: &[Line], accent: [u8; 3], scale: f32) -> (i32, i32, Vec<u8>) {
     let px = |v: f32| (v * scale).round() as i32;
     let many = lines.len() > 1;
     unsafe {
@@ -153,11 +176,8 @@ pub fn render_lines(lines: &[Line], accent: [u8; 3], scale: f32, art: Option<&Ar
             sizes.push((size.right, size.bottom));
         }
         let (pad_x, pad_y, bar, gap) = (px(16.0), px(if many { 14.0 } else { 10.0 }), px(if many { 5.0 } else { 4.0 }), px(5.0));
-        // A picture stands at the right, as tall as the card allows up to a fair size.
         let text_h = sizes.iter().map(|s| s.1).sum::<i32>() + gap * (lines.len() as i32 - 1);
-        let art = art.map(|a| a.sized(text_h.min(px(120.0)).max(1) as u32));
-        let art_w = art.as_ref().map_or(0, |a| a.side as i32 + px(14.0));
-        let w = (sizes.iter().map(|s| s.0).max().unwrap_or(0) + pad_x * 2 + bar + px(6.0)).min(px(900.0)) + art_w;
+        let w = (sizes.iter().map(|s| s.0).max().unwrap_or(0) + pad_x * 2 + bar + px(6.0)).min(px(900.0));
         let h = text_h + pad_y * 2;
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..std::mem::zeroed() };
@@ -189,19 +209,6 @@ pub fn render_lines(lines: &[Line], accent: [u8; 3], scale: f32, art: Option<&Ar
                 top += sizes[n].1 + gap;
             }
             GdiFlush();
-            if let Some(a) = &art {
-                let (side, left, top) = (a.side as i32, w - pad_x - a.side as i32, (h - a.side as i32) / 2);
-                for y in 0..side.min(h - top) {
-                    for x in 0..side {
-                        let (s, d) = (((y * side + x) * 4) as usize, (((top + y) * w + left + x) * 4) as usize);
-                        let clear = 255 - a.dots[s + 3] as u32;
-                        // The card's dots are blue, green, red; the picture's red, green, blue.
-                        for k in 0..3 {
-                            dots[d + k] = (a.dots[s + 2 - k] as u32 + dots[d + k] as u32 * clear / 255).min(255) as u8;
-                        }
-                    }
-                }
-            }
             // Round the corners: each dot is as solid as it is inside the rounded shape.
             let r = px(9.0) as f32;
             for y in 0..h {
@@ -264,6 +271,153 @@ fn screen() -> (RECT, f32) {
     }
 }
 
+/// The after-match card as a picture, in the same form as `render`.
+pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
+    const PANEL: [u8; 3] = [0x11, 0x16, 0x21];
+    const HAIR: [u8; 3] = [0x26, 0x2F, 0x42];
+    const TEXT: [u8; 3] = [0xEE, 0xF2, 0xF8];
+    const MUTED: [u8; 3] = [0x98, 0xA5, 0xBA];
+    let px = |v: f32| (v * scale).round() as i32;
+    let (w, pad, bar, head) = (px(452.0), px(18.0), px(4.0), px(86.0));
+    let rows = card.figures.chunks(5).count() as i32;
+    let tags_h = if card.tags.is_empty() { 0 } else { px(30.0) };
+    let h = head + px(8.0) + rows * px(50.0) + tags_h + px(32.0);
+    let mix = |a: [u8; 3], b: [u8; 3], t: f32| [0, 1, 2].map(|k| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t) as u8);
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..std::mem::zeroed() };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        if !bmp.is_null() && !bits.is_null() {
+            let old_bmp = SelectObject(dc, bmp);
+            let dots = std::slice::from_raw_parts_mut(bits as *mut u8, out.len());
+            // The slate, its top washed with the result's colour from the left, a hairline under
+            // that, and the result's colour down the left edge. Dots are blue, green, red.
+            for y in 0..h {
+                for x in 0..w {
+                    let c = if x < bar {
+                        card.accent
+                    } else if y < head {
+                        mix(PANEL, card.accent, 0.36 * (1.0 - x as f32 / w as f32).powf(1.4) + 0.03)
+                    } else if y == head {
+                        HAIR
+                    } else {
+                        PANEL
+                    };
+                    let i = ((y * w + x) * 4) as usize;
+                    dots[i..i + 3].copy_from_slice(&[c[2], c[1], c[0]]);
+                }
+            }
+            SetBkMode(dc, 1);
+            // Writes words at a place, or only measures them; says how wide they are.
+            let words = |text: &str, size: f32, strong: bool, colour: [u8; 3], left: i32, top: i32, right: i32, flags: u32, draw: bool| -> i32 {
+                let wide: Vec<u16> = text.encode_utf16().collect();
+                let face: Vec<u16> = if strong { "Segoe UI Semibold\0" } else { "Segoe UI\0" }.encode_utf16().collect();
+                let font = CreateFontW(-px(size), 0, 0, 0, if strong { 600 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+                let old = SelectObject(dc, font);
+                let mut size = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                if draw && right > left {
+                    SetTextColor(dc, colour[0] as u32 | (colour[1] as u32) << 8 | (colour[2] as u32) << 16);
+                    let mut at = RECT { left, top, right, bottom: top + size.bottom };
+                    DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut at, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | flags);
+                }
+                SelectObject(dc, old);
+                DeleteObject(font);
+                size.right
+            };
+            let left = bar + pad;
+            // The tags' backs go down before any words are written on them.
+            let mut tags = Vec::new();
+            let mut x = left;
+            let tags_top = head + px(8.0) + rows * px(50.0) + px(2.0);
+            for (text, colour) in &card.tags {
+                let wide = words(text, 11.5, true, *colour, 0, 0, 0, 0, false) + px(14.0);
+                for y in tags_top..(tags_top + px(20.0)).min(h) {
+                    for xx in x..(x + wide).min(w) {
+                        // Its corners are cut, a dot or two, so it reads as a tag.
+                        let (ex, ey) = ((xx - x).min(x + wide - 1 - xx), (y - tags_top).min(tags_top + px(20.0) - 1 - y));
+                        if ex + ey < px(2.0) {
+                            continue;
+                        }
+                        let i = ((y * w + xx) * 4) as usize;
+                        let c = mix(PANEL, *colour, 0.2);
+                        dots[i..i + 3].copy_from_slice(&[c[2], c[1], c[0]]);
+                    }
+                }
+                tags.push((text, *colour, x));
+                x += wide + px(6.0);
+            }
+            // The result and score at the left, the map beside them.
+            let art = card.art.as_ref().map(|a| a.sized(px(62.0).max(1) as u32));
+            let art_left = w - pad - art.as_ref().map_or(0, |a| a.side as i32 + px(10.0));
+            words(&card.outcome, 12.5, true, card.accent, left, px(11.0), w / 2, 0, true);
+            let score = words(&card.score, 31.0, true, TEXT, left, px(28.0), w / 2, 0, true);
+            let rank_wide = [(&card.change, 18.0), (&card.rank, 13.0), (&card.points, 12.0)].iter().map(|(t, s)| words(t, *s, true, TEXT, 0, 0, 0, 0, false)).max().unwrap_or(0);
+            let map_right = art_left - rank_wide - px(12.0);
+            words(&card.map, 15.5, true, TEXT, left + score + px(14.0), px(34.0), map_right, 0, true);
+            words(&card.playlist, 12.0, false, MUTED, left + score + px(14.0), px(56.0), map_right, 0, true);
+            // The rank at the right, beside its badge: what the match gave, the rank, its points.
+            words(&card.change, 18.0, true, card.change_colour, map_right, px(13.0), art_left, DT_RIGHT, true);
+            words(&card.rank, 13.0, true, card.rank_colour, map_right, px(40.0), art_left, DT_RIGHT, true);
+            words(&card.points, 12.0, false, MUTED, map_right, px(59.0), art_left, DT_RIGHT, true);
+            // The figures, five to a row.
+            let cell = (w - left - pad) / 5;
+            for (n, (label, value, colour)) in card.figures.iter().enumerate() {
+                let (cx, cy) = (left + cell * (n as i32 % 5), head + px(12.0) + px(50.0) * (n as i32 / 5));
+                words(label, 11.0, false, MUTED, cx, cy, cx + cell - px(6.0), 0, true);
+                words(value, 19.0, true, *colour, cx, cy + px(15.0), cx + cell - px(6.0), 0, true);
+            }
+            for (text, colour, x) in tags {
+                words(text, 11.5, true, colour, x + px(7.0), tags_top + px(2.0), w, 0, true);
+            }
+            words(&card.credit, 12.0, false, MUTED, left, h - px(26.0), w - pad, 0, true);
+            GdiFlush();
+            if let Some(a) = &art {
+                let (side, left, top) = (a.side as i32, w - pad - a.side as i32, (head - a.side as i32) / 2);
+                for y in 0..side.min(h - top) {
+                    for x in 0..side {
+                        let (s, d) = (((y * side + x) * 4) as usize, (((top + y) * w + left + x) * 4) as usize);
+                        let clear = 255 - a.dots[s + 3] as u32;
+                        // The card's dots are blue, green, red; the picture's red, green, blue.
+                        for k in 0..3 {
+                            dots[d + k] = (a.dots[s + 2 - k] as u32 + dots[d + k] as u32 * clear / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
+            // Rounded corners and a hairline round the rim: each dot is as solid as it is
+            // inside the rounded shape, and takes the rim's colour at its very edge.
+            let r = px(12.0) as f32;
+            let rim = mix(HAIR, card.accent, 0.4);
+            for y in 0..h {
+                for x in 0..w {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let dx = (r - fx).max(fx - (w as f32 - r)).max(0.0);
+                    let dy = (r - fy).max(fy - (h as f32 - r)).max(0.0);
+                    let inside = r - (dx * dx + dy * dy).sqrt();
+                    let a = (inside + 0.5).clamp(0.0, 1.0);
+                    let edge = (1.6 * scale.max(1.0) - inside).clamp(0.0, 1.0) * if x < bar { 0.0 } else { 1.0 };
+                    let i = ((y * w + x) * 4) as usize;
+                    for k in 0..3 {
+                        let c = dots[i + k] as f32 + (rim[2 - k] as f32 - dots[i + k] as f32) * edge;
+                        out[i + k] = (c * a) as u8;
+                    }
+                    out[i + 3] = (255.0 * a) as u8;
+                }
+            }
+            SelectObject(dc, old_bmp);
+            DeleteObject(bmp);
+        }
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        (w, h, out)
+    }
+}
+
 fn run() {
     unsafe {
         let class: Vec<u16> = "PadloomNote\0".encode_utf16().collect();
@@ -280,9 +434,9 @@ fn run() {
                 DispatchMessageW(&msg);
             }
             let now = Instant::now();
-            let showing = lock().as_ref().filter(|n| n.until > now).map(|n| (n.text.clone(), n.lines.clone(), n.art.clone(), n.accent, n.since, n.until));
+            let showing = lock().as_ref().filter(|n| n.until > now).map(|n| (n.text.clone(), n.card.clone(), n.since, n.until));
             match showing {
-                Some((text, lines, art, accent, since, until)) => {
+                Some((text, card, since, until)) => {
                     quiet_since = now;
                     // It fades in quickly and out a little slower.
                     let come = (now.duration_since(since).as_secs_f32() / 0.12).min(1.0);
@@ -291,7 +445,10 @@ fn run() {
                     let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 1 };
                     if text != drawn {
                         let (area, scale) = screen();
-                        let (w, h, dots) = if lines.is_empty() { render(&text, scale) } else { render_lines(&lines, accent, scale, art.as_deref()) };
+                        let (w, h, dots) = match &card {
+                            Some(card) => render_card(card, scale),
+                            None => render(&text, scale),
+                        };
                         let screen_dc = GetDC(std::ptr::null_mut());
                         let dc = CreateCompatibleDC(screen_dc);
                         let mut info: BITMAPINFO = std::mem::zeroed();
@@ -302,7 +459,7 @@ fn run() {
                             std::ptr::copy_nonoverlapping(dots.as_ptr(), bits as *mut u8, dots.len());
                             let old = SelectObject(dc, bmp);
                             // A note sits top centre; a card keeps out of the way in the top right corner.
-                            let x = if lines.is_empty() { (area.left + area.right - w) / 2 } else { area.right - w - (24.0 * scale) as i32 };
+                            let x = if card.is_none() { (area.left + area.right - w) / 2 } else { area.right - w - (24.0 * scale) as i32 };
                             let at = POINT { x, y: area.top + (28.0 * scale) as i32 };
                             let (sz, zero) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
                             UpdateLayeredWindow(hwnd, screen_dc, &at, &sz, dc, &zero, 0, &blend, ULW_ALPHA);

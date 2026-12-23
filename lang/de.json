@@ -1828,5 +1828,14 @@
 "Punkte",
 "{} Tode",
 "{} Assists",
-"{} min"
+"{} min",
+"Taste auch senden",
+"Spiele erhalten diese Controller-Eingabe zusätzlich zu dem, was ihr zugewiesen ist. Nur mit eingeschaltetem virtuellem Controller von Bedeutung: Ohne ihn sehen Spiele den echten Controller ohnehin",
+"Taste auch",
+"Spiele sehen einen virtuellen Controller. Nicht belegte Tasten werden durchgereicht, ebenso Belegungen, die die Taste auch senden, und Turbo auf einer nicht belegten Taste wiederholt diese Taste",
+"Über dem Bild scrollen, um hinein- und herauszuzoomen. Rechte Maustaste halten, um es zu verschieben.",
+"Rocket League ist bereits eingerichtet: Padloom weiß, wo Spielstand und Uhr auf einem 16:9-Bildschirm stehen. Wenn es sie falsch liest, nimm ein Bild auf und ändere, wo sie stehen.",
+"{pictured}: Padloom weiß bereits, wo Spielstand und Uhr stehen.",
+"Position ändern",
+"Klicken, zum Spiel wechseln und den Spielstand anzeigen lassen. Das Bild zeigt nur das Spiel, egal was sonst darüber geöffnet ist."
 ]

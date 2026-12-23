@@ -68,14 +68,19 @@ struct Pick {
     tex: Option<(u64, egui::TextureHandle)>,
     /// The box being drawn: your score, their score, or the clock.
     which: usize,
-    zoom: u8,
-    /// The picture, zoom and box the view was last moved to show.
-    shown: Option<(u64, u8, usize)>,
+    /// How far in the picture is zoomed (1 shows all of it), and the corner of the part showing,
+    /// as shares of the picture.
+    zoom: f32,
+    corner: [f32; 2],
+    /// The picture the zoom belongs to: a new picture starts whole again.
+    shown: Option<u64>,
     /// Where the box being drawn began, as shares of the picture.
     from: Option<[f32; 2]>,
+    /// The boxes of a game Padloom already knows were asked for, to change them.
+    alter: bool,
 }
 
-static PICK: std::sync::Mutex<Pick> = std::sync::Mutex::new(Pick { tex: None, which: 0, zoom: 2, shown: None, from: None });
+static PICK: std::sync::Mutex<Pick> = std::sync::Mutex::new(Pick { tex: None, which: 0, zoom: 1.0, corner: [0.0, 0.0], shown: None, from: None, alter: false });
 
 /// A wait between looks as people say it: "1.5 s", "45 s", "2 min", "2 min 30 s".
 fn every_text(secs: f32) -> String {
@@ -131,8 +136,26 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     ui.add_space(6.0);
     ui.label(rt("Read the score off the screen").color(pal().text));
     note(ui, "For every other game. Show Padloom where the game puts each team's number, and its clock if you want that too, and it reads them there while the game is in front. It only looks at those spots of the screen: the game isn't touched, and nothing is saved or sent.".into(), pal().faint);
+    note(ui, "Rocket League is set up already: Padloom knows where its score and clock are on a 16:9 screen. If it reads them wrong, take a picture and change where they are.".into(), pal().faint);
     if let Some(why) = screenscore::trouble() {
         note(ui, why, pal().danger);
+    }
+    // A game Padloom knows needs no picture and no boxes, so neither is shown: a button asks
+    // for them, to change where its score and clock are read.
+    let known = game.filter(|g| !snapshot && ScoreAreas::built_in(g).is_some() && !d.score_areas.iter().any(|a| a.game == *g && a.any_set()));
+    let asked = PICK.lock().unwrap_or_else(|e| e.into_inner()).alter;
+    if let (Some(pictured), false) = (known, asked) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(rt(tf!("{pictured}: Padloom already knows where the score and clock are.")).color(pal().text));
+            if ui.add(ghost_button("Change where they are")).clicked() {
+                PICK.lock().unwrap_or_else(|e| e.into_inner()).alter = true;
+                // A picture from before is not this game as it is now: a new one is asked for.
+                screenscore::forget_still();
+            }
+        });
+        screen_score_timing(ui, d, game, snapshot);
+        return;
     }
     ui.add_space(4.0);
     let left = screenscore::picture_in();
@@ -141,11 +164,24 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
         if ui.add_enabled(left.is_none() && !snapshot, primary_button(&text)).clicked() {
             screenscore::take_picture_in(std::time::Duration::from_secs(5));
         }
-        ui.label(rt("Click, switch to the game, and have the score showing.").size(11.5).color(pal().faint));
+        ui.label(rt("Click, switch to the game, and have the score showing. The picture is of the game alone, whatever else is open over it.").size(11.5).color(pal().faint));
     });
     if left.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
+    // The picture comes before the rows that only show once a game's boxes are drawn, so a box
+    // being drawn never moves the picture under the mouse.
+    score_picture(ui, d, snapshot);
+    screen_score_timing(ui, d, game, snapshot);
+}
+
+/// How often each game set up is looked at, and what is being read now.
+fn screen_score_timing(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: Option<&str>, snapshot: bool) {
+    use crate::model::{Area, ScoreAreas};
+    use crate::screenscore;
+    let note = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
+        ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
+    };
     let set: Vec<String> = d.score_areas.iter().filter(|a| a.mine.is_set() && a.theirs.is_set()).map(|a| a.game.clone()).collect();
     // How often each game set up is looked at: a fast game every couple of seconds, a slow one
     // far less often.
@@ -166,6 +202,15 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     } else if let Some(g) = game.filter(|g| set.iter().any(|s| s == g)) {
         note(ui, tf!("Nothing read from {g} yet. It reads while the game is in front and the score is showing, and waits to see the same numbers twice."), pal().faint);
     }
+}
+
+/// The picture of the game and the boxes drawn on it.
+fn score_picture(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, snapshot: bool) {
+    use crate::model::{Area, ScoreAreas};
+    use crate::screenscore;
+    let note = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
+        ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
+    };
     let Some(still) = screenscore::still() else { return };
     let Some(pictured) = still.game.clone() else {
         note(ui, "No game was running when that picture was taken. Start the game and take it again.".into(), pal().danger);
@@ -183,6 +228,12 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
             d.score_areas.len() - 1
         }
     };
+    // A game Padloom knows starts with its boxes drawn where Padloom has them, to move.
+    if !d.score_areas[at].any_set() {
+        if let Some(known) = ScoreAreas::built_in(&pictured) {
+            d.score_areas[at] = ScoreAreas { every_secs: d.score_areas[at].every_secs, ..known };
+        }
+    }
     let Some(tex) = pick.tex.as_ref().map(|t| t.1.id()) else { return };
     let slot = d.score_areas[at].clone();
     let areas = [slot.mine, slot.theirs, slot.clock];
@@ -233,23 +284,25 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
             }
         }
     });
+    // What to make of the reading is said under the picture: it comes and goes as a box is drawn.
+    let mut verdict = None;
     if let Some(r) = read {
         let scores = areas[0].is_set() && areas[1].is_set();
         if scores && r.score.iter().all(|n| n.is_some()) && (!areas[2].is_set() || r.clock.is_some()) {
-            note(ui, "If those are what the picture shows, you're done.".into(), pal().teal);
+            verdict = Some(("If those are what the picture shows, you're done.", pal().teal));
         } else if areas.iter().zip([r.score[0].is_some(), r.score[1].is_some(), r.clock.is_some()]).any(|(a, got)| a.is_set() && !got) {
-            note(ui, "Where nothing is found, draw the box again with a little room all round and nothing else inside it. Some scoreboards' lettering Windows cannot read at all.".into(), pal().face_y);
+            verdict = Some(("Where nothing is found, draw the box again with a little room all round and nothing else inside it. Some scoreboards' lettering Windows cannot read at all.", pal().face_y));
         }
     } else if areas.iter().any(|a| a.is_set()) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(rt("Size").color(pal().muted));
-        segmented(ui, &mut pick.zoom, &[(1, "Fit"), (2, "2×"), (4, "4×")]);
+        ui.label(rt("Scroll over the picture to zoom in and out. Hold the right mouse button to move it.").size(11.5).color(pal().faint));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(ghost_button("Forget this game's boxes")).clicked() {
                 d.score_areas[at] = ScoreAreas { game: pictured.clone(), ..Default::default() };
+                pick.alter = false;
             }
             let which = pick.which;
             if ui.add_enabled(areas[which].is_set(), ghost_button("Clear this box")).clicked() {
@@ -260,30 +313,43 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     });
     note(ui, "Keep each box inside the number's own panel. If the clock grows into the score in overtime, keep that side of the score's box close to the digit: what the edge of a box cuts through is left out. If the picture is black, set the game to borderless or windowed and take it again.".into(), pal().faint);
     ui.add_space(4.0);
-    let view = vec2(ui.available_width(), 420.0);
-    let wide = view.x * pick.zoom as f32;
+    // The whole picture, as wide as the page. The wheel zooms on the spot under the mouse, and
+    // the right button moves the picture about; the left one draws.
+    let wide = ui.available_width();
     let size = vec2(wide, wide * still.shot.h as f32 / still.shot.w.max(1) as f32);
-    let mut scroll = egui::ScrollArea::both().id_salt("score-picture").max_height(view.y).drag_to_scroll(false);
-    // The view moves to the box picked, when the picture, the zoom or the pick changes.
-    let showing = (still.id, pick.zoom, pick.which);
-    if pick.shown != Some(showing) {
-        pick.shown = Some(showing);
-        let a = areas[pick.which];
-        let a = if a.is_set() { Some(a) } else { areas.iter().copied().find(|a| a.is_set()) };
-        if let Some(a) = a {
-            scroll = scroll.scroll_offset(vec2(((a.x + a.w / 2.0) * size.x - view.x / 2.0).max(0.0), ((a.y + a.h / 2.0) * size.y - view.y / 2.0).max(0.0)));
-        }
+    if pick.shown != Some(still.id) {
+        pick.shown = Some(still.id);
+        pick.zoom = 1.0;
+        pick.corner = [0.0, 0.0];
     }
-    scroll.show(ui, |ui| {
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
+    {
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        let over = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+        let turned = if over.is_some() { ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y) } else { 0.0 };
+        if let (Some(at), true) = (over, turned != 0.0) {
+            // The spot under the mouse stays under it.
+            let spot = [(at.x - rect.left()) / rect.width(), (at.y - rect.top()) / rect.height()];
+            let held = [pick.corner[0] + spot[0] / pick.zoom, pick.corner[1] + spot[1] / pick.zoom];
+            pick.zoom = (pick.zoom * (turned / 240.0).exp()).clamp(1.0, 12.0);
+            pick.corner = [held[0] - spot[0] / pick.zoom, held[1] - spot[1] / pick.zoom];
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            let moved = resp.drag_delta();
+            pick.corner = [pick.corner[0] - moved.x / rect.width() / pick.zoom, pick.corner[1] - moved.y / rect.height() / pick.zoom];
+        }
+        let room = 1.0 - 1.0 / pick.zoom;
+        pick.corner = [pick.corner[0].clamp(0.0, room), pick.corner[1].clamp(0.0, room)];
+        let (zoom, corner) = (pick.zoom, pick.corner);
         let p = ui.painter_at(rect);
-        p.image(tex, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-        let share = |pos: egui::Pos2| [((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0)];
-        if resp.drag_started() {
+        p.rect_filled(rect, Rounding::same(4.0), egui::Color32::from_rgb(8, 9, 12));
+        p.image(tex, rect, egui::Rect::from_min_size(egui::pos2(corner[0], corner[1]), vec2(1.0 / zoom, 1.0 / zoom)), egui::Color32::WHITE);
+        let share = |pos: egui::Pos2| [(corner[0] + (pos.x - rect.left()) / rect.width() / zoom).clamp(0.0, 1.0), (corner[1] + (pos.y - rect.top()) / rect.height() / zoom).clamp(0.0, 1.0)];
+        let drawing = resp.dragged_by(egui::PointerButton::Primary) || (resp.drag_stopped() && pick.from.is_some());
+        if resp.drag_started_by(egui::PointerButton::Primary) {
             pick.from = resp.interact_pointer_pos().map(share);
         }
         if let (Some(a), Some(b)) = (pick.from, resp.interact_pointer_pos().map(share)) {
-            if resp.dragged() || resp.drag_stopped() {
+            if drawing {
                 let area = Area { x: a[0].min(b[0]), y: a[1].min(b[1]), w: (a[0] - b[0]).abs(), h: (a[1] - b[1]).abs() };
                 let slot = &mut d.score_areas[at];
                 *[&mut slot.mine, &mut slot.theirs, &mut slot.clock][pick.which] = area;
@@ -296,12 +362,16 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
         for (k, (area, name)) in [(slot.mine, "You"), (slot.theirs, "Them"), (slot.clock, "Clock")].into_iter().enumerate() {
             if area.is_set() {
                 let col = kinds[k].1;
-                let r = egui::Rect::from_min_size(rect.min + vec2(area.x * rect.width(), area.y * rect.height()), vec2(area.w * rect.width(), area.h * rect.height()));
+                let r = egui::Rect::from_min_size(rect.min + vec2((area.x - corner[0]) * zoom * rect.width(), (area.y - corner[1]) * zoom * rect.height()), vec2(area.w * zoom * rect.width(), area.h * zoom * rect.height()));
                 p.rect_stroke(r, Rounding::same(2.0), Stroke::new(if pick.which == k { 2.5_f32 } else { 1.5 }, col));
                 p.text(r.left_top() - vec2(0.0, 2.0), egui::Align2::LEFT_BOTTOM, ts(name), egui::FontId::new(12.0, semibold()), col);
             }
         }
-    });
+    }
+    if let Some((text, col)) = verdict {
+        note(ui, text.into(), col);
+    }
+    ui.add_space(6.0);
 }
 
 /// How the status will look on Discord, near enough: the title, the picture, the lines, the
@@ -423,7 +493,7 @@ impl App {
         // The game's own score, where it gives one, comes before the one read off the screen.
         crate::livescore::sync(cfg.discord.enabled && cfg.discord.live_score, game.as_deref());
         let wanted = cfg.discord.enabled && cfg.discord.show_score;
-        crate::screenscore::sync(game.as_deref().filter(|_| wanted).and_then(|g| cfg.discord.score_areas.iter().find(|a| a.game == g).cloned()));
+        crate::screenscore::sync(game.as_deref().filter(|_| wanted).and_then(|g| crate::model::ScoreAreas::for_game(&cfg.discord.score_areas, g)));
         let score = crate::livescore::current().or_else(crate::screenscore::current);
         // The clock moves every second and Discord takes only so many changes: the one shown
         // is renewed every few seconds.

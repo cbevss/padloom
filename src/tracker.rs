@@ -244,13 +244,15 @@ pub fn count(v: f64) -> String {
     if v < 0.0 { format!("-{out}") } else { out }
 }
 
-/// The card for one match of a player's list: its lines and the colour of its edge.
-pub fn card_lines(config: Option<&Value>, m: &Value) -> (Vec<crate::toast::Line>, [u8; 3]) {
-    use crate::toast::Line;
-    const TEXT: [u8; 3] = [0xF2, 0xF2, 0xF2];
-    const MUTED: [u8; 3] = [0xA6, 0xA6, 0xB4];
-    const GOOD: [u8; 3] = [0x3D, 0xDC, 0xA4];
-    const BAD: [u8; 3] = [0xFF, 0x6B, 0x6B];
+/// The card for one match of a player's list, in the Tracker tab's colours.
+pub fn card_of(config: Option<&Value>, m: &Value) -> crate::toast::Card {
+    use crate::lang::tr;
+    const TEXT: [u8; 3] = [0xEE, 0xF2, 0xF8];
+    const MUTED: [u8; 3] = [0x98, 0xA5, 0xBA];
+    const GOOD: [u8; 3] = [0x35, 0xD6, 0x9B];
+    const BAD: [u8; 3] = [0xFF, 0x5E, 0x6E];
+    const GOLD: [u8; 3] = [0xFF, 0xC4, 0x4D];
+    const BLUE: [u8; 3] = [0x3D, 0xB4, 0xFF];
     let me = &m["player_summary"];
     let g = |k: &str| n(&me[k]);
     let outcome = me["outcome"].as_str().unwrap_or("");
@@ -260,28 +262,52 @@ pub fn card_lines(config: Option<&Value>, m: &Value) -> (Vec<crate::toast::Line>
         _ => MUTED,
     };
     let team = (me["team"].as_u64().unwrap_or(0) as usize).min(1);
-    let line = |text: String, size: f32, colour: [u8; 3], strong: bool| Line { text, size, colour, strong };
-    let mut lines = vec![
-        line(format!("{}  {} \u{2013} {}", name(config, "profile_match_outcomes", outcome).to_uppercase(), n(&m["scores"][team]), n(&m["scores"][1 - team])), 22.0, accent, true),
-        line(format!("{}  \u{00B7}  {}", name(config, "maps", m["map"].as_str().unwrap_or("")), name(config, "playlists", m["playlist"].as_str().unwrap_or(""))), 13.0, MUTED, false),
-    ];
+    let mut card = crate::toast::Card {
+        accent,
+        outcome: name(config, "profile_match_outcomes", outcome).to_uppercase(),
+        score: format!("{} \u{2013} {}", n(&m["scores"][team]), n(&m["scores"][1 - team])),
+        map: name(config, "maps", m["map"].as_str().unwrap_or("")),
+        playlist: name(config, "playlists", m["playlist"].as_str().unwrap_or("")),
+        credit: tf!("Powered by stats.cc"),
+        art: card_art(m),
+        ..Default::default()
+    };
     if let Some(s) = ["ranked_session", "ranked_solo_session", "legend_session"].iter().map(|k| &m[*k]).find(|s| s.is_object()) {
         let rank = s["rank"].as_str().unwrap_or("");
-        let delta = n(&s["rank_points_delta"]);
-        let change = if delta > 0.0 { format!("+{}", count(delta)) } else { count(delta) };
-        lines.push(line(tf!("{}   {} RP", name(config, "ranks", rank), count(n(&s["rank_points"]))), 17.0, rank_colour(config, rank).unwrap_or(TEXT), true));
-        lines.push(line(tf!("{} RP this match", change), 14.0, if delta >= 0.0 { GOOD } else { BAD }, true));
+        let (delta, points) = (n(&s["rank_points_delta"]), n(&s["rank_points"]));
+        card.rank = name(config, "ranks", rank);
+        card.rank_colour = rank_colour(config, rank).unwrap_or(TEXT);
+        card.points = format!("{} RP", count(points));
+        // A season's first ranked match "gives" every point the player is placed with: no gain.
+        if delta != points || points == 0.0 {
+            card.change = format!("{} RP", if delta > 0.0 { format!("+{}", count(delta)) } else { count(delta) });
+            card.change_colour = if delta >= 0.0 { GOOD } else { BAD };
+        }
     }
-    lines.push(line(tf!("{} kills, {} deaths, {} assists, {:.0}% headshots", count(g("kills")), count(g("deaths")), count(g("assists")), share(g("headshots"), g("kills"))), 14.0, TEXT, false));
+    let kd = ratio(g("kills"), g("deaths"));
     let clutches: f64 = (1..=5).map(|i| g(&format!("clutch_1v{i}_wins"))).sum();
-    lines.push(line(tf!("First kill in {} rounds, first to die in {}. Survived {} of {}", count(g("opening_kills")), count(g("opening_deaths")), count(g("round_survivals")), count(g("rounds"))), 13.0, MUTED, false));
-    let best = [("kills_5k", "Ace"), ("kills_4k", "4 kills in a round"), ("kills_3k", "3 kills in a round")].iter().find(|(k, _)| g(k) > 0.0).map(|(_, what)| crate::lang::tr(what).to_string());
-    let extra: Vec<String> = [best, (clutches > 0.0).then(|| tf!("{} clutches won", count(clutches))), (g("trades") > 0.0).then(|| tf!("{} trades", count(g("trades"))))].into_iter().flatten().collect();
-    if !extra.is_empty() {
-        lines.push(line(extra.join("  \u{00B7}  "), 13.0, [0xFF, 0xD1, 0x66], true));
+    let figure = |label: &str, value: String, colour: [u8; 3]| (tr(label).to_string(), value, colour);
+    card.figures = vec![
+        figure("Kills", count(g("kills")), TEXT),
+        figure("Deaths", count(g("deaths")), TEXT),
+        figure("Assists", count(g("assists")), TEXT),
+        figure("K/D", format!("{kd:.2}"), if kd >= 1.2 { GOOD } else if kd >= 0.8 { TEXT } else { BAD }),
+        figure("Headshots", format!("{:.0}%", share(g("headshots"), g("kills"))), TEXT),
+        figure("First kills", count(g("opening_kills")), TEXT),
+        figure("Rounds won", format!("{} / {}", count(g("round_wins")), count(g("rounds"))), TEXT),
+        figure("Survived", format!("{} / {}", count(g("round_survivals")), count(g("rounds"))), TEXT),
+        figure("Trades", count(g("trades")), TEXT),
+        figure("Clutches", count(clutches), if clutches > 0.0 { GOLD } else { TEXT }),
+    ];
+    for (key, tag, colour) in [("kills_5k", tr("Ace"), GOLD), ("kills_4k", "4K", GOLD), ("kills_3k", "3K", BLUE)] {
+        if g(key) > 0.0 {
+            card.tags.push((tag.to_string(), colour));
+        }
     }
-    lines.push(line(tf!("Powered by stats.cc"), 12.0, MUTED, false));
-    (lines, accent)
+    if clutches > 0.0 {
+        card.tags.push((tr("Clutch").to_string(), GOOD));
+    }
+    card
 }
 
 /// The picture of the rank a match left the player at, for its card.
@@ -292,8 +318,7 @@ pub fn card_art(m: &Value) -> Option<crate::toast::Art> {
 
 /// Puts the card for a match on screen.
 pub fn show_card(config: Option<&Value>, m: &Value) {
-    let (lines, accent) = card_lines(config, m);
-    crate::toast::card(lines, accent, Duration::from_secs(12), card_art(m));
+    crate::toast::card(card_of(config, m), Duration::from_secs(12));
 }
 
 // ---- reading the answers ----
@@ -442,13 +467,14 @@ mod tests {
             "ranked_session": {"rank": "v7-gold-iv", "rank_points": 2617, "rank_points_delta": 36},
             "player_summary": {"team": 1, "outcome": "win", "kills": 9, "deaths": 5, "assists": 2, "headshots": 3, "rounds": 6, "round_survivals": 2, "kills_3k": 1, "trades": 1}
         });
-        let (lines, accent) = super::card_lines(None, &m);
-        let all = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("|");
+        let card = super::card_of(None, &m);
         // Your own team's score comes first, and the rank is said by name even without the game's lists.
-        assert!(all.contains("WIN  4 \u{2013} 2") && all.contains("Gold IV   2,617 RP") && all.contains("+36 RP"), "{all}");
-        assert!(all.contains("9 kills, 5 deaths, 2 assists, 33% headshots") && all.contains("stats.cc"), "{all}");
-        assert_eq!(accent, [0x3D, 0xDC, 0xA4]);
-        let (w, h, dots) = crate::toast::render_lines(&lines, accent, 1.0, None);
+        assert_eq!((card.outcome.as_str(), card.score.as_str(), card.rank.as_str(), card.points.as_str(), card.change.as_str()), ("WIN", "4 \u{2013} 2", "Gold IV", "2,617 RP", "+36 RP"));
+        let figures: Vec<&str> = card.figures.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(figures, ["9", "5", "2", "1.80", "33%", "0", "0 / 6", "2 / 6", "1", "0"]);
+        assert!(card.credit.contains("stats.cc") && card.tags.iter().any(|t| t.0 == "3K") && card.art.is_some());
+        assert_eq!(card.accent, [0x35, 0xD6, 0x9B]);
+        let (w, h, dots) = crate::toast::render_card(&card, 1.0);
         assert!(w > 200 && h > 120 && dots.len() == (w * h * 4) as usize);
     }
 

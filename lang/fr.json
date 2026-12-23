@@ -1828,5 +1828,14 @@
 "Score",
 "{} morts",
 "{} assistances",
-"{} min"
+"{} min",
+"Envoyer aussi le bouton",
+"Les jeux reçoivent cette entrée de la manette en plus de ce à quoi elle est réattribuée. Ne compte qu'avec la manette virtuelle activée : sans elle, les jeux voient de toute façon la vraie manette",
+"bouton aussi",
+"Les jeux voient une manette virtuelle. Les boutons non attribués passent tels quels, tout comme les réattributions qui envoient aussi le bouton, et le turbo sur un bouton non attribué répète ce bouton",
+"Faites défiler sur l'image pour zoomer et dézoomer. Maintenez le bouton droit de la souris pour la déplacer.",
+"Rocket League est déjà configuré : Padloom sait où se trouvent son score et son chrono sur un écran 16:9. S'il les lit mal, prenez une image et changez leur emplacement.",
+"{pictured} : Padloom sait déjà où se trouvent le score et le chrono.",
+"Changer leur emplacement",
+"Cliquez, passez au jeu et affichez le score. L'image ne montre que le jeu, quoi qu'il y ait d'ouvert par-dessus."
 ]

@@ -1828,5 +1828,14 @@
 "Puntuación",
 "{} muertes",
 "{} asistencias",
-"{} min"
+"{} min",
+"Enviar también el botón",
+"Los juegos reciben esta entrada del mando además de aquello a lo que está reasignada. Solo importa con el mando virtual activado: sin él, los juegos ven el mando real de todos modos",
+"botón también",
+"Los juegos ven un mando virtual. Los botones sin asignar pasan tal cual, igual que las reasignaciones que también envían el botón, y el turbo en un botón sin asignar repite ese botón",
+"Desplaza la rueda sobre la imagen para acercar y alejar. Mantén el botón derecho del ratón para moverla.",
+"Rocket League ya está configurado: Padloom sabe dónde están su marcador y su reloj en una pantalla 16:9. Si los lee mal, toma una imagen y cambia dónde están.",
+"{pictured}: Padloom ya sabe dónde están el marcador y el reloj.",
+"Cambiar dónde están",
+"Haz clic, cambia al juego y ten el marcador a la vista. La imagen es solo del juego, sin importar qué más haya abierto encima."
 ]

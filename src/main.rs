@@ -236,6 +236,17 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some(i) = args.iter().position(|a| a == "--game-picture") {
+        // Dev aid: saves the picture Padloom would take of the running game's own window.
+        match (screenscore::game_picture(), args.get(i + 1)) {
+            (Some(shot), Some(path)) => {
+                let saved = image::RgbaImage::from_raw(shot.w as u32, shot.h as u32, shot.rgba).map(|img| img.save(path).is_ok());
+                println!("{}x{} saved {:?}", shot.w, shot.h, saved);
+            }
+            _ => println!("no picture"),
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--read-score") {
         // Dev aid: what the screen reader makes of part of a picture: file, then x y w h as shares.
         let n = |k: usize, or: f32| args.get(i + 1 + k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(or);
@@ -276,8 +287,7 @@ fn main() -> eframe::Result<()> {
         // (png, matches.json, config.json); with PADLOOM_NOTE_SHOW also shows it for real.
         let read = |n: usize| args.get(i + n).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         let (Some(list), config) = (read(2), read(3)) else { return Ok(()) };
-        let (lines, accent) = tracker::card_lines(config.as_ref(), &list[0]);
-        let (w, h, mut dots) = toast::render_lines(&lines, accent, 1.5, tracker::card_art(&list[0]).as_ref());
+        let (w, h, mut dots) = toast::render_card(&tracker::card_of(config.as_ref(), &list[0]), 1.5);
         for d in dots.chunks_mut(4) {
             d.swap(0, 2);
         }

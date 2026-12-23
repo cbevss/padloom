@@ -83,6 +83,20 @@ pub fn take_picture_in(wait: Duration) {
     *lock(&TAKE_AT) = Some(Instant::now() + wait);
 }
 
+/// A picture of the game alone: its own window as the game draws it, with nothing that stands
+/// over it on the desktop. Where Windows cannot give that, the screen where the game is, as
+/// long as the game is what is in front.
+pub fn game_picture() -> Option<Shot> {
+    crate::platform::game_window()
+        .and_then(screen::window_picture)
+        .or_else(|| crate::platform::foreground_is_game().then(|| screen::window_in_front().or_else(screen::monitor_in_front).and_then(screen::grab)).flatten())
+}
+
+/// Forgets the picture taken, so a new one is asked for.
+pub fn forget_still() {
+    *lock(&STILL) = None;
+}
+
 /// Seconds left before the picture is taken, while one is on its way.
 pub fn picture_in() -> Option<f32> {
     lock(&TAKE_AT).map(|t| t.saturating_duration_since(Instant::now()).as_secs_f32())
@@ -150,7 +164,7 @@ fn run() {
         let due = lock(&TAKE_AT).is_some_and(|t| Instant::now() >= t);
         if due {
             *lock(&TAKE_AT) = None;
-            if let Some(shot) = screen::monitor_in_front().and_then(screen::grab) {
+            if let Some(shot) = game_picture() {
                 *lock(&STILL) = Some(Arc::new(Still { id: next_id, shot, game: crate::platform::running_game() }));
                 next_id += 1;
             }
@@ -179,7 +193,9 @@ fn run() {
             continue;
         }
         looked = Instant::now();
-        let Some(mon) = screen::monitor_in_front() else { continue };
+        // The game's own window is what the boxes were drawn on: one that fills its screen
+        // has the screen's place, one in a window its own.
+        let Some(mon) = screen::window_in_front().or_else(screen::monitor_in_front) else { continue };
         if want.clock.is_set() {
             let read = screen::grab(within(mon, want.clock)).and_then(|s| reader.clock(&s));
             // A clock counts once it follows on from the one read before: the same, or as far
@@ -342,6 +358,22 @@ fn glyphs(ink: &[bool], w: usize, h: usize) -> (Vec<u32>, Vec<Glyph>) {
     (of, found)
 }
 
+/// Whether a shape is a nought drawn as a hollow box, as some game fonts draw it: ink along
+/// most of each of its four sides and nothing in its middle. No other digit is that, and
+/// Windows reads a thin one as a letter or as nothing.
+fn boxed_nought(of: &[u32], w: usize, id: u32, g: &Glyph) -> bool {
+    if g.w() < 6 || g.h() < 8 {
+        return false;
+    }
+    let mine = |x: usize, y: usize| of[y * w + x] == id;
+    let (bw, bh) = ((g.w() * 3 / 20).max(1), (g.h() * 3 / 20).max(1));
+    let across = |ys: std::ops::Range<usize>| (g.x0..=g.x1).filter(|&x| ys.clone().any(|y| mine(x, y))).count() * 4 >= g.w() * 3;
+    let down = |xs: std::ops::Range<usize>| (g.y0..=g.y1).filter(|&y| xs.clone().any(|x| mine(x, y))).count() * 4 >= g.h() * 3;
+    let sides = across(g.y0..g.y0 + bh) && across(g.y1 + 1 - bh..g.y1 + 1) && down(g.x0..g.x0 + bw) && down(g.x1 + 1 - bw..g.x1 + 1);
+    let middle = (g.y0 + g.h() / 4..=g.y1 - g.h() / 4).all(|y| (g.x0 + g.w() / 4..=g.x1 - g.w() / 4).all(|x| !mine(x, y)));
+    sides && middle
+}
+
 /// Whether a shape is a nought with a stroke through it, as many game fonts draw it: a ring
 /// whose inside is cut in two side by side. No other digit is that (an 8 has one hole above
 /// the other), and Windows reads it as nothing at all.
@@ -490,7 +522,7 @@ fn find(big: &[u8], w: usize, h: usize, light: bool, clock: bool) -> Option<Foun
     }
     let mut ink = vec![false; w * h];
     for (ids, g) in &digits {
-        let zero = if ids.len() == 1 && struck_nought(&of, w, h, ids[0] as u32 + 1, g) { font_glyph('0', g.h()) } else { None };
+        let zero = if ids.len() == 1 && (struck_nought(&of, w, h, ids[0] as u32 + 1, g) || boxed_nought(&of, w, ids[0] as u32 + 1, g)) { font_glyph('0', g.h()) } else { None };
         for y in g.y0..=g.y1 {
             for x in g.x0..=g.x1 {
                 match &zero {
@@ -604,7 +636,7 @@ fn font_glyph(c: char, h: usize) -> Option<(Vec<bool>, usize)> {
 pub fn digits_in(words: &[String], most: usize) -> Option<String> {
     let digits = |w: &str| -> Option<String> {
         // Specks read as marks (a stray ' or .) are not part of the number.
-        let s: String = w.chars().filter(|c| !matches!(c, '\'' | '.' | ',' | '`' | '"' | '-' | '_' | ':' | ';')).map(|c| match c { 'O' | 'o' | 'D' | 'Q' | 'ø' | 'Ø' => '0', 'I' | 'l' | '|' | 'i' | '!' => '1', 'S' | 's' => '5', 'B' => '8', 'Z' | 'z' => '2', c => c }).collect();
+        let s: String = w.chars().filter(|c| !matches!(c, '\'' | '.' | ',' | '`' | '"' | '-' | '_' | ':' | ';')).map(|c| match c { 'O' | 'o' | 'D' | 'Q' | 'ø' | 'Ø' | 'Ü' | 'ü' | 'U' | '□' | '口' | 'ロ' => '0', 'I' | 'l' | '|' | 'i' | '!' => '1', 'S' | 's' => '5', 'B' => '8', 'Z' | 'z' => '2', c => c }).collect();
         s.chars().all(|c| c.is_ascii_digit()).then_some(s)
     };
     // Read as one run, an 8 between every copy: "8787878787 8" for a 7. It counts when it is
@@ -796,7 +828,19 @@ pub fn describe(path: &str, area: Area) -> String {
         let _ = image::GrayImage::from_raw(w as u32, h as u32, grey.clone()).map(|g| g.save(out));
     }
     let words = reader.words(&grey, w, h);
-    format!("area {}x{} dots, words {:?}, number {:?}", part.w, part.h, words, reader.number(&part))
+    // As a clock: each way of looking at it, what was found and what Windows read there.
+    let as_clock: Vec<String> = looks(&part, true)
+        .iter()
+        .enumerate()
+        .map(|(n, f)| {
+            let (g, gw, gh) = lay_out(&f.ink, f.w, f.h);
+            if let Ok(out) = std::env::var("PADLOOM_READ_CLOCK_OUT") {
+                let _ = image::GrayImage::from_raw(gw as u32, gh as u32, g.clone()).map(|i| i.save(format!("{out}{n}.png")));
+            }
+            format!("{} digits, colon after {:?}, plus {}: {:?}", f.digits, f.before_colon, f.plus, reader.words(&g, gw, gh))
+        })
+        .collect();
+    format!("area {}x{} dots, words {:?}, number {:?}, clock {:?}, as a clock {:?}", part.w, part.h, words, reader.number(&part), reader.clock(&part).map(|c| c.text()), as_clock)
 }
 
 mod screen {
@@ -818,6 +862,71 @@ mod screen {
             }
             let r = info.rcMonitor;
             Some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+        }
+    }
+
+    /// Where the inside of the window in front is on the desktop: [left, top, width, height].
+    /// A game filling its screen has the screen's own; a game in a window has less.
+    pub fn window_in_front() -> Option<[i32; 4]> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            let mut r = std::mem::zeroed();
+            if hwnd.is_null() || GetClientRect(hwnd, &mut r) == 0 {
+                return None;
+            }
+            let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            if ClientToScreen(hwnd, &mut at) == 0 || r.right < 320 || r.bottom < 200 {
+                return None;
+            }
+            Some([at.x, at.y, r.right, r.bottom])
+        }
+    }
+
+    /// A picture of the inside of one window and nothing else: what the window itself draws,
+    /// whatever stands over it on the desktop. None where Windows cannot give one (a game in
+    /// exclusive full screen), or gives only black.
+    pub fn window_picture(hwnd: isize) -> Option<Shot> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PrintWindow(hwnd: *mut core::ffi::c_void, dc: HDC, flags: u32) -> i32;
+        }
+        // Only the inside of the window, and drawn in full: what a game draws with its
+        // graphics card is left out otherwise.
+        const INSIDE_IN_FULL: u32 = 1 | 2;
+        unsafe {
+            let hwnd = hwnd as *mut core::ffi::c_void;
+            let mut r = std::mem::zeroed();
+            if GetClientRect(hwnd, &mut r) == 0 || r.right < 320 || r.bottom < 200 {
+                return None;
+            }
+            let (w, h) = (r.right, r.bottom);
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let mem = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bitmap);
+            let drawn = PrintWindow(hwnd, mem, INSIDE_IN_FULL) != 0;
+            SelectObject(mem, old);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+            let mut dots = vec![0u8; w as usize * h as usize * 4];
+            let rows = if drawn { GetDIBits(mem, bitmap, 0, h as u32, dots.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS) } else { 0 };
+            DeleteObject(bitmap);
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            if rows != h {
+                return None;
+            }
+            for p in dots.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+            // All black is no picture.
+            dots.chunks_exact(4).step_by(97).any(|p| p[0] > 24 || p[1] > 24 || p[2] > 24).then_some(Shot { w: w as usize, h: h as usize, rgba: dots })
         }
     }
 

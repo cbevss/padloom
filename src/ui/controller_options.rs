@@ -9,7 +9,7 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, "Virtual controller");
-            toggle_row(ui, "Virtual controller", "Games see a virtual controller. Unbound buttons pass through, and turbo on an unbound button repeats that button", &mut cfg.virtual_pad);
+            toggle_row(ui, "Virtual controller", "Games see a virtual controller. Unbound buttons pass through, as do rebinds set to send the button too, and turbo on an unbound button repeats that button", &mut cfg.virtual_pad);
             if cfg.virtual_pad {
                 toggle_row(
                     ui,
