@@ -519,6 +519,36 @@ impl App {
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    let s = &mut cfg.stream;
+                    toggle_row(ui, "Browser source for streaming", "The controller as a web page with a see-through background, for OBS and other streaming software. It is served from this PC only and can't be reached from anywhere else", &mut s.on);
+                    if s.on {
+                        let address = crate::stream::address(s.port);
+                        ui.horizontal(|ui| {
+                            ui.label(tx("Address"));
+                            ui.add(egui::Label::new(egui::RichText::new(&address).monospace().color(pal().text)).selectable(true));
+                            if ui.add(ghost_button("Copy")).clicked() {
+                                ui.ctx().copy_text(address.clone());
+                            }
+                            if ui.add(ghost_button("Open")).on_hover_text(tx("Shows it in your web browser")).clicked() {
+                                crate::platform::open_url(&address);
+                            }
+                        });
+                        ui.label(rt("In OBS: add a Browser source, paste the address, and set it to 800 wide and 520 high. Put ?colour=ff5c6c on the end of the address to change the colour pressed buttons light up in.").size(12.0).color(pal().muted));
+                        toggle_row(ui, "Show what games receive", "Draws the controller after Padloom's rebinds, as the virtual controller shows it, in place of what you physically press", &mut s.sent);
+                        match crate::stream::problem() {
+                            Some(e) => {
+                                ui.label(rt(tf!("The page couldn't be started: {e}. Another program may be using that port.")).size(12.0).color(pal().danger));
+                            }
+                            None => {
+                                let n = crate::stream::watchers();
+                                ui.label(rt(if n == 0 { "Ready. Nothing is showing it yet.".to_string() } else { tf!("Sources showing it: {n}") }).size(12.0).color(pal().teal));
+                            }
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     section_title(ui, "Window");
                     toggle_row(ui, "Always on top", "Stays above games in borderless or windowed mode. No window can draw over exclusive fullscreen.", &mut o.always_on_top);
                     ui.label(rt("While this tab is open, drag the overlay anywhere on screen or drag an edge or corner to resize it. The controller overlay and the keyboard & mouse overlay each keep their own place. With a game or anything else in front the overlay stays put and clicks go straight through it; on Padloom's other tabs it hides until you switch away from Padloom.").size(12.0).color(pal().muted));

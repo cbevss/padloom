@@ -130,6 +130,32 @@ fn feats(ui: &mut egui::Ui, me: &Value) {
     }
 }
 
+/// Rank points at the end of each day Padloom has seen, oldest first, with the day under the pointer.
+fn day_chart(ui: &mut egui::Ui, days: &[(String, tracker::Day)]) {
+    if days.len() < 2 {
+        return note(ui, "Padloom notes your rank points each day you open the tracker. Come back another day and a line starts here.", MUTED);
+    }
+    let points: Vec<f64> = days.iter().map(|d| d.1.rp).collect();
+    let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (lo, hi) = (lo - (hi - lo).max(20.0) * 0.15, hi + (hi - lo).max(20.0) * 0.15);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+    let plot = rect.shrink2(vec2(6.0, 8.0));
+    let at = |i: usize| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * ((points[i] - lo) / (hi - lo)) as f32);
+    let up = points[points.len() - 1] >= points[0];
+    let colour = if up { WIN } else { LOSS };
+    let line: Vec<egui::Pos2> = (0..points.len()).map(at).collect();
+    ui.painter().add(egui::Shape::line(line, Stroke::new(2.0_f32, colour)));
+    ui.painter().circle_filled(at(points.len() - 1), 3.5, colour);
+    if let Some(p) = response.hover_pos() {
+        let nearest = (((p.x - plot.left()) / plot.width()).clamp(0.0, 1.0) * (points.len() - 1) as f32).round() as usize;
+        ui.painter().circle_filled(at(nearest), 4.0, TEXT);
+        let (day, d) = &days[nearest];
+        response.on_hover_text_at_pointer(format!("{day}   {} RP   K/D {:.2}   {}", num(d.rp), d.kd, pct(d.win)));
+    }
+    let change = points[points.len() - 1] - points[0];
+    ui.label(plain(tf!("{} RP over {} days", signed(change), days.len())).size(11.0).color(MUTED));
+}
+
 /// The season's rank points, match by match: a filled line, a mark for each match in the
 /// colour of how it went, and the figures of the one under the pointer.
 fn rp_chart(ui: &mut egui::Ui, config: Option<&Value>, list: &[Value]) {
@@ -765,6 +791,15 @@ impl App {
         });
         if pick_season.is_some() {
             self.tracker.season = pick_season;
+        }
+
+        // Today's standing goes in a file on this PC, so the line reaches back further than the
+        // matches stats.cc still lists. Only the season being played is noted.
+        if tracker::current_season(config).as_deref() == Some(seen.season.as_str()) {
+            let rp = seen.ranks.iter().map(|(_, r)| tracker::n(&r["rank_points"])).fold(0.0, f64::max);
+            let t = &seen.totals;
+            let days = tracker::remember(id, tracker::Day { rp, kd: t.kd(), win: t.win_rate(), matches: t.matches });
+            boxed(ui, "Day by day", Some(ts("kept on this PC")), |ui| day_chart(ui, &days));
         }
 
         let operators = tracker::get(ctx, &format!("/profile/{id}/operators"));

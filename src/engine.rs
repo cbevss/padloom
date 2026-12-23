@@ -813,6 +813,7 @@ fn run(shared: Arc<Shared>) {
 
         let mut statuses = Vec::new();
         let mut first_snap = None;
+        let mut first_sent = None;
         let mut first_kind = "";
         // Skip Padloom's own virtual controllers so they never feed back into the mapping.
         let connected: Vec<GamepadId> = gilrs
@@ -962,6 +963,9 @@ fn run(shared: Arc<Shared>) {
                 }
                 haptic_pads.push((product, haptics::Output::new(&feel, game, extra)));
             }
+            if statuses.is_empty() {
+                first_sent = config.virtual_pad.then(|| if mapped { rt.virt } else { snap });
+            }
             statuses.push(PadStatus { name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }
         haptic_out.set(haptic_pads);
@@ -969,6 +973,7 @@ fn run(shared: Arc<Shared>) {
             mux.tick_wheel(dt, p.wheel_rate);
         }
         crate::scripts::set_pad(first_snap, first_kind);
+        crate::health::feed(first_snap, first_sent, first_kind, games.first().filter(|_| fg_game).map(|g| g.1.as_str()), config.usage_stats);
         prev_snap = first_snap;
         crate::scripts::poll_hotkeys(fg_padloom);
         // Each row of sets (the controller's, the keyboard and mouse's) has its own next-set key,

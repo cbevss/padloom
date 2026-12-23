@@ -531,3 +531,68 @@ mod tests {
         assert!(problem(0, "").contains("padloom.app"));
     }
 }
+
+// ---- history kept on this PC ----
+
+/// Where a player stood at the end of a day.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Day {
+    pub rp: f64,
+    pub kd: f64,
+    pub win: f64,
+    pub matches: f64,
+}
+
+type History = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Day>>;
+static HISTORY: Mutex<Option<History>> = Mutex::new(None);
+/// Most days kept for one player: about three years.
+const HISTORY_DAYS: usize = 1100;
+
+fn history_path() -> std::path::PathBuf {
+    crate::storage::root().join("tracker_history.json")
+}
+
+/// Notes where the player stands on `day`. True when that is news (a new day, or changed figures).
+pub fn note_day(all: &mut History, id: &str, day: &str, now: Day) -> bool {
+    let days = all.entry(id.to_string()).or_default();
+    if days.get(day) == Some(&now) {
+        return false;
+    }
+    days.insert(day.to_string(), now);
+    while days.len() > HISTORY_DAYS {
+        let first = days.keys().next().cloned().unwrap_or_default();
+        days.remove(&first);
+    }
+    true
+}
+
+/// Remembers today's figures for a player, in a file on this PC, and gives back every day kept.
+pub fn remember(id: &str, now: Day) -> Vec<(String, Day)> {
+    let mut g = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    let all = g.get_or_insert_with(|| std::fs::read(history_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    // Nothing to note before the season's rank is given; and a picture never writes.
+    if now.rp > 0.0 && std::env::var_os("PADLOOM_SNAPSHOT_TRACKER").is_none() && note_day(all, id, &crate::health::today(), now) {
+        if let Ok(data) = serde_json::to_vec(all) {
+            let _ = crate::storage::write_atomic(&history_path(), &data);
+        }
+    }
+    all.get(id).map(|d| d.iter().map(|(k, v)| (k.clone(), *v)).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn a_day_is_noted_once_and_updated_when_it_changes() {
+        let mut all = History::new();
+        let day = Day { rp: 3100.0, kd: 1.1, win: 52.0, matches: 40.0 };
+        assert!(note_day(&mut all, "p1", "2026-12-22", day));
+        assert!(!note_day(&mut all, "p1", "2026-12-22", day));
+        assert!(note_day(&mut all, "p1", "2026-12-22", Day { rp: 3124.0, ..day }));
+        assert!(note_day(&mut all, "p1", "2026-12-23", day));
+        assert!(note_day(&mut all, "p2", "2026-12-23", day));
+        assert_eq!((all["p1"].len(), all["p1"]["2026-12-22"].rp, all["p2"].len()), (2, 3124.0, 1));
+    }
+}

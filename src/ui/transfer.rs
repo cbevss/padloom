@@ -129,7 +129,9 @@ impl App {
 
     fn import_amgp_text(&mut self, cfg: &mut Config, path: &Path, text: &str, names: &[String]) {
         let base = amgp::profile_name_from_path(path);
-        match amgp::import(text, &unique_name(names, &base)) {
+        // A DS4Windows profile is XML too; it says so at the top.
+        let read = if crate::ds4win::looks_like(text) { crate::ds4win::import(text, &unique_name(names, &base)) } else { amgp::import(text, &unique_name(names, &base)) };
+        match read {
             Ok(r) => {
                 let name = r.profile.name.clone();
                 let made_for = r.controller_name.as_deref().map(|c| tf!(" (made for {c})")).unwrap_or_default();

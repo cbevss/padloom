@@ -4,6 +4,8 @@ mod editor;
 mod guide;
 mod intro;
 mod scripts_page;
+mod test_page;
+mod whats_new;
 mod execution_page;
 mod script_library;
 mod kbm_page;
@@ -20,6 +22,7 @@ mod macros;
 mod overlay;
 mod picture;
 mod controller_options;
+mod chords;
 mod chrome;
 mod theme;
 mod transfer;
@@ -46,6 +49,8 @@ enum PadTab {
     Buttons,
     /// Motion aiming and the light bar, which each configuration sets for itself.
     Motion,
+    /// Two buttons pressed together.
+    Chords,
     /// Everything else about the controller.
     Options,
 }
@@ -55,6 +60,7 @@ enum Page {
     Controller,
     Kbm,
     Battery,
+    Test,
     Discord,
     Clips,
     Tracker,
@@ -109,6 +115,9 @@ pub struct App {
     update_error: Arc<std::sync::Mutex<Option<String>>>,
     /// A version the user carried on without, after it failed to install.
     update_skipped: Option<String>,
+    /// When the profiles were last synced with the sync folder, the folder it was, and what went wrong.
+    synced: Option<(Instant, String)>,
+    sync_error: Option<String>,
     learning: Option<(Btn, Vec<u32>, Instant)>,
     /// The settings popup for `selected` is open.
     editor_open: bool,
@@ -162,6 +171,7 @@ impl SnapshotJob {
             "execution" | "emulation" => (Page::Execution, Element::Button(Btn::A)),
             "kbm" => (Page::Kbm, Element::Button(Btn::A)),
             "battery" => (Page::Battery, Element::Button(Btn::A)),
+            "test" => (Page::Test, Element::Button(Btn::A)),
             "discord" => (Page::Discord, Element::Button(Btn::A)),
             "clips" => (Page::Clips, Element::Button(Btn::A)),
             "tracker" => (Page::Tracker, Element::Button(Btn::A)),
@@ -212,7 +222,7 @@ impl App {
                 set.sticks[0].mode = StickMode::Mouse;
             }
             if j.options {
-                app.pad_tab = if std::env::var("PADLOOM_SNAPSHOT_MOTION").is_ok() { PadTab::Motion } else { PadTab::Options };
+                app.pad_tab = if std::env::var("PADLOOM_SNAPSHOT_MOTION").is_ok() { PadTab::Motion } else if std::env::var("PADLOOM_SNAPSHOT_CHORDS").is_ok() { PadTab::Chords } else { PadTab::Options };
                 if app.pad_tab == PadTab::Motion {
                     // The picture shows the settings, not the edge of an empty card.
                     app.edit.sets[0].gyro.enabled = true;
@@ -260,6 +270,8 @@ impl App {
             update,
             update_error: Default::default(),
             update_skipped: None,
+            synced: None,
+            sync_error: None,
             learning: None,
             editor_open: false,
             page_changed: None,
@@ -480,6 +492,51 @@ impl App {
         }
     }
 
+    /// Keeps the profiles level with the sync folder: at once when the folder changes, then every
+    /// 20 seconds. A profile changed on another PC replaces this one, the one being edited included.
+    fn sync_tick(&mut self, cfg: &mut Config) {
+        if self.snapshot.is_some() {
+            return;
+        }
+        let due = match &self.synced {
+            Some((at, folder)) => *folder != cfg.sync_folder || at.elapsed() > Duration::from_secs(20),
+            None => true,
+        };
+        if !due {
+            return;
+        }
+        storage::set_sync(&cfg.sync_folder);
+        self.synced = Some((Instant::now(), cfg.sync_folder.clone()));
+        if cfg.sync_folder.is_empty() {
+            self.sync_error = None;
+            return;
+        }
+        // What is being edited goes to its file first, so it is compared as it is now.
+        self.flush_save(true);
+        match storage::sync_profiles() {
+            Ok(got) => {
+                self.sync_error = None;
+                let n = got.arrived.len();
+                for p in got.arrived {
+                    if p.name == cfg.active_profile {
+                        self.edit = p.clone();
+                    }
+                    self.shared.put_profile(p);
+                }
+                for name in &got.gone {
+                    // The profile in use stays until another is chosen.
+                    if *name != cfg.active_profile {
+                        self.shared.remove_profile(name);
+                    }
+                }
+                if n > 0 || !got.gone.is_empty() {
+                    self.notify(tf!("Synced: {n} profiles updated from the folder"), false);
+                }
+            }
+            Err(e) => self.sync_error = Some(e),
+        }
+    }
+
     fn flush_save(&mut self, force: bool) {
         if let Some(t) = self.dirty_since {
             if force || t.elapsed() > Duration::from_millis(600) {
@@ -576,7 +633,7 @@ impl App {
             // The Siege tracker is there once Siege is: installed, running, or a player already given.
             let siege = self.page == Page::Tracker || !cfg.tracker.username.is_empty() || tracker_page::siege_installed() || status.games.iter().any(|(_, name)| name.to_lowercase().contains("rainbow six"));
             let mut sections: Vec<(&str, &[(Page, &str)])> = vec![
-                ("Devices", &[(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery")]),
+                ("Devices", &[(Page::Controller, "Controller"), (Page::Kbm, "Keyboard & mouse"), (Page::Battery, "Battery"), (Page::Test, "Test")]),
                 ("Automation", &[(Page::Profiles, "Profiles"), (Page::AutoSwitch, "Auto-switch"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution")]),
                 ("Appearance", &[(Page::Designer, "Designer"), (Page::Overlay, "Overlay")]),
                 ("Sharing", &[(Page::Discord, "Discord"), (Page::Clips, "Clips")]),
@@ -1143,7 +1200,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.heading(rt("Controller"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Motion, "Motion & feel"), (PadTab::Buttons, "Buttons")]);
+                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Motion, "Motion & feel"), (PadTab::Chords, "Chords"), (PadTab::Buttons, "Buttons")]);
                 });
             });
             ui.add_space(6.0);
@@ -1246,6 +1303,10 @@ impl App {
                 }
                 if self.pad_tab == PadTab::Motion {
                     changed |= self.controller_motion(ui);
+                    return;
+                }
+                if self.pad_tab == PadTab::Chords {
+                    changed |= self.controller_chords(ui);
                     return;
                 }
                 let target = None;
@@ -1665,6 +1726,22 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Backup");
                     let owner = self.hwnd.load(Ordering::Relaxed);
+                    setting_row(ui, "Keep profiles in a synced folder", "Pick a folder inside OneDrive, Dropbox or Google Drive and your profiles follow you to every PC that picks the same folder. The newer copy of a profile wins", |ui| {
+                        if !cfg.sync_folder.is_empty() && ui.add(ghost_button("Stop")).clicked() {
+                            cfg.sync_folder.clear();
+                        }
+                        if ui.add(ghost_button(if cfg.sync_folder.is_empty() { "Choose a folder…" } else { "Change…" })).clicked() {
+                            if let Some(dir) = platform::pick_folder(owner, &ts("Folder to keep profiles in")) {
+                                cfg.sync_folder = dir.to_string_lossy().into_owned();
+                            }
+                        }
+                    });
+                    if !cfg.sync_folder.is_empty() {
+                        ui.label(egui::RichText::new(&cfg.sync_folder).monospace().size(12.0).color(pal().muted));
+                        if let Some(e) = &self.sync_error {
+                            ui.label(rt(tf!("Couldn't sync: {e}")).size(12.0).color(pal().danger));
+                        }
+                    }
                     setting_row(ui, "Everything in one file", "Settings, profiles, macros and scripts. For a new PC, or for going back after a mistake", |ui| {
                         if ui.add(ghost_button("Restore…")).clicked() {
                             if let Some(path) = platform::open_backup_dialog(owner) {
@@ -1903,6 +1980,7 @@ impl eframe::App for App {
             Page::Controller => self.controller_page(ctx, &mut cfg, &status),
             Page::Kbm => self.kbm_page(ctx, &mut cfg),
             Page::Battery => self.battery_page(ctx, &mut cfg),
+            Page::Test => self.test_page(ctx, &mut cfg, &status),
             Page::Discord => self.discord_page(ctx, &mut cfg, &status),
             Page::Clips => self.clips_page(ctx, &mut cfg),
             Page::Tracker => self.tracker_page(ctx, &mut cfg),
@@ -1919,6 +1997,9 @@ impl eframe::App for App {
         self.export_dialog_ui(ctx, &cfg, &status);
         self.welcome_ui(ctx, &mut cfg, &status);
         self.intro_ui(ctx);
+        self.whats_new_ui(ctx, &mut cfg);
+        self.sync_tick(&mut cfg);
+        crate::stream::set(cfg.stream.on && self.snapshot.is_none(), cfg.stream.port, cfg.stream.sent);
         self.update_popup(ctx);
         self.edge_resize(ctx);
         self.poll_pending_import(&mut cfg);
@@ -1962,6 +2043,12 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.rect_stroke(r(0.0, 0.0, 17.0, 10.0), Rounding::same(5.0), st);
             p.circle_filled(c + vec2(-3.8, 0.0), 1.4, col);
             p.circle_filled(c + vec2(3.8, 0.0), 1.4, col);
+        }
+        Page::Test => {
+            // A stick in its circle.
+            p.circle_stroke(c, 7.5, st);
+            p.line_segment([c, c + vec2(3.2, -3.2)], st);
+            p.circle_filled(c + vec2(3.2, -3.2), 2.0, col);
         }
         Page::Kbm => {
             p.rect_stroke(r(0.0, 0.0, 18.0, 11.0), Rounding::same(2.5), st);

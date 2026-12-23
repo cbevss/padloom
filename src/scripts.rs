@@ -247,7 +247,33 @@ impl Picker {
 static PAD: Mutex<Option<PadSnapshot>> = Mutex::new(None);
 /// Off while rebinding is paused (mapping off, or "only in games" and no game in front).
 static ALLOWED: AtomicBool = AtomicBool::new(true);
-static RUNNING: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
+static RUNNING: Mutex<Option<HashMap<String, (Arc<AtomicBool>, Instant)>>> = Mutex::new(None);
+/// How many running scripts hold each key or mouse button down. A key goes up only when the last
+/// script holding it lets go, so one script releasing can't drop what another still holds.
+static HELD: Mutex<Option<HashMap<u16, u32>>> = Mutex::new(None);
+/// Most a single script's memory may grow to, so a runaway one stops itself, not Padloom.
+const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
+/// One script's press or release of a key, counted with every other script's. Returns whether the
+/// key event should be sent: every press is, a release only when no other script holds the key.
+fn hold(vk: u16, down: bool) -> bool {
+    let mut g = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if down {
+        *m.entry(vk).or_insert(0) += 1;
+        return true;
+    }
+    match m.get_mut(&vk) {
+        Some(n) if *n > 1 => {
+            *n -= 1;
+            false
+        }
+        _ => {
+            m.remove(&vk);
+            true
+        }
+    }
+}
 static LOGS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 /// Which controller the pad state comes from: "Xbox", "DualSense", "DualSense Edge", "DualShock 4"
 /// or "Switch". Empty with none connected.
@@ -388,8 +414,37 @@ fn push_log(name: &str, line: String) {
 }
 
 pub fn stop(name: &str) {
-    if let Some(f) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(name)) {
+    if let Some((f, _)) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(name)) {
         f.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Stops every running script.
+pub fn stop_all() {
+    if let Some(m) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        for (_, (f, _)) in m.drain() {
+            f.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// How long the script has been running, if it is.
+pub fn running_for(name: &str) -> Option<Duration> {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(name)).map(|(_, t)| t.elapsed())
+}
+
+/// The newest line of the script's output, without copying the rest.
+pub fn last_line(name: &str) -> Option<String> {
+    LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(name)).and_then(|v| v.last().cloned())
+}
+
+/// Takes the script off the running list, if `flag` is still the run that is on it.
+fn finished(name: &str, flag: &Arc<AtomicBool>) {
+    let mut g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = g.as_mut() {
+        if m.get(name).is_some_and(|(f, _)| Arc::ptr_eq(f, flag)) {
+            m.remove(name);
+        }
     }
 }
 
@@ -397,34 +452,35 @@ pub fn stop(name: &str) {
 pub fn start(def: &ScriptDef) {
     stop(&def.name);
     let flag = Arc::new(AtomicBool::new(false));
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(def.name.clone(), flag.clone());
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(def.name.clone(), (flag.clone(), Instant::now()));
     if let Some(m) = LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         m.remove(&def.name);
     }
     crate::kbm::observe();
     let def = def.clone();
-    std::thread::Builder::new()
-        .name("padloom-script".into())
-        .spawn(move || {
-            let held = Arc::new(Mutex::new(BTreeSet::new()));
-            if let Err(e) = run(&def, flag.clone(), held.clone()) {
-                if !flag.load(Ordering::Relaxed) {
-                    push_log(&def.name, format!("Error: {e}"));
-                }
+    let (name, mine) = (def.name.clone(), flag.clone());
+    let spawned = std::thread::Builder::new().name("padloom-script".into()).spawn(move || {
+        let held = Arc::new(Mutex::new(BTreeSet::new()));
+        // Whatever goes wrong inside one script stays inside it: the others, and Padloom, carry on.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&def, flag.clone(), held.clone())));
+        match ran {
+            Ok(Err(e)) if !flag.load(Ordering::Relaxed) => push_log(&def.name, format!("Error: {e}")),
+            Err(_) => push_log(&def.name, "Error: the script stopped unexpectedly".into()),
+            _ => {}
+        }
+        // Let go of anything the script left pressed, unless another script still holds it.
+        let mut sink = WinSink::default();
+        for vk in std::mem::take(&mut *held.lock().unwrap_or_else(|e| e.into_inner())) {
+            if hold(vk, false) {
+                sink.key(vk, false);
             }
-            // Let go of anything the script left pressed.
-            let mut sink = WinSink::default();
-            for vk in held.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-                sink.key(*vk, false);
-            }
-            let mut g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(m) = g.as_mut() {
-                if m.get(&def.name).is_some_and(|f| Arc::ptr_eq(f, &flag)) {
-                    m.remove(&def.name);
-                }
-            }
-        })
-        .ok();
+        }
+        finished(&def.name, &flag);
+    });
+    if spawned.is_err() {
+        finished(&name, &mine);
+        push_log(&name, "Error: Windows could not start another script".into());
+    }
 }
 
 /// G Hub mouse button numbers: 1 left, 2 right, 3 middle, 4 back, 5 forward.
@@ -565,6 +621,7 @@ const STOPPED: &str = "padloom: script stopped";
 
 fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) -> mlua::Result<()> {
     let lua = Lua::new();
+    lua.set_memory_limit(MEMORY_LIMIT)?;
     let t0 = Instant::now();
     // Busy loops without Sleep still stop.
     {
@@ -592,8 +649,11 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
                 return;
             }
             let mut h = held.lock().unwrap_or_else(|e| e.into_inner());
-            if down { h.insert(vk); } else if !h.remove(&vk) { return; }
-            sink.lock().unwrap_or_else(|e| e.into_inner()).key(vk, down);
+            // A press is always sent; it is counted once, however often the script repeats it.
+            let send = if down { !h.insert(vk) || hold(vk, true) } else if h.remove(&vk) { hold(vk, false) } else { return };
+            if send {
+                sink.lock().unwrap_or_else(|e| e.into_inner()).key(vk, down);
+            }
         }
     };
 
@@ -783,6 +843,61 @@ fn run(def: &ScriptDef, stop: Arc<AtomicBool>, held: Arc<Mutex<BTreeSet<u16>>>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_two_scripts_hold_goes_up_with_the_last_one() {
+        // A key no other test presses.
+        let vk = 0xE8;
+        assert!(hold(vk, true));
+        assert!(hold(vk, true));
+        assert!(!hold(vk, false), "the other script still holds it");
+        assert!(hold(vk, false));
+        // Letting go of what nobody holds is still sent, and leaves nothing behind.
+        assert!(hold(vk, false));
+        assert!(HELD.lock().unwrap().as_ref().is_some_and(|m| !m.contains_key(&vk)));
+    }
+
+    #[test]
+    fn scripts_run_side_by_side_and_one_failing_leaves_the_rest() {
+        let _g = alone();
+        let names: Vec<String> = (0..12).map(|i| format!("side-by-side {i}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            let code = if i == 5 { "error('boom')".to_string() } else { format!("n = 0\nfunction OnEvent(e) OutputLogMessage('up {i}') end") };
+            start(&ScriptDef { name: name.clone(), code, ..Default::default() });
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) && (is_running(&names[5]) || names.iter().enumerate().any(|(i, n)| i != 5 && last_line(n).is_none())) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!is_running(&names[5]));
+        assert!(last_line(&names[5]).is_some_and(|l| l.starts_with("Error")));
+        for (i, n) in names.iter().enumerate().filter(|(i, _)| *i != 5) {
+            assert!(is_running(n), "{n} should still be running");
+            assert_eq!(last_line(n), Some(format!("up {i}")));
+            assert!(running_for(n).is_some());
+        }
+        for n in &names {
+            stop(n);
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) && names.iter().any(|n| is_running(n)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(names.iter().all(|n| !is_running(n)));
+    }
+
+    #[test]
+    fn a_script_that_eats_memory_stops_itself() {
+        let _g = alone();
+        let name = "memory eater";
+        start(&ScriptDef { name: name.into(), code: "local t = {} while true do t[#t + 1] = string.rep('x', 1048576) .. #t end".into(), ..Default::default() });
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(20) && is_running(name) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!is_running(name));
+        assert!(last_line(name).is_some_and(|l| l.starts_with("Error")));
+    }
 
     /// Whether scripts may send input is one switch for the whole program, so tests that flip
     /// it take turns.

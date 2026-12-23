@@ -98,6 +98,7 @@ fn type_text(text: &str) {
 
 impl Sink for WinSink {
     fn key(&mut self, vk: u16, down: bool) {
+        crate::health::key(vk, down);
         if keys::is_mouse(vk) {
             send(&[mouse_button(vk, down)]);
         } else {

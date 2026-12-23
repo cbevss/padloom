@@ -23,6 +23,209 @@ fn unique(list: &[ScriptDef], base: &str) -> String {
     name
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    /// One script at a time, with its code.
+    Basic,
+    /// Every saved script in a list, each with a Run button that can be bound.
+    Advanced,
+}
+
+/// (script, hotkey being replaced or None for a new one, what has been pressed so far, when it began)
+type Pick = (usize, Option<usize>, scripts::Picker, std::time::Instant);
+
+fn first_tab() -> Tab {
+    // Dev aid: PADLOOM_SNAPSHOT_SCRIPTS=advanced opens the page on that tab.
+    #[cfg(debug_assertions)]
+    if std::env::var("PADLOOM_SNAPSHOT_SCRIPTS").is_ok_and(|v| v == "advanced") {
+        return Tab::Advanced;
+    }
+    Tab::Basic
+}
+
+/// The page's two tabs, across its whole width.
+fn major_tabs(ui: &mut egui::Ui, tab: &mut Tab) {
+    let gap = 8.0;
+    let w = ((ui.available_width() - gap) / 2.0).max(120.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (t, name, about) in [(Tab::Basic, "Basic", "Write and edit one script at a time"), (Tab::Advanced, "Advanced", "Every saved script in a list, any number running at once")] {
+            let on = *tab == t;
+            let (rect, r) = ui.allocate_exact_size(vec2(w, 54.0), egui::Sense::click());
+            let p = ui.painter_at(rect);
+            let fill = if on { pal().accent_dim } else if r.hovered() { pal().inset } else { pal().card };
+            p.rect(rect, Rounding::same(10.0), fill, Stroke::new(if on { 1.5_f32 } else { 1.0 }, if on { pal().accent } else { pal().border }));
+            p.text(rect.left_top() + vec2(16.0, 9.0), egui::Align2::LEFT_TOP, ts(name), egui::FontId::new(16.0, semibold()), if on { pal().text } else { pal().muted });
+            p.text(rect.left_top() + vec2(16.0, 31.0), egui::Align2::LEFT_TOP, ts(about), egui::FontId::proportional(12.0), if on { pal().muted } else { pal().faint });
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *tab = t;
+            }
+        }
+    });
+}
+
+/// A script's hotkeys as chips, with the button that adds one. Click a chip to change it.
+fn hotkey_chips(ui: &mut egui::Ui, def: &mut ScriptDef, idx: usize, pick: &mut Option<Pick>, add: &str) {
+    let mine = pick.as_ref().is_some_and(|p| p.0 == idx);
+    let mut remove = None;
+    for (i, hk) in def.hotkeys.iter().enumerate() {
+        let picking = mine && pick.as_ref().is_some_and(|p| p.1 == Some(i));
+        let text = if picking { rt("Press any button…").color(pal().accent) } else { rt(hk.label()).color(pal().text) };
+        let chip = egui::Button::new(tx(text)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
+        if ui.add(chip).on_hover_text(tx("Click, then press the new button")).clicked() && pick.is_none() {
+            *pick = Some((idx, Some(i), scripts::Picker::default(), std::time::Instant::now()));
+        }
+        if ui.add(egui::Button::new(rt("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text(tx("Remove this hotkey")).clicked() {
+            remove = Some(i);
+        }
+        ui.add_space(4.0);
+    }
+    if mine && pick.as_ref().is_some_and(|p| p.1.is_none()) {
+        let chip = egui::Button::new(rt("Press any button…").color(pal().accent)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
+        ui.add(chip);
+    }
+    if mine {
+        if ui.add(ghost_button("Cancel")).clicked() {
+            *pick = None;
+        }
+    } else if ui.add_enabled(pick.is_none(), ghost_button(add)).on_hover_text(tx("Then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.")).clicked() {
+        *pick = Some((idx, None, scripts::Picker::default(), std::time::Instant::now()));
+    }
+    if let Some(i) = remove {
+        def.hotkeys.remove(i);
+        if mine {
+            *pick = None;
+        }
+    }
+}
+
+/// Watches for the hotkey being chosen and saves it on its script.
+fn pick_step(ctx: &egui::Context, list: &mut [ScriptDef], pick: &mut Option<Pick>) {
+    let Some((idx, slot, picker, _)) = pick else { return };
+    let Some(def) = list.get_mut(*idx) else {
+        *pick = None;
+        return;
+    };
+    let key = |vk: u16| crate::platform::key_is_down(vk);
+    if let Some(hk) = picker.step(&scripts::Inputs { key: &key, pad: scripts::pad_snapshot() }) {
+        // The same hotkey twice on one script would be one hotkey.
+        let dup = def.hotkeys.iter().position(|h| *h == hk);
+        match (*slot, dup) {
+            (Some(i), Some(d)) if i != d => {
+                def.hotkeys.remove(i);
+            }
+            (Some(i), _) if i < def.hotkeys.len() => def.hotkeys[i] = hk,
+            (Some(_), _) => {}
+            (None, None) => def.hotkeys.push(hk),
+            (None, Some(_)) => {}
+        }
+        *pick = None;
+    }
+    ctx.request_repaint();
+}
+
+/// 75 seconds as 1:15, an hour and a bit as 1:02:03.
+fn clock(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// The Advanced tab: every saved script in a list, each with a Run button that can be bound.
+/// Returns the script to open in Basic, when its Edit button is clicked.
+fn advanced(ui: &mut egui::Ui, cfg: &Config, list: &mut [ScriptDef], pick: &mut Option<Pick>) -> Option<usize> {
+    let running = list.iter().filter(|s| scripts::is_running(&s.name)).count();
+    ui.horizontal(|ui| {
+        let (text, colour) = if running == 0 { (tf!("{} saved, none running", list.len()), pal().muted) } else { (tf!("{running} of {} running", list.len()), pal().teal) };
+        ui.label(rt(text).family(semibold()).color(colour));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add_enabled(running > 0, ghost_button("Stop all")).clicked() {
+                scripts::stop_all();
+            }
+            if ui.add_enabled(running < list.len(), ghost_button("Run all")).on_hover_text(tx("Starts every script that isn't running")).clicked() {
+                for s in list.iter().filter(|s| !scripts::is_running(&s.name)) {
+                    scripts::start(s);
+                }
+            }
+        });
+    });
+    ui.label(rt("Every script you have saved, each with its own Run button. Bind a key, mouse button, controller button or trigger to a Run button and it works from any app. Any number of scripts can run at the same time: each one runs on its own, and one stopping or failing leaves the others running.").size(12.0).color(pal().muted));
+    if cfg.only_in_game {
+        ui.label(rt("Only in games is on: scripts pause while something other than a game is in front.").size(12.0).color(pal().teal));
+    }
+    if list.iter().any(|s| !s.hotkeys.is_empty()) && !scripts::allowed() {
+        ui.label(rt(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
+    }
+    ui.add_space(8.0);
+    if list.is_empty() {
+        ui.label(rt("No scripts saved yet. Make one on the Basic tab and it shows up here.").color(pal().faint));
+        return None;
+    }
+    let mut edit = None;
+    egui::ScrollArea::vertical().id_salt("scripts-advanced").auto_shrink([false, false]).show(ui, |ui| {
+        for i in 0..list.len() {
+            let name = list[i].name.clone();
+            let run = scripts::is_running(&name);
+            let last = scripts::last_line(&name);
+            let failed = !run && last.as_ref().is_some_and(|l| l.starts_with("Error"));
+            let frame = egui::Frame::none()
+                .fill(pal().card)
+                .stroke(Stroke::new(1.0_f32, if run { pal().teal } else { pal().border }))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0));
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(rt(if run { "●" } else { "○" }).color(if run { pal().teal } else if failed { Color32::from_rgb(240, 110, 110) } else { pal().faint }));
+                    ui.label(rt(&name).size(15.0).family(semibold()).color(pal().text));
+                    let state = match (scripts::running_for(&name), failed) {
+                        (Some(t), _) => rt(tf!("Running {}", clock(t))).color(pal().teal),
+                        (None, true) => rt("Stopped with an error").color(Color32::from_rgb(240, 110, 110)),
+                        (None, false) => rt("Stopped").color(pal().muted),
+                    };
+                    ui.label(state.size(12.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if run {
+                            if ui.add(primary_button("Stop")).clicked() {
+                                scripts::stop(&name);
+                            }
+                        } else if ui.add(primary_button("Run")).on_hover_text(tx("Runs until you press Stop")).clicked() {
+                            scripts::start(&list[i]);
+                        }
+                        if ui.add(ghost_button("Edit")).on_hover_text(tx("Opens the script on the Basic tab")).clicked() {
+                            edit = Some(i);
+                        }
+                        // What is left of the row shows the newest line the script wrote.
+                        if let Some(line) = last.filter(|l| !l.is_empty()) {
+                            let colour = if line.starts_with("Error") { Color32::from_rgb(240, 110, 110) } else { pal().faint };
+                            ui.add(egui::Label::new(egui::RichText::new(line).monospace().size(11.5).color(colour)).truncate());
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(rt("Run button").size(12.0).color(pal().muted));
+                    hotkey_chips(ui, &mut list[i], i, pick, "+ Bind");
+                    if !list[i].hotkeys.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            segmented(ui, &mut list[i].mode, &[(scripts::HotMode::Hold, "Hold"), (scripts::HotMode::Toggle, "Toggle")]);
+                        });
+                    }
+                });
+                if pick.as_ref().is_some_and(|p| p.0 == i) {
+                    ui.label(rt("Press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination; left click can't be used.").size(12.0).color(pal().muted));
+                } else if list[i].hotkeys.is_empty() {
+                    ui.label(rt("Not bound: this Run button only works here.").size(12.0).color(pal().faint));
+                }
+            });
+            ui.add_space(6.0);
+        }
+    });
+    if running > 0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    edit
+}
+
 impl App {
     pub(super) fn scripts_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         let list_id = egui::Id::new("scripts-list");
@@ -30,9 +233,33 @@ impl App {
         let mut list: Vec<ScriptDef> = ctx.data_mut(|d| d.get_temp(list_id)).unwrap_or_else(storage::load_scripts);
         let mut sel: usize = ctx.data(|d| d.get_temp(sel_id)).unwrap_or(0);
         let before = list.clone();
+        let tab_id = egui::Id::new("scripts-tab");
+        let mut tab: Tab = ctx.data(|d| d.get_temp(tab_id)).unwrap_or_else(first_tab);
+        // The hotkey being chosen: script, hotkey being replaced (None for a new one), what has
+        // been pressed so far, and when choosing began.
+        let pick_id = egui::Id::new("script-hotkey-pick");
+        let mut pick: Option<Pick> = ctx.data(|d| d.get_temp(pick_id));
+        if pick.as_ref().is_some_and(|p| p.0 >= list.len() || p.3.elapsed().as_secs() >= 10) {
+            pick = None;
+        }
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
             self.header(ui, "Scripts", cfg);
+            let was = tab;
+            major_tabs(ui, &mut tab);
+            if tab != was {
+                pick = None;
+            }
+            ui.add_space(10.0);
+            if tab == Tab::Advanced {
+                if let Some(edit) = advanced(ui, cfg, &mut list, &mut pick) {
+                    sel = edit;
+                    tab = Tab::Basic;
+                    pick = None;
+                }
+                pick_step(ui.ctx(), &mut list, &mut pick);
+                return;
+            }
             ui.horizontal(|ui| {
                 if ui.add(primary_button("+ New script")).clicked() {
                     let name = unique(&list, "New script");
@@ -135,72 +362,18 @@ impl App {
                 });
                 ui.add_space(6.0);
                 // Hotkeys: any key, mouse button, controller button or trigger, with modifiers.
-                let pick_id = egui::Id::new("script-hotkey-pick");
-                // (script, hotkey being replaced or None for a new one, what has been pressed so far, when it began)
-                let mut pick: Option<(usize, Option<usize>, scripts::Picker, std::time::Instant)> = ui.data(|d| d.get_temp(pick_id));
-                if pick.as_ref().is_some_and(|p| p.0 != sel || p.3.elapsed().as_secs() >= 10) {
+                if pick.as_ref().is_some_and(|p| p.0 != sel) {
                     pick = None;
                 }
-                let mut cancel = false;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(tx("Hotkeys"));
-                    let def = &mut list[sel];
-                    let mut remove = None;
-                    for (i, hk) in def.hotkeys.iter().enumerate() {
-                        let picking = pick.as_ref().is_some_and(|p| p.1 == Some(i));
-                        let text = if picking { rt("Press any button…").color(pal().accent) } else { rt(hk.label()).color(pal().text) };
-                        let chip = egui::Button::new(tx(text)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, if picking { pal().accent } else { pal().border })).rounding(Rounding::same(7.0));
-                        if ui.add(chip).on_hover_text(tx("Click, then press the new button")).clicked() && pick.is_none() {
-                            pick = Some((sel, Some(i), scripts::Picker::default(), std::time::Instant::now()));
-                        }
-                        if ui.add(egui::Button::new(rt("×").size(15.0).color(pal().muted)).frame(false)).on_hover_text(tx("Remove this hotkey")).clicked() {
-                            remove = Some(i);
-                        }
-                        ui.add_space(4.0);
-                    }
-                    if pick.as_ref().is_some_and(|p| p.1.is_none()) {
-                        let chip = egui::Button::new(rt("Press any button…").color(pal().accent)).min_size(vec2(0.0, CTL_H)).fill(pal().inset).stroke(Stroke::new(1.0_f32, pal().accent)).rounding(Rounding::same(7.0));
-                        ui.add(chip);
-                    }
-                    if pick.is_some() {
-                        cancel = ui.add(ghost_button("Cancel")).clicked();
-                    } else if ui.add(ghost_button("+ Add hotkey")).on_hover_text(tx("Then press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination.")).clicked() {
-                        pick = Some((sel, None, scripts::Picker::default(), std::time::Instant::now()));
-                    }
-                    if let Some(i) = remove {
-                        def.hotkeys.remove(i);
-                        pick = None;
-                    }
+                    hotkey_chips(ui, &mut list[sel], sel, &mut pick, "+ Add hotkey");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Laid out from the right, so the options are listed last first.
-                        segmented(ui, &mut def.mode, &[(scripts::HotMode::Hold, "Hold"), (scripts::HotMode::Toggle, "Toggle")]);
+                        segmented(ui, &mut list[sel].mode, &[(scripts::HotMode::Hold, "Hold"), (scripts::HotMode::Toggle, "Toggle")]);
                     });
                 });
-                if cancel {
-                    pick = None;
-                }
-                if let Some((_, slot, picker, _)) = &mut pick {
-                    let key = |vk: u16| crate::platform::key_is_down(vk);
-                    if let Some(hk) = picker.step(&scripts::Inputs { key: &key, pad: scripts::pad_snapshot() }) {
-                        let def = &mut list[sel];
-                        // The same hotkey twice on one script would be one hotkey.
-                        let dup = def.hotkeys.iter().position(|h| *h == hk);
-                        match (*slot, dup) {
-                            (Some(i), Some(d)) if i != d => {
-                                def.hotkeys.remove(i);
-                            }
-                            (Some(i), _) => def.hotkeys[i] = hk,
-                            (None, None) => def.hotkeys.push(hk),
-                            (None, Some(_)) => {}
-                        }
-                        pick = None;
-                    }
-                    ui.ctx().request_repaint();
-                }
-                ui.data_mut(|d| match &pick {
-                    Some(p) => d.insert_temp(pick_id, p.clone()),
-                    None => d.remove::<(usize, Option<usize>, scripts::Picker, std::time::Instant)>(pick_id),
-                });
+                pick_step(ui.ctx(), &mut list, &mut pick);
                 let def = &list[sel];
                 let hint = if pick.is_some() {
                     "Press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination; left click can't be used."
@@ -267,6 +440,13 @@ impl App {
         ctx.data_mut(|d| {
             d.insert_temp(list_id, list);
             d.insert_temp(sel_id, sel);
+            d.insert_temp(tab_id, tab);
+            match pick {
+                Some(p) => d.insert_temp(pick_id, p),
+                None => {
+                    d.remove::<Pick>(pick_id);
+                }
+            }
         });
     }
 }

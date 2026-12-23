@@ -554,7 +554,7 @@ fn file_dialog(save: bool, owner: isize, default_name: &str, filter: &str, ext: 
 
 /// Opens either profile format.
 pub fn open_profile_dialog(owner: isize) -> Option<std::path::PathBuf> {
-    file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp)\0*.padloom;*.amgp\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0All files (*.*)\0*.*\0\0", "padloom")
+    file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp;*.xml)\0*.padloom;*.amgp;*.xml\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0DS4Windows profile (*.xml)\0*.xml\0All files (*.*)\0*.*\0\0", "padloom")
 }
 
 pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {
@@ -635,6 +635,43 @@ pub fn clipboard_text() -> Option<String> {
 
 pub fn open_script_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Scripts (*.luau;*.lua;*.py;*.js;*.mjs;*.ps1;*.mcfunction;*.cfg;*.txt)\0*.luau;*.lua;*.py;*.js;*.mjs;*.ps1;*.mcfunction;*.cfg;*.txt\0All files (*.*)\0*.*\0\0", "lua")
+}
+
+/// Asks for a folder. None if the dialog was closed without choosing one.
+pub fn pick_folder(owner: isize, title: &str) -> Option<std::path::PathBuf> {
+    // Declared here: windows-sys keeps these behind a feature nothing else in Padloom needs.
+    #[repr(C)]
+    struct BrowseInfo {
+        owner: isize,
+        root: *const core::ffi::c_void,
+        display_name: *mut u16,
+        title: *const u16,
+        flags: u32,
+        callback: *const core::ffi::c_void,
+        param: isize,
+        image: i32,
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHBrowseForFolderW(info: *const BrowseInfo) -> *mut core::ffi::c_void;
+        fn SHGetPathFromIDListW(item: *const core::ffi::c_void, path: *mut u16) -> i32;
+    }
+    const BIF_RETURNONLYFSDIRS: u32 = 0x1;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x40;
+    let title = wide(title);
+    let mut name = [0u16; 260];
+    let info = BrowseInfo { owner, root: std::ptr::null(), display_name: name.as_mut_ptr(), title: title.as_ptr(), flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE, callback: std::ptr::null(), param: 0, image: 0 };
+    unsafe {
+        let item = SHBrowseForFolderW(&info);
+        if item.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let ok = SHGetPathFromIDListW(item, buf.as_mut_ptr()) != 0;
+        windows_sys::Win32::System::Com::CoTaskMemFree(item as _);
+        let len = buf.iter().position(|c| *c == 0).unwrap_or(0);
+        (ok && len > 0).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+    }
 }
 
 pub fn save_backup_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {

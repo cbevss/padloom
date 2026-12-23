@@ -642,7 +642,19 @@ pub struct PadRuntime {
     /// What the virtual controller should show this tick: inputs with nothing bound pass through,
     /// and unbound buttons with turbo on pulse.
     pub virt: PadSnapshot,
+    /// Chords: one input per chord in the set, and whether each is down.
+    chords: Vec<VInput>,
+    chord_on: Vec<bool>,
+    /// Per button in a chord: when it went down while it may still become part of one, whether a
+    /// chord has taken it, a tap owed because it was let go while waiting, and whether it was down.
+    chord_wait: [Option<f64>; BTN_COUNT],
+    chord_taken: [bool; BTN_COUNT],
+    chord_owed: [bool; BTN_COUNT],
+    chord_was: [bool; BTN_COUNT],
 }
+
+/// How long a button in a chord waits for its partner before it counts as pressed alone, in seconds.
+pub const CHORD_WINDOW: f64 = 0.05;
 
 const TRIGGER_HYSTERESIS: f32 = 0.03;
 
@@ -690,13 +702,62 @@ impl PadRuntime {
         }
         let snap = &*snap;
         let mut fx = std::mem::take(&mut self.fx);
+        // Each button as pressed on its own: not while a chord has it.
+        let mut alone = snap.buttons;
         {
             let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
+
+            // Chords first: a button a chord has taken, or that is still waiting to see whether
+            // its partner follows, isn't pressed on its own.
+            let chords: Vec<&Chord> = set.chords.iter().filter(|c| c.a != c.b && !c.binding.is_empty()).take(MAX_CHORDS).collect();
+            if self.chords.len() != chords.len() {
+                for v in self.chords.iter_mut() {
+                    v.force_release(&mut ctx);
+                }
+                self.chords.clear();
+                self.chords.resize_with(chords.len(), VInput::default);
+                self.chord_on = vec![false; chords.len()];
+            }
+            for i in 0..BTN_COUNT {
+                let down = snap.buttons[i];
+                if !chords.iter().any(|c| c.a.index() == i || c.b.index() == i) {
+                    (self.chord_wait[i], self.chord_taken[i], self.chord_owed[i]) = (None, false, false);
+                } else if down {
+                    if !self.chord_was[i] {
+                        self.chord_wait[i] = Some(now);
+                    } else if self.chord_wait[i].is_some_and(|t| now - t >= CHORD_WINDOW) {
+                        self.chord_wait[i] = None;
+                    }
+                } else {
+                    // Let go before the wait was over: it was a quick press of the button alone.
+                    self.chord_owed[i] = self.chord_wait[i].take().is_some();
+                    self.chord_taken[i] = false;
+                }
+                self.chord_was[i] = down;
+            }
+            for (n, c) in chords.iter().enumerate() {
+                let (a, b) = (c.a.index(), c.b.index());
+                // It starts when the second button arrives, however long the first has been held.
+                let fresh = self.chord_wait[a].is_some() || self.chord_wait[b].is_some();
+                let on = snap.buttons[a] && snap.buttons[b] && (self.chord_on[n] || fresh);
+                if on && !self.chord_on[n] {
+                    for i in [a, b] {
+                        if self.chord_wait[i].take().is_some() {
+                            self.chord_taken[i] = true;
+                        }
+                    }
+                }
+                self.chord_on[n] = on;
+                self.chords[n].update(on, Some(&c.binding), now, &mut ctx);
+            }
+            for i in 0..BTN_COUNT {
+                alone[i] = (snap.buttons[i] && !self.chord_taken[i] && self.chord_wait[i].is_none()) || std::mem::take(&mut self.chord_owed[i]);
+            }
 
             for (i, b) in Btn::ALL.into_iter().enumerate() {
                 // An unbound button with turbo still runs, so it can pulse the virtual controller.
                 let bind = set.buttons.get(&b).filter(|x| !x.is_empty() || x.turbo);
-                self.buttons[i].update(snap.buttons[i], bind, now, &mut ctx);
+                self.buttons[i].update(alone[i], bind, now, &mut ctx);
             }
 
             for side in 0..2 {
@@ -874,12 +935,12 @@ impl PadRuntime {
         self.virt = PadSnapshot::default();
         for (i, b) in Btn::ALL.into_iter().enumerate() {
             self.virt.buttons[i] = match set.buttons.get(&b) {
-                Some(x) if !x.is_empty() => x.pass && snap.buttons[i],
+                Some(x) if !x.is_empty() => x.pass && alone[i],
                 Some(x) if x.turbo => {
                     let v = &self.buttons[i];
                     matches!(v.phase, Phase::Active { .. }) && v.turbo_down
                 }
-                _ => snap.buttons[i],
+                _ => alone[i],
             };
         }
         for side in 0..2 {
@@ -924,6 +985,11 @@ impl PadRuntime {
         for v in self.radials.iter_mut() {
             v.force_release(&mut ctx);
         }
+        for v in self.chords.iter_mut() {
+            v.force_release(&mut ctx);
+        }
+        self.chord_on.iter_mut().for_each(|on| *on = false);
+        (self.chord_wait, self.chord_taken, self.chord_owed) = Default::default();
         (self.radial_at, self.radial_fire, self.flick_at, self.flick_owed) = Default::default();
         self.sets.drop_temporary();
         self.mouse_acc = [0.0; 2];
@@ -990,6 +1056,62 @@ mod tests {
             rt.tick(s, p, *t, 0.004, &mut mux);
         }
         mux.sink.log
+    }
+
+    fn both(a: Btn, b: Btn) -> PadSnapshot {
+        let mut s = snap_btn(a, true);
+        s.buttons[b.index()] = true;
+        s
+    }
+
+    fn chord_profile() -> Profile {
+        let mut p = profile_with(Btn::A, key(0x41));
+        p.sets[0].buttons.insert(Btn::LB, key(0x4C));
+        p.sets[0].chords.push(Chord { a: Btn::LB, b: Btn::A, binding: key(0x43) });
+        p
+    }
+
+    #[test]
+    fn a_chord_fires_in_place_of_its_two_buttons() {
+        let p = chord_profile();
+        let none = PadSnapshot::default();
+        // Together: only the chord's key.
+        let log = run(&p, &[(0.0, both(Btn::LB, Btn::A)), (0.2, both(Btn::LB, Btn::A)), (0.3, none), (0.4, none)]);
+        assert_eq!(log, vec!["+67", "-67"]);
+        // One a moment after the other, inside the wait.
+        let log = run(&p, &[(0.0, snap_btn(Btn::LB, true)), (0.03, both(Btn::LB, Btn::A)), (0.3, none), (0.4, none)]);
+        assert_eq!(log, vec!["+67", "-67"]);
+    }
+
+    #[test]
+    fn a_chord_button_alone_still_works_after_the_wait() {
+        let p = chord_profile();
+        let none = PadSnapshot::default();
+        // Held alone: its own key, once the wait is over.
+        let log = run(&p, &[(0.0, snap_btn(Btn::A, true)), (0.02, snap_btn(Btn::A, true)), (0.06, snap_btn(Btn::A, true)), (0.2, none)]);
+        assert_eq!(log, vec!["+65", "-65"]);
+        // A press shorter than the wait is still a press.
+        let log = run(&p, &[(0.0, snap_btn(Btn::A, true)), (0.02, none), (0.03, none)]);
+        assert_eq!(log, vec!["+65", "-65"]);
+        // Held first, then its partner: the first keeps its own key and the chord joins it.
+        let log = run(&p, &[(0.0, snap_btn(Btn::LB, true)), (0.1, snap_btn(Btn::LB, true)), (0.5, both(Btn::LB, Btn::A)), (0.6, snap_btn(Btn::LB, true)), (0.7, none)]);
+        assert_eq!(log, vec!["+76", "+67", "-67", "-76"]);
+    }
+
+    #[test]
+    fn a_chord_keeps_its_buttons_from_the_virtual_controller() {
+        let mut p = Profile::default();
+        p.sets[0].chords.push(Chord { a: Btn::X, b: Btn::Y, binding: key(0x43) });
+        let mut mux = Mux::new(Rec::default());
+        let mut rt = PadRuntime::default();
+        rt.tick(&both(Btn::X, Btn::Y), &p, 0.0, 0.004, &mut mux);
+        assert!(!rt.virt.buttons[Btn::X.index()] && !rt.virt.buttons[Btn::Y.index()]);
+        // Alone, an unbound chord button reaches the virtual controller after the wait.
+        let mut rt = PadRuntime::default();
+        rt.tick(&snap_btn(Btn::X, true), &p, 0.0, 0.004, &mut mux);
+        assert!(!rt.virt.buttons[Btn::X.index()]);
+        rt.tick(&snap_btn(Btn::X, true), &p, 0.06, 0.004, &mut mux);
+        assert!(rt.virt.buttons[Btn::X.index()]);
     }
 
     #[test]

@@ -958,7 +958,27 @@ pub struct Set {
     pub light_fx: LightFx,
     /// DualSense trigger effects for this set, [L2, R2], in place of the ones on the Options tab.
     pub trigger_fx: Option<[TriggerFx; 2]>,
+    /// Chords: two buttons pressed together do something of their own.
+    pub chords: Vec<Chord>,
 }
+
+/// Two buttons that, pressed together, fire `binding` in place of what each does alone.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Chord {
+    pub a: Btn,
+    pub b: Btn,
+    pub binding: Binding,
+}
+
+impl Default for Chord {
+    fn default() -> Self {
+        Self { a: Btn::LB, b: Btn::A, binding: Binding::default() }
+    }
+}
+
+/// Most chords a set can have.
+pub const MAX_CHORDS: usize = 12;
 
 /// A controller input a key can stand in for.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1004,6 +1024,7 @@ impl Default for Set {
             gyro: GyroCfg::default(),
             light: None,
             light_fx: LightFx::default(),
+            chords: Vec::new(),
             trigger_fx: None,
         }
     }
@@ -1042,7 +1063,7 @@ impl Set {
     /// Whether the controller's side of this set has anything in it.
     pub fn pad_used(&self) -> bool {
         let d = Set::default();
-        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks || self.gyro != d.gyro || self.light.is_some() || self.trigger_fx.is_some()
+        !self.name.is_empty() || !self.buttons.is_empty() || self.triggers != d.triggers || self.sticks != d.sticks || self.gyro != d.gyro || self.light.is_some() || self.trigger_fx.is_some() || !self.chords.is_empty()
     }
 
     /// Whether the keyboard and mouse's side has.
@@ -1317,6 +1338,30 @@ pub struct Config {
     pub virtual_ps4: bool,
     /// Vibration and trigger effects on PlayStation controllers.
     pub haptics: PadHaptics,
+    /// The version whose "what's new" has been shown. Empty before any has.
+    pub seen_version: String,
+    /// A folder profiles are also kept in, so a synced folder carries them to another PC. Empty for none.
+    pub sync_folder: String,
+    /// Count presses and time played, on this PC only.
+    pub usage_stats: bool,
+    /// The controller overlay served to streaming software as a web page.
+    pub stream: StreamCfg,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct StreamCfg {
+    pub on: bool,
+    /// The port on this PC the page is served from.
+    pub port: u16,
+    /// Show what games receive after rebinds, not what the controller itself sends.
+    pub sent: bool,
+}
+
+impl Default for StreamCfg {
+    fn default() -> Self {
+        Self { on: false, port: 47821, sent: false }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -1969,6 +2014,10 @@ impl Default for Config {
             saved_designs: Vec::new(),
             accent: AccentColour::Violet,
             input_glow: InputGlow::MatchAccent,
+            seen_version: String::new(),
+            sync_folder: String::new(),
+            usage_stats: true,
+            stream: StreamCfg::default(),
         }
     }
 }

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Padloom controller</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="pad"></canvas>
+<script>
+// Add ?colour=7c6cff (any hex colour) to the address to change what pressed buttons light up in,
+// and ?body=1b2030 for the controller's own colour.
+const q = new URLSearchParams(location.search);
+const hex = (name, fallback) => /^[0-9a-f]{6}$/i.test(q.get(name) || "") ? "#" + q.get(name) : fallback;
+const LIT = hex("colour", "#7c6cff"), BODY = hex("body", "#1b2030"), EDGE = "#3a4258", IDLE = "#2a3145", TEXT = "#c9d2e6";
+const canvas = document.getElementById("pad"), g = canvas.getContext("2d");
+let state = { on: false }, shown = { l: [0, 0], r: [0, 0], lt: 0, rt: 0 };
+
+function connect() {
+  const source = new EventSource("/events");
+  source.onmessage = e => { state = JSON.parse(e.data); };
+  source.onerror = () => { source.close(); state = { on: false }; setTimeout(connect, 1000); };
+}
+connect();
+
+function pill(x, y, w, h, r, fill, stroke) {
+  g.beginPath(); g.roundRect(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = 3; g.stroke(); }
+}
+function disc(x, y, r, fill, stroke) {
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = 3; g.stroke(); }
+}
+function label(text, x, y, size, lit) {
+  g.fillStyle = lit ? "#ffffff" : TEXT; g.font = "600 " + size + "px Segoe UI, sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(text, x, y + 1);
+}
+
+function draw() {
+  const ratio = window.devicePixelRatio || 1, w = innerWidth, h = innerHeight;
+  if (canvas.width !== w * ratio || canvas.height !== h * ratio) { canvas.width = w * ratio; canvas.height = h * ratio; }
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, w, h);
+  // The drawing is 800 by 520 and fits whatever size the source is given.
+  const k = Math.min(w / 800, h / 520);
+  g.translate((w - 800 * k) / 2, (h - 520 * k) / 2); g.scale(k, k);
+  g.globalAlpha = state.on ? 1 : 0.35;
+  const b = new Set(state.b || []), on = n => b.has(n);
+  const ease = (from, to) => from + (to - from) * 0.5;
+  shown.l = [ease(shown.l[0], (state.l || [0, 0])[0]), ease(shown.l[1], (state.l || [0, 0])[1])];
+  shown.r = [ease(shown.r[0], (state.r || [0, 0])[0]), ease(shown.r[1], (state.r || [0, 0])[1])];
+  shown.lt = ease(shown.lt, state.lt || 0); shown.rt = ease(shown.rt, state.rt || 0);
+  const ps = /Dual/.test(state.kind || "");
+
+  // Triggers and bumpers.
+  for (const [x, amount, bumper] of [[150, shown.lt, "LB"], [530, shown.rt, "RB"]]) {
+    pill(x, 20, 120, 46, 14, IDLE, EDGE);
+    g.save(); g.beginPath(); g.roundRect(x, 20, 120, 46, 14); g.clip();
+    g.fillStyle = LIT; g.fillRect(x, 20 + 46 * (1 - amount), 120, 46 * amount); g.restore();
+    pill(x - 10, 76, 140, 30, 12, on(bumper) ? LIT : IDLE, EDGE);
+  }
+  // Body.
+  g.beginPath();
+  g.moveTo(190, 110); g.lineTo(610, 110);
+  g.bezierCurveTo(700, 110, 740, 190, 760, 330); g.bezierCurveTo(775, 440, 740, 500, 690, 500);
+  g.bezierCurveTo(640, 500, 600, 430, 540, 390); g.lineTo(260, 390);
+  g.bezierCurveTo(200, 430, 160, 500, 110, 500); g.bezierCurveTo(60, 500, 25, 440, 40, 330);
+  g.bezierCurveTo(60, 190, 100, 110, 190, 110); g.closePath();
+  g.fillStyle = BODY; g.fill(); g.strokeStyle = EDGE; g.lineWidth = 4; g.stroke();
+
+  // Sticks: Xbox has the left one high, PlayStation has both low.
+  const sticks = ps ? [[290, 330, shown.l, "LStick"], [510, 330, shown.r, "RStick"]] : [[190, 210, shown.l, "LStick"], [510, 330, shown.r, "RStick"]];
+  for (const [x, y, at, name] of sticks) {
+    disc(x, y, 52, "#121623", EDGE);
+    disc(x + at[0] * 24, y - at[1] * 24, 34, on(name) ? LIT : IDLE, EDGE);
+  }
+  // D-pad.
+  const [dx, dy] = ps ? [180, 220] : [290, 330];
+  for (const [name, ox, oy] of [["DUp", 0, -34], ["DDown", 0, 34], ["DLeft", -34, 0], ["DRight", 34, 0]]) {
+    pill(dx + ox - 16, dy + oy - 16, 32, 32, 7, on(name) ? LIT : IDLE, EDGE);
+  }
+  pill(dx - 16, dy - 16, 32, 32, 4, IDLE, null);
+  // Face buttons.
+  const faces = ps ? [["A", 0, 44, "✕"], ["B", 44, 0, "○"], ["X", -44, 0, "□"], ["Y", 0, -44, "△"]] : [["A", 0, 44, "A"], ["B", 44, 0, "B"], ["X", -44, 0, "X"], ["Y", 0, -44, "Y"]];
+  for (const [name, ox, oy, text] of faces) {
+    disc(610 + ox, 215 + oy, 24, on(name) ? LIT : IDLE, EDGE);
+    label(text, 610 + ox, 215 + oy, 20, on(name));
+  }
+  // The middle.
+  pill(330, 200, 44, 22, 11, on("Back") ? LIT : IDLE, EDGE);
+  pill(426, 200, 44, 22, 11, on("Start") ? LIT : IDLE, EDGE);
+  disc(400, 160, 20, on("Guide") ? LIT : IDLE, EDGE);
+  if (ps) pill(330, 236, 140, 50, 10, on("Touchpad") ? LIT : IDLE, EDGE);
+  else if (on("Misc1")) disc(400, 250, 12, LIT, EDGE);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
