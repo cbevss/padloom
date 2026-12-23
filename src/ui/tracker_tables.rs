@@ -486,7 +486,9 @@ impl App {
             for e in entries {
                 let p = &e["profile"];
                 let record = &e["record"];
-                let g = |k: &str| [&record[k], &p["ranked_season_mode_record"][k]].into_iter().find(|v| v.is_number()).map(tracker::n);
+                // The board's own record leaves some figures out, which the player's for that queue has.
+                let queue = if mode.slug == "ranked-solo" { "ranked_solo_season_mode_record" } else { "ranked_season_mode_record" };
+                let g = |k: &str| [&record[k], &p[queue][k]].into_iter().find(|v| v.is_number()).map(tracker::n);
                 let rank = [&p["ranked_season_record"], &p["ranked_solo_season_record"], &p["legend_season_record"]][match mode.slug.as_str() { "ranked-solo" => 1, "legend-division" => 2, _ => 0 }]["rank"].as_str().unwrap_or("");
                 let name = p["username"].as_str().unwrap_or("?");
                 let moved = tracker::n(&e["position_delta"]);
