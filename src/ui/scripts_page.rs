@@ -161,7 +161,7 @@ fn advanced(ui: &mut egui::Ui, cfg: &Config, list: &mut [ScriptDef], pick: &mut 
         return None;
     }
     let mut edit = None;
-    egui::ScrollArea::vertical().id_salt("scripts-advanced").auto_shrink([false, false]).show(ui, |ui| {
+    page_scroll(ui, |ui| {
         for i in 0..list.len() {
             let name = list[i].name.clone();
             let run = scripts::is_running(&name);
@@ -243,7 +243,7 @@ impl App {
             pick = None;
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Scripts", cfg);
             let was = tab;
             major_tabs(ui, &mut tab);

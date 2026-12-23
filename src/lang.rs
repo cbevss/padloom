@@ -167,6 +167,13 @@ pub fn tr(text: &str) -> &str {
     table(now()).and_then(|t| t.get(text).copied()).unwrap_or(text)
 }
 
+/// A text whose English is one word with several meanings: a home page and the Home key, a
+/// player's level and a level surface. English shows the word; the other languages go by the
+/// fuller text, which says which one is meant.
+pub fn meant(word: &'static str, fuller: &'static str) -> &'static str {
+    if now() == Lang::English { word } else { tr(fuller) }
+}
+
 /// A text made from a pattern with values in it ("Saved {} clips"), in the language being
 /// shown. It is given the pattern and the finished English; the values are read back out of
 /// the English and put into the translated pattern, which may hold them in another order.

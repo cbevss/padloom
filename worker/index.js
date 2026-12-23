@@ -11,6 +11,7 @@ const SLUG = /^[a-z0-9-]{1,48}$/;
 const NAME = /^[\w.\-]{1,32}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const NUMBER = /^\d{1,3}$/;
+const PLATFORM = /^(pc|console|all)$/;
 const MINUTE = 60, HOUR = 3600, DAY = 86400;
 
 // What each part of a profile may be asked with, and how long its answer is kept.
@@ -53,7 +54,12 @@ function route(path, params) {
   // A match that has ended never changes.
   if (parts.length === 2 && parts[0] === "match" && UUID.test(parts[1])) return made(`/matches/${parts[1].toLowerCase()}`, "", 7 * DAY);
   if (parts.length === 2 && parts[0] === "leaderboard" && parts[1] === "ranked")
-    return made("/leaderboards/ranked", pick({ stat: /^(rp|wins|kills)$/, platform: /^(pc|console|all)$/, season: SLUG, page: NUMBER, per_page: NUMBER }, ["stat", "platform"]), 30 * MINUTE);
+    return made("/leaderboards/ranked", pick({ stat: /^(rp|wins|losses|abandons|kills|deaths)$/, platform: PLATFORM, season: SLUG, page: NUMBER, per_page: NUMBER }, ["stat", "platform"]), 30 * MINUTE);
+  if (parts.length === 3 && parts[0] === "leaderboard" && parts[1] === "playlists" && SLUG.test(parts[2]))
+    return made(`/leaderboards/playlists/${parts[2]}`, pick({ stat: /^(rp|position|wr|wins|losses|abandons|kd|kills|deaths|hs)$/, platform: PLATFORM, region: SLUG, season: SLUG, page: NUMBER, per_page: NUMBER }, ["stat", "platform"]), 30 * MINUTE);
+  // How many players stand in each rank, which stats.cc works out anew only now and then.
+  if (parts.length === 2 && parts[0] === "distribution" && parts[1] === "ranks")
+    return made("/distributions/ranks", pick({ platform: PLATFORM, playlist: SLUG, season: SLUG }, ["platform"]), 6 * HOUR);
   return null;
 }
 

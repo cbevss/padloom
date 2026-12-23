@@ -1,46 +1,72 @@
-//! How the Tracker tab looks. It has a look of its own, apart from the rest of the app: a dark
-//! slate, panels with hairlines, numbers set large, bars and rings in place of bare figures.
+//! How the Tracker tab looks: the app's own colours and lettering, with figures set large, and
+//! the colour of a player's rank as the one light on the page.
 
-use super::theme::{lerp_color, rt, semibold, ts};
+use super::theme::{self, card, display, figures, lerp_color, pal, rt, semibold};
 use crate::tracker;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke};
 use serde_json::Value;
 
-pub(super) const BG: Color32 = Color32::from_rgb(0x0A, 0x0D, 0x14);
-pub(super) const PANEL: Color32 = Color32::from_rgb(0x11, 0x16, 0x21);
-pub(super) const RAISED: Color32 = Color32::from_rgb(0x19, 0x20, 0x2E);
-pub(super) const LINE: Color32 = Color32::from_rgb(0x26, 0x2F, 0x42);
-pub(super) const TEXT: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF8);
-pub(super) const MUTED: Color32 = Color32::from_rgb(0x98, 0xA5, 0xBA);
-pub(super) const FAINT: Color32 = Color32::from_rgb(0x66, 0x73, 0x8B);
-pub(super) const WIN: Color32 = Color32::from_rgb(0x35, 0xD6, 0x9B);
-pub(super) const LOSS: Color32 = Color32::from_rgb(0xFF, 0x5E, 0x6E);
-pub(super) const GOLD: Color32 = Color32::from_rgb(0xFF, 0xC4, 0x4D);
-pub(super) const ACCENT: Color32 = Color32::from_rgb(0x3D, 0xB4, 0xFF);
+pub(super) fn ink() -> Color32 {
+    pal().text
+}
 
-/// The page's own widget colours, set on its part of the window only.
+pub(super) fn muted() -> Color32 {
+    pal().muted
+}
+
+pub(super) fn faint() -> Color32 {
+    lerp_color(pal().faint, pal().muted, 0.45)
+}
+
+pub(super) fn line() -> Color32 {
+    pal().border
+}
+
+pub(super) fn accent() -> Color32 {
+    pal().accent
+}
+
+pub(super) fn win() -> Color32 {
+    if pal().light { Color32::from_rgb(0x08, 0x80, 0x5A) } else { Color32::from_rgb(0x35, 0xD6, 0x9B) }
+}
+
+pub(super) fn loss() -> Color32 {
+    if pal().light { Color32::from_rgb(0xCC, 0x33, 0x47) } else { Color32::from_rgb(0xFF, 0x5E, 0x6E) }
+}
+
+pub(super) fn gold() -> Color32 {
+    if pal().light { Color32::from_rgb(0x8F, 0x5D, 0x00) } else { Color32::from_rgb(0xFF, 0xC4, 0x4D) }
+}
+
+/// How bright a colour is to the eye, 0 to 1, as contrast is worked out.
+fn brightness(c: Color32) -> f32 {
+    let part = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+}
+
+pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (brightness(a), brightness(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A colour of the game's brought far enough towards the text's to be read on a card.
+pub(super) fn legible(colour: Color32) -> Color32 {
+    (0..=10).map(|step| lerp_color(colour, ink(), step as f32 / 10.0)).find(|c| contrast(*c, pal().card) >= 4.5).unwrap_or_else(ink)
+}
+
+/// The page's own touches, on its part of the window only: words can't be marked, and a row of
+/// them is no taller than they are.
 pub(super) fn dress(ui: &mut egui::Ui) {
-    let style = ui.style_mut();
-    style.interaction.selectable_labels = false;
-    let v = &mut style.visuals;
-    *v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    v.window_stroke = Stroke::new(1.0_f32, LINE);
-    v.extreme_bg_color = Color32::from_rgb(0x0C, 0x10, 0x19);
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
-    v.selection.stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.weak_bg_fill = RAISED;
-        w.bg_fill = RAISED;
-        w.bg_stroke = Stroke::new(1.0_f32, LINE);
-        w.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        w.rounding = Rounding::same(8.0);
-    }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.7));
+    ui.style_mut().interaction.selectable_labels = false;
+    ui.spacing_mut().interact_size.y = 18.0;
+}
+
+/// Makes room again for what is pressed, such as a list to choose from.
+pub(super) fn roomy(ui: &mut egui::Ui) {
+    ui.spacing_mut().interact_size.y = theme::CTL_H;
 }
 
 pub(super) fn num(v: f64) -> String {
@@ -52,7 +78,7 @@ pub(super) fn num(v: f64) -> String {
         }
         out.push(c);
     }
-    if v < 0.0 { format!("-{out}") } else { out }
+    if v < 0.0 && digits != "0" { format!("-{out}") } else { out }
 }
 
 pub(super) fn signed(v: f64) -> String {
@@ -75,7 +101,7 @@ pub(super) fn hex(text: &str) -> Option<Color32> {
 
 /// A season's own colour, as the game's lists give it.
 pub(super) fn season_tint(config: Option<&Value>, season: &str) -> Color32 {
-    config.and_then(|c| c["seasons"][season]["primary_color"].as_str()).and_then(hex).unwrap_or(ACCENT)
+    config.and_then(|c| c["seasons"][season]["primary_color"].as_str()).and_then(hex).unwrap_or_else(accent)
 }
 
 /// "Y11S4" for a season, when the lists say which it is.
@@ -96,82 +122,134 @@ pub(super) fn bold(text: RichText) -> RichText {
     text.family(semibold())
 }
 
+/// Names and headline figures, in the display lettering.
+pub(super) fn din(text: RichText) -> RichText {
+    text.family(display())
+}
+
+/// Figures in running lines and tables, each as wide as the next.
+pub(super) fn fig(text: RichText) -> RichText {
+    text.family(figures())
+}
+
 pub(super) fn kd_colour(kd: f64) -> Color32 {
     if kd >= 1.2 {
-        WIN
-    } else if kd >= 1.0 {
-        TEXT
+        win()
     } else if kd >= 0.8 {
-        MUTED
+        ink()
     } else {
-        LOSS
+        loss()
     }
 }
 
 pub(super) fn rate_colour(percent: f64) -> Color32 {
     if percent >= 55.0 {
-        WIN
+        win()
     } else if percent >= 45.0 {
-        TEXT
+        ink()
     } else {
-        LOSS
+        loss()
+    }
+}
+
+/// Up is good, down is bad, and nought is neither.
+pub(super) fn way_colour(v: f64) -> Color32 {
+    if v > 0.0 {
+        win()
+    } else if v < 0.0 {
+        loss()
+    } else {
+        ink()
     }
 }
 
 pub(super) fn outcome_colour(outcome: &str) -> Color32 {
     match outcome {
-        "win" => WIN,
-        "loss" => LOSS,
-        _ => FAINT,
+        "win" => win(),
+        "loss" => loss(),
+        _ => faint(),
     }
 }
 
 pub(super) fn note(ui: &mut egui::Ui, text: impl Into<String>, colour: Color32) {
-    ui.add(egui::Label::new(rt(text).size(12.0).color(colour)).wrap());
+    ui.add(egui::Label::new(rt(text).size(12.5).color(colour)).wrap());
 }
 
-/// A rounded box filled with a blend of colours: `colour` is asked for each corner of the
-/// outline by where it is in the box, 0 to 1 across and down.
+/// A rounded box filled with a blend of colours: `colour` is asked for points across the box
+/// by where they are in it, 0 to 1 across and down.
 pub(super) fn gradient(painter: &egui::Painter, rect: Rect, radius: f32, colour: impl Fn(f32, f32) -> Color32) {
-    let at = |p: egui::Pos2| colour(((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0), ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0));
+    const DOWN: usize = 4;
     let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let (w, h) = (rect.width().max(1.0), rect.height().max(1.0));
+    // Upright cuts through the box: close together round the corners, even in between.
+    let mut cuts: Vec<f32> = (0..=6).map(|i| r * (1.0 - (i as f32 * 15.0).to_radians().cos())).collect();
+    cuts.extend((1..16).map(|i| r + (w - 2.0 * r) * i as f32 / 16.0));
+    cuts.extend((0..=6).rev().map(|i| w - r * (1.0 - (i as f32 * 15.0).to_radians().cos())));
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.center(), at(rect.center()));
-    let corners = [(rect.right() - r, rect.top() + r, -90.0_f32), (rect.right() - r, rect.bottom() - r, 0.0), (rect.left() + r, rect.bottom() - r, 90.0), (rect.left() + r, rect.top() + r, 180.0)];
-    let mut count = 0u32;
-    for (cx, cy, start) in corners {
-        for step in 0..=6 {
-            let a = (start + 15.0 * step as f32).to_radians();
-            let p = pos2(cx + r * a.cos(), cy + r * a.sin());
-            mesh.colored_vertex(p, at(p));
-            count += 1;
+    for x in &cuts {
+        let near = x.min(w - x).min(r);
+        let inset = r - (r * r - (r - near) * (r - near)).max(0.0).sqrt();
+        for step in 0..=DOWN {
+            let y = inset + (h - 2.0 * inset) * step as f32 / DOWN as f32;
+            mesh.colored_vertex(rect.min + vec2(*x, y), colour(x / w, y / h));
         }
     }
-    for i in 0..count {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
+    let column = DOWN as u32 + 1;
+    for i in 0..cuts.len() as u32 - 1 {
+        for step in 0..DOWN as u32 {
+            let a = i * column + step;
+            mesh.add_triangle(a, a + 1, a + column);
+            mesh.add_triangle(a + 1, a + column, a + column + 1);
+        }
     }
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// The frame every block of the page sits in.
+/// Light around a point, strongest in the middle and gone at `radius`.
+pub(super) fn glow(painter: &egui::Painter, at: egui::Pos2, radius: f32, colour: Color32, strength: f32) {
+    const ROUND: u32 = 40;
+    const RINGS: u32 = 7;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(at, colour.gamma_multiply(strength));
+    for ring in 1..=RINGS {
+        let share = ring as f32 / RINGS as f32;
+        let fade = (1.0 - share) * (1.0 - share);
+        for i in 0..ROUND {
+            let a = i as f32 / ROUND as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(at + vec2(a.cos(), a.sin()) * radius * share, colour.gamma_multiply(strength * fade));
+        }
+    }
+    for i in 0..ROUND {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % ROUND);
+        for ring in 0..RINGS - 1 {
+            let (a, b) = (1 + ring * ROUND + i, 1 + ring * ROUND + (i + 1) % ROUND);
+            mesh.add_triangle(a, b, a + ROUND);
+            mesh.add_triangle(b, a + ROUND, b + ROUND);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The frame most blocks of the page sit in: the app's card, a little closer set.
 pub(super) fn panel() -> egui::Frame {
-    egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(12.0)).inner_margin(egui::Margin::same(14.0))
+    card().inner_margin(egui::Margin { left: 18.0, right: 18.0, top: 14.0, bottom: 16.0 })
 }
 
 /// A block's title, with a quiet line at its right.
 pub(super) fn head(ui: &mut egui::Ui, title: &str, side: Option<String>) {
     ui.horizontal(|ui| {
-        let (bar, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
-        ui.painter().rect_filled(bar, Rounding::same(1.5), ACCENT);
-        ui.label(bold(rt(title)).size(13.5).color(TEXT));
+        ui.label(din(rt(title)).size(theme::SECTION).color(ink()));
         if let Some(side) = side {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Label::new(plain(side).size(11.5).color(FAINT)).truncate());
+                ui.add(egui::Label::new(plain(side).size(12.0).color(faint())).truncate());
             });
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 }
+
+/// How far apart the page's blocks are.
+pub(super) const GAP: f32 = 14.0;
 
 /// A titled block as wide as the room it is given.
 pub(super) fn boxed(ui: &mut egui::Ui, title: &str, side: Option<String>, add: impl FnOnce(&mut egui::Ui)) {
@@ -180,12 +258,36 @@ pub(super) fn boxed(ui: &mut egui::Ui, title: &str, side: Option<String>, add: i
         head(ui, title, side);
         add(ui);
     });
-    ui.add_space(10.0);
+    ui.add_space(GAP);
+}
+
+/// Blocks beside one another, each in a column of its own; under one another in a narrow window.
+pub(super) fn columns(ui: &mut egui::Ui, shares: &[f32], narrow: f32, mut add: impl FnMut(&mut egui::Ui, usize)) {
+    let full = ui.available_width();
+    if full < narrow {
+        for n in 0..shares.len() {
+            add(ui, n);
+        }
+        return;
+    }
+    let whole: f32 = shares.iter().sum();
+    let room = full - GAP * (shares.len() as f32 - 1.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for (n, share) in shares.iter().enumerate() {
+            let w = room * share / whole;
+            ui.allocate_ui_with_layout(vec2(w, 10.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                add(ui, n);
+            });
+        }
+    });
 }
 
 pub(super) fn paint_bar(painter: &egui::Painter, r: Rect, share: f64, colour: Color32) {
     let round = Rounding::same(r.height() / 2.0);
-    painter.rect_filled(r, round, LINE);
+    painter.rect_filled(r, round, line());
     let w = r.width() * share.clamp(0.0, 1.0) as f32;
     if w > 0.5 {
         painter.rect_filled(Rect::from_min_size(r.min, vec2(w.max(r.height()), r.height())), round, colour);
@@ -194,7 +296,7 @@ pub(super) fn paint_bar(painter: &egui::Painter, r: Rect, share: f64, colour: Co
 
 /// A bar filled to a share of its width.
 pub(super) fn bar(ui: &mut egui::Ui, width: f32, share: f64, colour: Color32) {
-    let (r, _) = ui.allocate_exact_size(vec2(width, 5.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
     paint_bar(ui.painter(), r, share, colour);
 }
 
@@ -202,171 +304,112 @@ pub(super) fn bar(ui: &mut egui::Ui, width: f32, share: f64, colour: Color32) {
 pub(super) fn split_bar(ui: &mut egui::Ui, width: f32, height: f32, parts: &[(f64, Color32)]) {
     let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let whole: f64 = parts.iter().map(|p| p.0).sum();
-    ui.painter().rect_filled(r, Rounding::same(height / 2.0), LINE);
+    let end = height / 2.0;
     if whole <= 0.0 {
+        ui.painter().rect_filled(r, Rounding::same(end), line());
         return;
     }
-    let painter = ui.painter().with_clip_rect(r);
     let mut x = r.left();
     for (n, (amount, colour)) in parts.iter().enumerate() {
         let w = r.width() * (*amount / whole) as f32;
         if w <= 0.0 {
             continue;
         }
-        let last = n + 1 == parts.len() || parts[n + 1..].iter().all(|p| p.0 <= 0.0);
-        let round = Rounding { nw: if x <= r.left() { height / 2.0 } else { 0.0 }, sw: if x <= r.left() { height / 2.0 } else { 0.0 }, ne: if last { height / 2.0 } else { 0.0 }, se: if last { height / 2.0 } else { 0.0 } };
-        painter.rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2(w - if last { 0.0 } else { 2.0 }, height)), round, *colour);
+        let first = x <= r.left();
+        let last = parts[n + 1..].iter().all(|p| p.0 <= 0.0);
+        let round = Rounding { nw: if first { end } else { 0.0 }, sw: if first { end } else { 0.0 }, ne: if last { end } else { 0.0 }, se: if last { end } else { 0.0 } };
+        ui.painter().rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2((w - if last { 0.0 } else { 2.0 }).max(1.0), height)), round, *colour);
         x += w;
     }
 }
 
-/// A figure with a bar after it, for a table: "61.9%" and how full that is.
-pub(super) fn metered(ui: &mut egui::Ui, text: String, share: f64, colour: Color32, text_colour: Color32) {
+/// A figure with a bar after it, for a table: how many, beside the most there is.
+pub(super) fn metered(ui: &mut egui::Ui, text: String, share: f64, colour: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, FontId::proportional(12.5), text_colour);
-    let b = Rect::from_min_max(pos2(r.left() + 50.0, r.center().y - 2.5), pos2(r.right() - 6.0, r.center().y + 2.5));
+    ui.painter().text(r.left_center() + vec2(38.0, 0.0), Align2::RIGHT_CENTER, text, FontId::new(15.0, figures()), ink());
+    let b = Rect::from_min_max(pos2(r.left() + 48.0, r.center().y - 2.0), pos2(r.right() - 4.0, r.center().y + 2.0));
     if b.width() > 14.0 {
         paint_bar(ui.painter(), b, share, colour);
     }
 }
 
-/// A ring filled to a share, with a figure in its middle.
-pub(super) fn ring(ui: &mut egui::Ui, size: f32, share: f64, colour: Color32, big: String, small: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let (c, radius) = (r.center(), size / 2.0 - 6.0);
-    let arc = |to: f32| -> Vec<egui::Pos2> {
-        let steps = 72;
-        (0..=steps).map(|i| {
-            let a = to * i as f32 / steps as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            pos2(c.x + radius * a.cos(), c.y + radius * a.sin())
-        }).collect()
-    };
-    let painter = ui.painter();
-    painter.add(egui::Shape::line(arc(1.0), Stroke::new(7.0_f32, LINE)));
-    let share = share.clamp(0.0, 1.0) as f32;
-    if share > 0.003 {
-        painter.add(egui::Shape::line(arc(share), Stroke::new(7.0_f32, colour)));
+/// A share won, set against half: the bar leaves the middle to the right above 50% and to the
+/// left below it, so a column of them shows at a glance where a player wins.
+pub(super) fn against_half(ui: &mut egui::Ui, percent: f64) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let p = ui.painter();
+    p.text(r.left_center() + vec2(38.0, 0.0), Align2::RIGHT_CENTER, format!("{percent:.0}%"), FontId::new(15.0, figures()), ink());
+    let b = Rect::from_min_max(pos2(r.left() + 48.0, r.center().y - 2.0), pos2(r.right() - 4.0, r.center().y + 2.0));
+    if b.width() < 24.0 {
+        return;
     }
-    painter.text(c - vec2(0.0, 6.0), Align2::CENTER_CENTER, big, FontId::new(size * 0.2, semibold()), TEXT);
-    painter.text(c + vec2(0.0, size * 0.15), Align2::CENTER_CENTER, ts(small), FontId::proportional(10.5), MUTED);
+    let mid = b.center().x;
+    p.rect_filled(b, Rounding::same(2.0), line());
+    // Past 20 points either way is as far as the bar goes.
+    let reach = ((percent - 50.0) / 20.0).clamp(-1.0, 1.0) as f32 * b.width() / 2.0;
+    if reach.abs() > 0.5 {
+        p.rect_filled(Rect::from_x_y_ranges(egui::Rangef::new(mid.min(mid + reach), mid.max(mid + reach)), b.y_range()), Rounding::same(2.0), if reach > 0.0 { win() } else { loss() });
+    }
+    p.vline(mid, r.center().y - 5.0..=r.center().y + 5.0, Stroke::new(1.0_f32, muted()));
 }
 
 /// One figure: what it is, the figure, and a line under it.
 pub(super) fn stat(ui: &mut egui::Ui, width: f32, label: &str, value: String, under: String, colour: Color32) {
-    ui.allocate_ui_with_layout(vec2(width, 48.0), Layout::top_down(Align::Min), |ui| {
+    ui.allocate_ui_with_layout(vec2(width, 40.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add(egui::Label::new(rt(label).size(11.0).color(MUTED)).truncate());
-        ui.add(egui::Label::new(bold(plain(value)).size(19.0).color(colour)).truncate());
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add(egui::Label::new(rt(label).size(12.0).color(muted())).truncate());
+        ui.add(egui::Label::new(din(plain(value)).size(21.0).color(colour)).truncate());
         if !under.is_empty() {
-            ui.add(egui::Label::new(plain(under).size(10.5).color(FAINT)).truncate());
+            ui.add(egui::Label::new(plain(under).size(11.5).color(faint())).truncate());
         }
     });
-}
-
-/// One headline figure in a box of its own, with a mark for whether it is up or down on the
-/// season before and what it was then.
-pub(super) fn trend_card(ui: &mut egui::Ui, width: f32, label: &str, value: String, now: f64, before: Option<(f64, String)>) {
-    panel().show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.set_width(width - 28.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(rt(label).size(12.0).color(MUTED));
-            ui.horizontal(|ui| {
-                ui.label(bold(plain(value)).size(27.0).color(TEXT));
-                if let Some((was, _)) = &before {
-                    if (now - *was).abs() > 1e-9 {
-                        let up = now > *was;
-                        let (r, _) = ui.allocate_exact_size(vec2(24.0, 16.0), Sense::hover());
-                        let colour = if up { WIN } else { LOSS };
-                        let y = |v: f32| if up { r.bottom() - 2.0 - v * 12.0 } else { r.top() + 2.0 + v * 12.0 };
-                        let line = vec![pos2(r.left() + 1.0, y(0.0)), pos2(r.left() + 8.0, y(0.55)), pos2(r.left() + 12.0, y(0.3)), pos2(r.left() + 21.0, y(1.0))];
-                        ui.painter().add(egui::Shape::line(line, Stroke::new(2.0_f32, colour)));
-                        ui.painter().add(egui::Shape::line(vec![pos2(r.left() + 15.0, y(1.0)), pos2(r.left() + 21.0, y(1.0)), pos2(r.left() + 21.0, y(0.55))], Stroke::new(2.0_f32, colour)));
-                    }
-                }
-            });
-            ui.label(plain(match &before {
-                Some((_, text)) => tf!("{} last season", text),
-                None => "\u{2013}".to_string(),
-            }).size(11.0).color(FAINT));
-        });
-    });
-}
-
-/// Values over days as a filled line from nought up, with the day under the pointer.
-pub(super) fn area_chart(ui: &mut egui::Ui, height: f32, points: &[(String, f64)], colour: Color32, show: impl Fn(f64) -> String) {
-    if points.len() < 2 {
-        return note(ui, "Not enough days played yet to draw a line.", MUTED);
-    }
-    let hi = points.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-6) * 1.15;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let plot = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 6.0), pos2(rect.right() - 8.0, rect.bottom() - 20.0));
-    let at = |i: usize| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * (points[i].1 / hi) as f32);
-    let painter = ui.painter();
-    let small = FontId::proportional(10.5);
-    for step in 0..=2 {
-        let y = plot.bottom() - plot.height() * step as f32 / 2.0;
-        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, LINE.gamma_multiply(0.7)));
-        painter.text(pos2(rect.left(), y), Align2::LEFT_CENTER, show(hi * step as f64 / 2.0), small.clone(), FAINT);
-    }
-    let line: Vec<egui::Pos2> = (0..points.len()).map(at).collect();
-    let mut mesh = egui::Mesh::default();
-    for (i, p) in line.iter().enumerate() {
-        mesh.colored_vertex(*p, colour.gamma_multiply(0.28));
-        mesh.colored_vertex(pos2(p.x, plot.bottom()), colour.gamma_multiply(0.0));
-        if i > 0 {
-            let b = (i * 2) as u32;
-            mesh.add_triangle(b - 2, b - 1, b);
-            mesh.add_triangle(b - 1, b, b + 1);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
-    painter.add(egui::Shape::line(line.clone(), Stroke::new(2.0_f32, colour)));
-    for dot in &line {
-        painter.circle_filled(*dot, 3.0, PANEL);
-        painter.circle_filled(*dot, 2.0, colour);
-    }
-    painter.text(pos2(plot.left(), rect.bottom()), Align2::LEFT_BOTTOM, &points[0].0, small.clone(), FAINT);
-    painter.text(pos2(plot.right(), rect.bottom()), Align2::RIGHT_BOTTOM, &points[points.len() - 1].0, small, FAINT);
-    if let Some(pointer) = response.hover_pos() {
-        let nearest = (((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) * (points.len() - 1) as f32).round() as usize;
-        painter.line_segment([pos2(line[nearest].x, plot.top()), pos2(line[nearest].x, plot.bottom())], Stroke::new(1.0_f32, MUTED.gamma_multiply(0.5)));
-        painter.circle_filled(line[nearest], 4.0, TEXT);
-        response.on_hover_text_at_pointer(format!("{}   {}", points[nearest].0, show(points[nearest].1)));
-    }
 }
 
 /// Figures in rows of so many.
 pub(super) fn stats(ui: &mut egui::Ui, columns: usize, items: &[(&str, String, String, Color32)]) {
-    let gap = 10.0;
+    let gap = 12.0;
+    // In little room, fewer to a row rather than each cut short.
+    let fit = columns.min(((ui.available_width() + gap) / (84.0 + gap)).floor() as usize).max(1);
+    // And rows of the same length where they can be, rather than a last one left over.
+    let columns = if fit >= items.len() { fit } else { (fit.div_ceil(2)..=fit).rev().find(|n| items.len() % n == 0).unwrap_or(fit) };
     let width = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).max(40.0);
-    for line in items.chunks(columns) {
+    for (n, row) in items.chunks(columns).enumerate() {
+        if n > 0 {
+            ui.add_space(8.0);
+        }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (label, value, under, colour) in line {
+            for (label, value, under, colour) in row {
                 stat(ui, width, label, value.clone(), under.clone(), *colour);
             }
         });
-        ui.add_space(4.0);
     }
+}
+
+/// A small filled arrowhead, up or down.
+pub(super) fn arrow(p: &egui::Painter, at: egui::Pos2, up: bool, colour: Color32) {
+    let y = if up { 1.0 } else { -1.0 };
+    p.add(egui::Shape::convex_polygon(vec![at + vec2(0.0, -3.5 * y), at + vec2(4.5, 3.0 * y), at + vec2(-4.5, 3.0 * y)], colour, Stroke::NONE));
 }
 
 /// A small coloured tag.
 pub(super) fn chip(ui: &mut egui::Ui, text: impl Into<String>, colour: Color32) {
     // Drawn by hand, so it is as tall as its text whatever row it sits in.
-    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.0), colour);
-    let (r, _) = ui.allocate_exact_size(galley.size() + vec2(12.0, 4.0), Sense::hover());
-    ui.painter().rect_filled(r, Rounding::same(5.0), colour.gamma_multiply(0.16));
-    ui.painter().galley(r.min + vec2(6.0, 2.0), galley, colour);
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::new(12.0, semibold()), colour);
+    let (r, _) = ui.allocate_exact_size(galley.size() + vec2(14.0, 4.0), Sense::hover());
+    ui.painter().rect_filled(r, Rounding::same(5.0), colour.gamma_multiply(0.14));
+    ui.painter().galley(r.min + vec2(7.0, 2.0), galley, colour);
 }
 
-pub(super) fn btn(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(rt(text).size(12.5).color(TEXT)).fill(RAISED).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).min_size(vec2(0.0, 28.0)))
-}
-
-pub(super) fn btn_main(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(enabled, egui::Button::new(bold(rt(text)).size(13.0).color(BG)).fill(ACCENT).rounding(Rounding::same(8.0)).min_size(vec2(0.0, 30.0)))
+/// Something to press that is only words, for what is seldom wanted.
+pub(super) fn quiet(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(theme::ts(text), FontId::proportional(12.5), Color32::PLACEHOLDER);
+    let (r, response) = ui.allocate_exact_size(galley.size(), Sense::click());
+    let colour = if response.hovered() { ink() } else { muted() };
+    ui.painter().galley(r.min, galley, colour);
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, if response.hovered() { ink() } else { line() }));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The small picture beside a tab's name.
@@ -383,13 +426,14 @@ pub(super) enum Glyph {
 impl Glyph {
     /// Drawn by hand inside a 16 by 16 box, so it takes any colour and stays sharp.
     pub(super) fn paint(self, p: &egui::Painter, r: Rect, colour: Color32) {
+        let hole = pal().bg;
         let at = |x: f32, y: f32| pos2(r.left() + x, r.top() + y);
         let solid = |points: Vec<egui::Pos2>| egui::Shape::convex_polygon(points, colour, Stroke::NONE);
         match self {
             Glyph::Home => {
                 p.add(solid(vec![at(8.0, 1.5), at(15.0, 8.0), at(1.0, 8.0)]));
                 p.rect_filled(Rect::from_min_max(at(3.0, 8.0), at(13.0, 14.5)), Rounding::same(1.0), colour);
-                p.rect_filled(Rect::from_min_max(at(6.7, 10.5), at(9.3, 14.5)), Rounding::ZERO, PANEL);
+                p.rect_filled(Rect::from_min_max(at(6.7, 10.5), at(9.3, 14.5)), Rounding::ZERO, hole);
             }
             Glyph::Person => {
                 p.circle_filled(at(8.0, 4.8), 3.2, colour);
@@ -397,10 +441,10 @@ impl Glyph {
             }
             Glyph::Pad => {
                 p.rect_filled(Rect::from_min_max(at(0.5, 4.0), at(15.5, 13.0)), Rounding::same(4.5), colour);
-                p.rect_filled(Rect::from_min_max(at(3.0, 7.9), at(7.0, 9.1)), Rounding::ZERO, PANEL);
-                p.rect_filled(Rect::from_min_max(at(4.4, 6.5), at(5.6, 10.5)), Rounding::ZERO, PANEL);
-                p.circle_filled(at(10.3, 9.6), 1.1, PANEL);
-                p.circle_filled(at(12.6, 7.4), 1.1, PANEL);
+                p.rect_filled(Rect::from_min_max(at(3.0, 7.9), at(7.0, 9.1)), Rounding::ZERO, hole);
+                p.rect_filled(Rect::from_min_max(at(4.4, 6.5), at(5.6, 10.5)), Rounding::ZERO, hole);
+                p.circle_filled(at(10.3, 9.6), 1.1, hole);
+                p.circle_filled(at(12.6, 7.4), 1.1, hole);
             }
             Glyph::Shield => {
                 p.add(solid(vec![at(8.0, 1.0), at(14.0, 3.2), at(14.0, 8.5), at(11.5, 12.8), at(8.0, 15.0), at(4.5, 12.8), at(2.0, 8.5), at(2.0, 3.2)]));
@@ -408,7 +452,7 @@ impl Glyph {
             Glyph::Pin => {
                 p.circle_filled(at(8.0, 6.0), 5.0, colour);
                 p.add(solid(vec![at(3.9, 8.8), at(12.1, 8.8), at(8.0, 15.5)]));
-                p.circle_filled(at(8.0, 6.0), 1.9, PANEL);
+                p.circle_filled(at(8.0, 6.0), 1.9, hole);
             }
             Glyph::Bars => {
                 for (x, top) in [(1.5, 8.0), (6.25, 2.0), (11.0, 5.5)] {
@@ -419,143 +463,202 @@ impl Glyph {
     }
 }
 
-/// A few choices side by side, one lit.
-pub(super) fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
-    egui::Frame::none().fill(RAISED).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (option, name) in options {
-                let on = *value == *option;
-                let text = if on { bold(rt(*name)).color(BG) } else { rt(*name).color(MUTED) };
-                if ui.add(egui::Button::new(text.size(12.5)).fill(if on { ACCENT } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).rounding(Rounding::same(7.0)).min_size(vec2(0.0, 24.0))).clicked() {
-                    *value = *option;
-                }
-            }
-        });
-    });
-}
-
-/// The page's sub-tabs: names in a row, the open one underlined.
+/// The page's sub-tabs: names in a row over a hairline, the open one underlined. The line
+/// slides from one to the next.
 pub(super) fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str, Glyph)]) {
+    const HIGH: f32 = 36.0;
+    // Closer together where the names would not all fit.
+    let size = 16.0;
+    let laid: Vec<_> = options.iter().map(|(_, name, _)| ui.painter().layout_no_wrap(theme::ts(name), FontId::new(size, display()), Color32::PLACEHOLDER)).collect();
+    let words: f32 = laid.iter().map(|g| g.size().x + 23.0).sum();
+    let gap = ((ui.available_width() - words) / options.len() as f32).clamp(6.0, 28.0);
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::hover());
+    ui.painter().hline(all.x_range(), all.bottom() - 0.5, Stroke::new(1.0_f32, line()));
+    let mut x = all.left();
     let mut under = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
-        for (option, name, glyph) in options {
-            let on = *value == *option;
-            let colour = if on { TEXT } else { MUTED };
-            let (icon, drawn) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-            glyph.paint(ui.painter(), icon, if on { ACCENT } else { MUTED });
-            let shown = ui.add(egui::Label::new(bold(rt(*name)).size(14.0).color(colour)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if on {
-                under = Some(icon.union(shown.rect));
-            }
-            if shown.clicked() || drawn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                *value = *option;
-            }
-            ui.add_space(16.0);
+    for ((option, _, glyph), galley) in options.iter().zip(laid) {
+        let w = galley.size().x + 23.0;
+        let r = Rect::from_min_size(pos2(x, all.top()), vec2(w, HIGH));
+        let response = ui.interact(r.expand2(vec2(gap / 2.0, 0.0)), ui.id().with(("tracker-tab", x as i32)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = *value == *option;
+        let colour = if on || response.hovered() { ink() } else { muted() };
+        glyph.paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 8.0, r.center().y - 1.0), vec2(16.0, 16.0)), if on { accent() } else { colour });
+        ui.painter().galley(pos2(r.left() + 23.0, r.center().y - galley.size().y / 2.0 - 1.0), galley, colour);
+        if on {
+            under = Some(r);
         }
-    });
-    ui.add_space(2.0);
-    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-    ui.painter().rect_filled(Rect::from_min_size(pos2(line.left(), line.bottom() - 1.0), vec2(line.width(), 1.0)), Rounding::ZERO, LINE);
+        if response.clicked() {
+            *value = *option;
+        }
+        x += w + gap;
+    }
     if let Some(r) = under {
-        ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), line.top()), pos2(r.right(), line.bottom())), Rounding::same(1.5), ACCENT);
+        let id = ui.id().with("tracker-tab-line");
+        let left = ui.ctx().animate_value_with_time(id.with("left"), r.left(), 0.14);
+        let right = ui.ctx().animate_value_with_time(id.with("right"), r.right(), 0.14);
+        ui.painter().rect_filled(Rect::from_min_max(pos2(left, all.bottom() - 3.0), pos2(right, all.bottom())), Rounding { nw: 1.5, ne: 1.5, sw: 0.0, se: 0.0 }, accent());
     }
 }
 
-/// How a row's room is shared between its columns.
-pub(super) fn widths(total: f32, weights: &[f32]) -> Vec<f32> {
-    let sum: f32 = weights.iter().sum();
-    weights.iter().map(|w| (total - 16.0) * w / sum.max(0.01)).collect()
+/// Which side of its column a table's text keeps to: words to the left, figures to the right.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Side {
+    Left,
+    Right,
 }
+
+/// One column of a table: its heading, its place, its width and its side.
+pub(super) struct Col {
+    name: &'static str,
+    width: f32,
+    side: Side,
+    /// Room left empty at its start, where words follow a column of figures.
+    lead: f32,
+}
+
+/// Shares a table's room out between its columns. One given no share is left out of the table,
+/// its cells too: a narrow window shows fewer figures whole rather than all of them cut short.
+pub(super) fn cols(total: f32, of: &[(&'static str, f32, Side)]) -> Vec<Col> {
+    let sum: f32 = of.iter().map(|c| c.1).sum();
+    let mut before = Side::Left;
+    of.iter()
+        .map(|(name, weight, side)| {
+            let lead = if *side == Side::Left && before == Side::Right { 14.0 } else { 0.0 };
+            if *weight > 0.0 {
+                before = *side;
+            }
+            Col { name, width: (total - 2.0 * PAD) * weight / sum.max(0.01), side: *side, lead }
+        })
+        .collect()
+}
+
+/// The room at each end of a table's row, and between two columns.
+const PAD: f32 = 10.0;
+const BETWEEN: f32 = 14.0;
 
 /// A table's row being filled, a cell at a time.
 pub(super) struct Row<'a> {
     pub ui: &'a mut egui::Ui,
     rect: Rect,
-    widths: &'a [f32],
+    cols: &'a [Col],
     at: usize,
     x: f32,
 }
 
 impl Row<'_> {
     pub fn cell(&mut self, add: impl FnOnce(&mut egui::Ui)) {
-        let w = self.widths.get(self.at).copied().unwrap_or(0.0);
-        let r = Rect::from_min_size(pos2(self.x, self.rect.top()), vec2((w - 8.0).max(0.0), self.rect.height()));
-        let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
-        child.set_clip_rect(r.intersect(self.ui.clip_rect()));
-        add(&mut child);
-        self.x += w;
+        let Some(col) = self.cols.get(self.at) else { return };
         self.at += 1;
+        if col.width <= 0.0 {
+            return;
+        }
+        let r = Rect::from_min_size(pos2(self.x + col.lead, self.rect.top()), vec2((col.width - BETWEEN - col.lead).max(0.0), self.rect.height()));
+        let layout = if col.side == Side::Right { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+        let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(r).layout(layout));
+        child.set_clip_rect(r.expand2(vec2(2.0, 0.0)).intersect(self.ui.clip_rect()));
+        add(&mut child);
+        self.x += col.width;
     }
 
+    /// A figure.
     pub fn text(&mut self, text: impl Into<String>, colour: Color32) {
         let text = text.into();
         self.cell(|ui| {
-            ui.add(egui::Label::new(plain(text).size(12.5).color(colour)).truncate());
+            ui.add(egui::Label::new(fig(plain(text)).size(15.0).color(colour)).truncate());
         });
     }
 
+    /// A figure that matters more than the others.
     pub fn strong(&mut self, text: impl Into<String>, colour: Color32) {
         let text = text.into();
         self.cell(|ui| {
-            ui.add(egui::Label::new(bold(plain(text)).size(12.5).color(colour)).truncate());
+            ui.add(egui::Label::new(din(plain(text)).size(15.5).color(colour)).truncate());
+        });
+    }
+
+    /// The figure a table is about, on a lit column of its own.
+    pub fn lit(&mut self, text: String, size: f32) {
+        if let Some(col) = self.cols.get(self.at) {
+            let r = Rect::from_min_max(pos2(self.x - BETWEEN / 2.0, self.rect.top()), pos2(self.x + col.width - BETWEEN / 2.0, self.rect.bottom()));
+            self.ui.painter().rect_filled(r, Rounding::ZERO, accent().gamma_multiply(0.09));
+        }
+        self.cell(|ui| {
+            ui.add(egui::Label::new(din(plain(text)).size(size).color(ink())).truncate());
+        });
+    }
+
+    /// A name.
+    pub fn name(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.cell(|ui| {
+            ui.add(egui::Label::new(bold(plain(text)).size(13.5).color(ink())).truncate());
         });
     }
 }
 
-/// A table's row: lit under the pointer, and it says when it is clicked.
-pub(super) fn row(ui: &mut egui::Ui, widths: &[f32], height: f32, fill: Option<Color32>, add: impl FnOnce(&mut Row)) -> egui::Response {
-    let total: f32 = widths.iter().sum::<f32>() + 16.0;
+/// A table's row: parted from the one above by a hairline, lit under the pointer, and it says
+/// when it is clicked.
+pub(super) fn row(ui: &mut egui::Ui, cols: &[Col], height: f32, fill: Option<Color32>, add: impl FnOnce(&mut Row)) -> egui::Response {
+    let total: f32 = cols.iter().map(|c| c.width).sum::<f32>() + 2.0 * PAD;
+    ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) = ui.allocate_exact_size(vec2(total, height), Sense::click());
+    ui.painter().hline(rect.shrink2(vec2(PAD, 0.0)).x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, line().gamma_multiply(0.6)));
     if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, Rounding::same(7.0), fill);
+        ui.painter().rect_filled(rect, Rounding::same(8.0), fill);
     }
     if ui.rect_contains_pointer(rect) {
-        ui.painter().rect_filled(rect, Rounding::same(7.0), Color32::from_white_alpha(7));
+        ui.painter().rect_filled(rect, Rounding::same(8.0), ink().gamma_multiply(0.05));
     }
-    let mut filling = Row { ui, rect, widths, at: 0, x: rect.left() + 8.0 };
+    let mut filling = Row { ui, rect, cols, at: 0, x: rect.left() + PAD };
     add(&mut filling);
     response
 }
 
 /// A table's headings. Says which one was clicked; the one the table is sorted by is lit.
-pub(super) fn header(ui: &mut egui::Ui, widths: &[f32], names: &[&str], sorted: Option<usize>) -> Option<usize> {
-    let total: f32 = widths.iter().sum::<f32>() + 16.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(total, 22.0), Sense::hover());
+pub(super) fn header(ui: &mut egui::Ui, cols: &[Col], sorted: Option<usize>, sortable: impl Fn(usize) -> bool) -> Option<usize> {
+    let total: f32 = cols.iter().map(|c| c.width).sum::<f32>() + 2.0 * PAD;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(total, 28.0), Sense::hover());
     let mut clicked = None;
-    let mut x = rect.left() + 8.0;
-    for (i, name) in names.iter().enumerate() {
-        let w = widths.get(i).copied().unwrap_or(0.0);
-        let r = Rect::from_min_size(pos2(x, rect.top()), vec2((w - 8.0).max(0.0), rect.height()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
-        child.set_clip_rect(r.intersect(ui.clip_rect()));
-        if child.add(egui::Label::new(rt(*name).size(11.0).color(if sorted == Some(i) { ACCENT } else { FAINT })).truncate().sense(Sense::click())).clicked() {
-            clicked = Some(i);
+    let mut x = rect.left() + PAD;
+    for (i, col) in cols.iter().enumerate() {
+        if col.width <= 0.0 {
+            continue;
         }
-        x += w;
+        let r = Rect::from_min_size(pos2(x + col.lead, rect.top()), vec2((col.width - BETWEEN - col.lead).max(0.0), rect.height()));
+        let layout = if col.side == Side::Right { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(layout));
+        child.set_clip_rect(r.expand2(vec2(2.0, 0.0)).intersect(ui.clip_rect()));
+        let on = sorted == Some(i);
+        let text = rt(col.name).size(12.0).color(if on { ink() } else { muted() });
+        let label = egui::Label::new(if on { bold(text) } else { text }).truncate();
+        if sortable(i) {
+            if child.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                clicked = Some(i);
+            }
+        } else {
+            child.add(label);
+        }
+        if on {
+            ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), rect.bottom() - 2.0), pos2(r.right(), rect.bottom())), Rounding::same(1.0), accent());
+        }
+        x += col.width;
     }
-    ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(rect.width(), 1.0)), Rounding::ZERO, LINE);
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, line()));
     clicked
 }
 
-/// Every other row of a table is a shade lighter.
-pub(super) fn stripe(n: usize) -> Option<Color32> {
-    (n % 2 == 1).then(|| Color32::from_white_alpha(4))
-}
-
-/// A box that stands out from its panel, with a coloured edge at its left.
-pub(super) fn feature(ui: &mut egui::Ui, width: f32, edge: Color32, add: impl FnOnce(&mut egui::Ui)) {
-    let shown = egui::Frame::none().fill(lerp_color(PANEL, edge, 0.07)).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(12.0)).inner_margin(egui::Margin { left: 16.0, right: 12.0, top: 12.0, bottom: 12.0 }).show(ui, |ui| {
-        // Top to bottom whatever row the box itself stands in.
-        ui.vertical(|ui| {
-            ui.set_width(width - 28.0);
-            add(ui);
-        });
+/// Two lines in a table's cell, set in the middle of its height.
+pub(super) fn two_lines(ui: &mut egui::Ui, top: RichText, bottom: RichText) {
+    let room = ui.available_height();
+    let of = |ui: &egui::Ui, text: RichText| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), ui.available_width(), egui::TextStyle::Body);
+    let (top, bottom) = (of(ui, top), of(ui, bottom));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add_space(((room - top.size().y - bottom.size().y - 1.0) / 2.0).max(0.0));
+        ui.add(egui::Label::new(top));
+        ui.add(egui::Label::new(bottom));
     });
-    let r = shown.response.rect;
-    ui.painter().rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 10.0), pos2(r.left() + 4.0, r.bottom() - 10.0)), Rounding::same(1.5), edge);
 }
 
 /// A rank's picture at a size, made once and kept: the built-in PNG brought down to the dots
@@ -564,16 +667,22 @@ pub(super) fn rank_texture(ctx: &egui::Context, name: &'static str, size: f32) -
     art_texture(ctx, "rank", name, crate::ranks::art(name)?, size)
 }
 
+const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
 /// An operator's own icon in a square of its own; a bar of the operator's colour where there
 /// is no icon for it yet.
 pub(super) fn operator_icon(ui: &mut egui::Ui, slug: &str, size: f32, tint: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    match crate::operator_art::art(slug).and_then(|(name, png)| art_texture(ui.ctx(), "operator", name, png, size)) {
+    paint_operator(ui, r, slug, tint);
+}
+
+pub(super) fn paint_operator(ui: &egui::Ui, r: Rect, slug: &str, tint: Color32) {
+    match crate::operator_art::art(slug).and_then(|(name, png)| art_texture(ui.ctx(), "operator", name, png, r.width())) {
         Some(texture) => {
-            ui.painter().image(texture.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(texture.id(), r, WHOLE, Color32::WHITE);
         }
         None => {
-            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(3.0, size * 0.75)), Rounding::same(1.5), tint);
+            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(3.0, r.height() * 0.75)), Rounding::same(1.5), tint);
         }
     }
 }
@@ -590,25 +699,52 @@ fn art_texture(ctx: &egui::Context, kind: &'static str, name: &'static str, png:
     Some(texture)
 }
 
+/// Draws a rank's badge in a square. Nothing is drawn for a rank with no picture.
+pub(super) fn paint_rank(ui: &egui::Ui, r: Rect, rank: &str, tint: Color32) {
+    if let Some(texture) = crate::ranks::icon_for_slug(rank).and_then(|name| rank_texture(ui.ctx(), name, r.width())) {
+        ui.painter().image(texture.id(), r, WHOLE, tint);
+    }
+}
+
 /// A rank's badge: the game's own picture for it, with its name when pointed at. A rank with
 /// no picture leaves its space empty rather than show a stand-in.
 pub(super) fn rank_badge(ui: &mut egui::Ui, config: Option<&Value>, rank: &str, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if let Some(texture) = crate::ranks::icon_for_slug(rank).and_then(|name| rank_texture(ui.ctx(), name, size)) {
-        ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
+    paint_rank(ui, rect, rank, Color32::WHITE);
     if rank.is_empty() { response } else { response.on_hover_text(tracker::name(config, "ranks", rank)) }
 }
 
-/// A rank as a badge and its name in its tier's colour, for a table.
+/// A rank as a badge and its name, for a table: the badge carries the colour.
 pub(super) fn rank_cell(ui: &mut egui::Ui, config: Option<&Value>, rank: &str, size: f32) {
     rank_badge(ui, config, rank, size);
     if !rank.is_empty() {
-        ui.add(egui::Label::new(plain(tracker::name(config, "ranks", rank)).size(12.0).color(tracker::rank_colour(config, rank).map_or(MUTED, rgb))).truncate());
+        ui.add(egui::Label::new(plain(tracker::name(config, "ranks", rank)).size(13.0).color(ink())).truncate());
     }
 }
 
-/// The colour of a rank's tier, or plain text when the lists aren't in.
+/// The colour of a rank's tier, or the accent when the lists aren't in.
 pub(super) fn rank_tint(config: Option<&Value>, rank: &str) -> Color32 {
-    tracker::rank_colour(config, rank).map_or(TEXT, rgb)
+    tracker::rank_colour(config, rank).map_or_else(accent, rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn figures_are_grouped_and_signed() {
+        assert_eq!(num(1_030_795.0), "1,030,795");
+        assert_eq!(num(-1234.4), "-1,234");
+        assert_eq!(num(-0.2), "0");
+        assert_eq!((signed(23.0), signed(0.0), signed(-21.0)), ("+23".into(), "0".into(), "-21".into()));
+    }
+
+    #[test]
+    fn a_dark_red_is_lifted_until_it_can_be_read() {
+        let copper = Color32::from_rgb(0xB3, 0x13, 0x23);
+        assert!(contrast(copper, pal().card) < 4.5);
+        assert!(contrast(legible(copper), pal().card) >= 4.5);
+        // A colour that reads already is left as it is.
+        assert_eq!(legible(Color32::from_rgb(0xFF, 0xE1, 0x4C)), Color32::from_rgb(0xFF, 0xE1, 0x4C));
+    }
 }

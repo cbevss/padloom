@@ -1,12 +1,18 @@
-//! Window chrome: Padloom's own title bar (drag, double-click to maximize, window buttons)
-//! and edge resizing, used because the native frame is turned off.
+//! Window chrome: Padloom's own top bar (the logo, name and version; reporting a bug and the
+//! Discord server; drag, double-click to maximize and the window buttons) and edge resizing,
+//! used because the native frame is turned off.
 
 use super::App;
 use super::theme::*;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, ViewportCommand, vec2};
 
-pub const TITLE_H: f32 = 34.0;
+pub const TITLE_H: f32 = 44.0;
+/// Where the logo sits on the bar and how large it is: the intro's rings fly to it.
+pub const LOGO: Pos2 = Pos2::new(32.0, 22.0);
+pub const LOGO_SIZE: f32 = 24.0;
 const BTN_W: f32 = 46.0;
+/// Padloom's Discord server.
+const SERVER: &str = "https://discord.gg/cbevs";
 const EDGE: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,14 +22,27 @@ enum WinBtn {
     Close,
 }
 
+/// A small beetle, for reporting a bug.
+fn beetle(p: &egui::Painter, c: Pos2, colour: Color32) {
+    let leg = Stroke::new(1.4_f32, colour);
+    for side in [-1.0_f32, 1.0] {
+        p.line_segment([c + vec2(2.0 * side, -5.0), c + vec2(4.0 * side, -7.5)], leg);
+        for (y, end) in [(-1.0, -3.5), (1.8, 1.8), (4.0, 7.0)] {
+            p.line_segment([c + vec2(3.5 * side, y), c + vec2(7.0 * side, end)], leg);
+        }
+    }
+    p.rect_filled(Rect::from_center_size(c + vec2(0.0, -4.0), vec2(6.4, 4.2)), egui::Rounding { nw: 3.2, ne: 3.2, sw: 0.0, se: 0.0 }, colour);
+    p.rect_filled(Rect::from_min_max(c + vec2(-4.2, -1.0), c + vec2(-0.6, 7.0)), egui::Rounding { nw: 1.0, ne: 0.0, sw: 4.0, se: 0.0 }, colour);
+    p.rect_filled(Rect::from_min_max(c + vec2(0.6, -1.0), c + vec2(4.2, 7.0)), egui::Rounding { nw: 0.0, ne: 1.0, sw: 0.0, se: 4.0 }, colour);
+}
+
 impl App {
     pub(super) fn title_bar(&mut self, ctx: &egui::Context) {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        egui::TopBottomPanel::top("title_bar").exact_height(TITLE_H).frame(egui::Frame::none().fill(pal().bg)).show_separator_line(false).show(ctx, |ui| {
+        egui::TopBottomPanel::top("title_bar").exact_height(TITLE_H).frame(egui::Frame::none().fill(pal().sidebar)).show_separator_line(false).show(ctx, |ui| {
             let rect = ui.max_rect();
-            // The strip over the sidebar keeps the sidebar's colour so the two read as one column.
-            ui.painter().rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + super::SIDEBAR_W, rect.bottom())), 0.0, pal().sidebar);
+            ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, pal().border));
 
             let drag = ui.interact(rect, ui.id().with("drag"), Sense::click_and_drag());
             if drag.double_clicked() {
@@ -32,8 +51,58 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            // Who makes Padloom, along the top.
-            ui.painter().text(Pos2::new(rect.right() - 3.0 * BTN_W - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, "@cbevs", egui::FontId::proportional(12.0), if focused { pal().muted } else { pal().faint });
+            // The logo, the two-tone name like the intro's, and the version in a small tag.
+            let quiet = if focused { pal().muted } else { pal().faint };
+            let mid = rect.center().y;
+            let p = ui.painter();
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            p.image(self.logo.id(), Rect::from_center_size(rect.min + LOGO.to_vec2(), vec2(LOGO_SIZE, LOGO_SIZE)), whole, Color32::WHITE);
+            let mut name = egui::text::LayoutJob::default();
+            for (part, colour) in [("Pad", pal().text), ("loom", BRAND_VIOLET)] {
+                name.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(19.0, display()), color: colour, ..Default::default() });
+            }
+            let name = p.layout_job(name);
+            let mut left = rect.left() + LOGO.x + LOGO_SIZE / 2.0 + 10.0;
+            let wide = name.size().x;
+            p.galley(Pos2::new(left, mid - name.size().y / 2.0), name, pal().text);
+            left += wide + 10.0;
+            let version = p.layout_no_wrap(concat!("v", env!("CARGO_PKG_VERSION")).to_string(), egui::FontId::new(12.5, figures()), quiet);
+            let tag = Rect::from_min_size(Pos2::new(left, mid - 10.5), vec2(version.size().x + 14.0, 21.0));
+            p.rect(tag, 6.0, pal().card, Stroke::new(1.0_f32, pal().border));
+            p.galley(tag.center() - version.size() / 2.0, version, quiet);
+
+            // Who makes Padloom, in the middle.
+            p.text(Pos2::new(rect.center().x, mid), egui::Align2::CENTER_CENTER, "@cbevs", egui::FontId::proportional(12.5), if focused { pal().muted } else { pal().faint });
+
+            // The Discord server and reporting a bug, beside the window buttons.
+            let ends = rect.right() - 3.0 * BTN_W;
+            p.vline(ends - 8.0, mid - 9.0..=mid + 9.0, Stroke::new(1.0_f32, pal().border));
+            let spot = Rect::from_center_size(Pos2::new(ends - 34.0, mid), vec2(34.0, 30.0));
+            let discord = ui.interact(spot, ui.id().with("discord"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tx("Join the Discord server"));
+            if discord.hovered() {
+                ui.painter().rect_filled(spot, 8.0, pal().card_hi);
+            }
+            super::marks::discord(ui.painter(), Rect::from_center_size(spot.center(), vec2(19.0, 19.0)), if discord.hovered() { pal().text } else { quiet });
+            if discord.clicked() {
+                crate::platform::open_url(SERVER);
+            }
+            // The words give way to the bug on its own where the name in the middle would touch them.
+            let words = ui.painter().layout_no_wrap(ts("Report a bug"), egui::FontId::proportional(12.5), Color32::PLACEHOLDER);
+            let words = (rect.width() > 820.0).then_some(words);
+            let spot_w = words.as_ref().map_or(0.0, |w| w.size().x + 8.0) + 16.0 + 18.0;
+            let spot = Rect::from_min_size(Pos2::new(spot.left() - 4.0 - spot_w, mid - 15.0), vec2(spot_w, 30.0));
+            let bug = ui.interact(spot, ui.id().with("bug"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tx("Opens a new issue on Padloom's GitHub page"));
+            if bug.hovered() {
+                ui.painter().rect_filled(spot, 8.0, pal().card_hi);
+            }
+            let ink = if bug.hovered() { pal().text } else { quiet };
+            if let Some(words) = words {
+                ui.painter().galley(Pos2::new(spot.left() + 9.0, mid - words.size().y / 2.0), words, ink);
+            }
+            beetle(ui.painter(), Pos2::new(spot.right() - 17.0, mid), ink);
+            if bug.clicked() {
+                crate::platform::open_url(&crate::report::bug_url());
+            }
 
             let mut x = rect.right();
             for b in [WinBtn::Close, WinBtn::Maximize, WinBtn::Minimize] {

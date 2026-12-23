@@ -506,7 +506,7 @@ impl App {
     }
 
     pub(super) fn discord_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Discord", cfg);
             ui.label(rt("What shows under your name on Discord while Padloom runs: the game you are playing and its score, or a status you make yourself.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
@@ -520,7 +520,7 @@ impl App {
             let snapshot = self.snapshot.is_some();
             let d = if snapshot { &mut demo } else { &mut cfg.discord };
             let game = if self.snapshot.is_some() { Some("Rocket League".to_string()) } else { crate::platform::running_game() };
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     toggle_row(ui, "Show on Discord", "Needs the Discord app running on this PC. Off shows nothing.", &mut d.enabled);

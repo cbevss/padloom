@@ -69,7 +69,7 @@ fn fetch(path: &str) -> Result<Value, String> {
     // Dev aid: PADLOOM_TRACKER_FILES names a folder of saved answers (profile.json, matches.json
     // and so on), read in place of asking, so a page can be drawn without the internet.
     if let Some(dir) = std::env::var_os("PADLOOM_TRACKER_FILES") {
-        let file = ["config", "operators", "maps", "matches", "sessions", "summary", "leaderboard", "search"].into_iter().find(|n| path.contains(&format!("/{n}"))).unwrap_or(if path.starts_with("/match/") { "match" } else { "profile" });
+        let file = ["config", "operators", "maps", "matches", "sessions", "summary", "leaderboard", "distribution", "search"].into_iter().find(|n| path.contains(&format!("/{n}"))).unwrap_or(if path.starts_with("/match/") { "match" } else { "profile" });
         return std::fs::read(std::path::Path::new(&dir).join(format!("{file}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| problem(404, ""));
     }
     let agent = ureq::AgentBuilder::new()
@@ -109,7 +109,8 @@ pub fn get(ctx: &eframe::egui::Context, path: &str) -> Answer {
     let mut s = state();
     if let Some((at, kept)) = s.kept.get(path) {
         let fresh = match kept {
-            Ok(_) if path == "/config" => FRESH_CONFIG,
+            // How many stand in each rank is worked out anew only now and then.
+            Ok(_) if path == "/config" || path.starts_with("/distribution/") => FRESH_CONFIG,
             Ok(_) if path.starts_with("/match/") => Duration::from_secs(24 * 3600),
             Ok(_) => FRESH,
             Err(_) => FRESH_PROBLEM,

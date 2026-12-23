@@ -241,7 +241,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
                         ui.add_space(30.0);
-                        ui.label(rt("Build your first macro").size(18.0).family(semibold()));
+                        ui.label(rt("Build your first macro").size(20.0).family(super::theme::display()));
                         ui.label(rt("Chain key presses, clicks, scrolls, waits and text, or record them live. Then bind the macro to any button.").color(pal().muted));
                         ui.add_space(10.0);
                         if ui.add(primary_button("Create a macro")).clicked() {
@@ -259,7 +259,7 @@ impl App {
             let mut copied = false;
             let mut rename: Option<(String, String)> = None;
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 // Header: name, repeat, record / test.
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());

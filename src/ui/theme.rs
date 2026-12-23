@@ -236,6 +236,16 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
+/// Titles, names and headline figures: narrow, heavy DIN (see `lettering`).
+pub fn display() -> FontFamily {
+    FontFamily::Name("display".into())
+}
+
+/// The same lettering, lighter, for the figures in tables: each takes the same room, so they line up.
+pub fn figures() -> FontFamily {
+    FontFamily::Name("figures".into())
+}
+
 fn load_system_fonts(fonts: &mut FontDefinitions) {
     let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
     let regular = std::fs::read(dir.join("segoeui.ttf")).ok();
@@ -254,6 +264,17 @@ fn load_system_fonts(fonts: &mut FontDefinitions) {
     };
     let mut fam = vec![semi_key.to_string()];
     fam.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    // The display lettering, with the semibold after it for letters it doesn't have.
+    let din = std::fs::read(dir.join("bahnschrift.ttf")).ok();
+    for (family, key, weight, width, even) in [(display(), "din-heavy", 620.0, 91.0, false), (figures(), "din", 460.0, 92.0, true)] {
+        let mut own = fam.clone();
+        if let Some(cut) = din.as_deref().and_then(|d| super::lettering::cut(d, weight, width, even)).filter(|d| ab_glyph::FontRef::try_from_slice(d).is_ok()) {
+            // It stands high in its line; brought down to where the text beside it stands.
+            fonts.font_data.insert(key.into(), FontData::from_owned(cut).tweak(egui::FontTweak { y_offset_factor: 0.20, ..Default::default() }));
+            own.insert(0, key.to_string());
+        }
+        fonts.families.insert(family, own);
+    }
     fonts.families.insert(semibold(), fam);
 }
 
@@ -381,7 +402,7 @@ fn apply_style(ctx: &egui::Context) {
     let p = pal();
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(24.0, semibold())),
+        (TextStyle::Heading, FontId::new(27.0, display())),
         (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
         (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
         (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
@@ -398,7 +419,8 @@ fn apply_style(ctx: &egui::Context) {
         floating: true,
         bar_width: 8.0,
         floating_width: 3.0,
-        floating_allocated_width: 0.0,
+        // Room of its own beside what it scrolls: a bar never lies over a box.
+        floating_allocated_width: 13.0,
         handle_min_length: 28.0,
         bar_inner_margin: 4.0,
         bar_outer_margin: 3.0,
@@ -467,13 +489,37 @@ pub fn card() -> egui::Frame {
         .inner_margin(egui::Margin::same(18.0))
 }
 
-/// Section heading: sentence case, quiet but readable.
+/// The frame of a page: the room round everything on it.
+pub fn page_frame() -> egui::Frame {
+    egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))
+}
+
+/// A page's own scrolling part, as wide as the rest of the page: its bar runs down the page's
+/// margin at the right, clear of the boxes.
+pub fn page_scroll<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    const BAR: f32 = 18.0;
+    let room = ui.available_rect_before_wrap();
+    let mut whole = room;
+    whole.max.x += BAR;
+    let mut outer = ui.new_child(egui::UiBuilder::new().max_rect(whole).layout(egui::Layout::top_down(egui::Align::Min)));
+    let own = outer.spacing().scroll.floating_allocated_width;
+    outer.spacing_mut().scroll.floating_allocated_width = 0.0;
+    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut outer, |ui| {
+        ui.spacing_mut().scroll.floating_allocated_width = own;
+        ui.set_max_width(room.width());
+        add(ui)
+    });
+    ui.advance_cursor_after_rect(room);
+    out.inner
+}
+
+/// Section heading: sentence case, in the display lettering.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
     // A title with a translation is shown as the translation has it.
     let to = tr(text);
     if to != text {
         ui.add_space(2.0);
-        ui.label(egui::RichText::new(to).size(13.0).color(pal().muted).family(semibold()));
+        ui.label(egui::RichText::new(to).size(SECTION).color(pal().text).family(display()));
         return;
     }
     let mut chars = text.chars();
@@ -482,8 +528,11 @@ pub fn section_title(ui: &mut egui::Ui, text: &str) {
         None => String::new(),
     };
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(sentence).size(13.0).color(pal().muted).family(semibold()));
+    ui.label(egui::RichText::new(sentence).size(SECTION).color(pal().text).family(display()));
 }
+
+/// How large a section's name is set.
+pub const SECTION: f32 = 16.5;
 
 /// iOS-style switch.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
@@ -557,8 +606,11 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
     let mut changed = false;
     let p = pal();
     egui::Frame::none().fill(p.inset).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
+        // As tall as its choices, so with the box around them it stands level with other controls.
+        ui.spacing_mut().interact_size.y = CTL_H - 6.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.y = 3.0;
             for (v, label) in options {
                 let sel = *value == *v;
                 let text = egui::RichText::new(tr(label)).size(13.0).color(if sel { p.text } else { p.muted });

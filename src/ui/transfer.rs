@@ -221,7 +221,7 @@ impl App {
                     ui.set_width(520.0f32.min(ui.ctx().screen_rect().width() - 80.0));
                     ui.spacing_mut().item_spacing.y = 8.0;
                     ui.horizontal(|ui| {
-                        ui.label(rt("Export profile").size(18.0).family(semibold()));
+                        ui.label(rt("Export profile").size(20.0).family(super::theme::display()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
                             let hot = resp.hovered();

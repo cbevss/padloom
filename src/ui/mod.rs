@@ -13,6 +13,7 @@ mod battery_page;
 mod battery_dock;
 mod discord_page;
 mod clips_page;
+mod tracker_charts;
 mod tracker_look;
 mod tracker_page;
 mod tracker_tables;
@@ -24,6 +25,8 @@ mod picture;
 mod controller_options;
 mod chords;
 mod chrome;
+mod lettering;
+mod marks;
 mod theme;
 mod transfer;
 
@@ -559,30 +562,13 @@ impl App {
     }
 
     fn sidebar(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::SidePanel::left("nav").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::none().fill(pal().sidebar).inner_margin(egui::Margin::symmetric(14.0, 18.0))).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(30.0)));
-                ui.add_space(2.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(1.0);
-                    // Two-tone name like the intro: "Pad" in the text colour, "loom" in violet.
-                    let mut name = egui::text::LayoutJob::default();
-                    for (part, colour) in [("Pad", pal().text), ("loom", BRAND_VIOLET)] {
-                        name.append(part, 0.0, egui::TextFormat { font_id: egui::FontId::new(17.0, semibold()), color: colour, ..Default::default() });
-                    }
-                    ui.label(tx(name));
-                    ui.label(rt("Controller mapper").size(11.5).color(pal().faint));
-                });
-            });
+        egui::SidePanel::left("nav").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::none().fill(pal().sidebar).inner_margin(egui::Margin { left: 14.0, right: 14.0, top: 14.0, bottom: 16.0 })).show(ctx, |ui| {
+            // The app's name and version are on the top bar; the side bar is all pages.
             if pal().festive {
                 let r = ui.cursor();
-                festive_lights(ui.painter(), egui::Rect::from_min_size(egui::pos2(r.left() + 4.0, r.top() + 4.0), vec2(ui.available_width() - 8.0, 16.0)));
+                festive_lights(ui.painter(), egui::Rect::from_min_size(egui::pos2(r.left() + 4.0, r.top() - 8.0), vec2(ui.available_width() - 8.0, 16.0)));
+                ui.add_space(10.0);
             }
-            // In a short window the footer keeps to its two rows, so the pages get the room.
-            let short = ctx.screen_rect().height() < 700.0;
-            ui.add_space(if short { 10.0 } else { 26.0 });
             // Footer: its own panel sized to its contents, laid out top-down. It takes its room first, so
             // the update card is always on screen; the pages above share what is left. Everything in it must fit the
             // sidebar's width; anything wider would stretch the whole column and clip the edge.
@@ -671,7 +657,7 @@ impl App {
                     // The section holding the page in view is named in the text colour; the rest are quiet.
                     let ink = if holds { pal().text } else { lerp_color(pal().faint, pal().text, hover) };
                     let mut title = egui::text::LayoutJob::default();
-                    title.append(&tr(name).to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::new(10.5, semibold()), color: ink, extra_letter_spacing: 1.2, ..Default::default() });
+                    title.append(tr(name), 0.0, egui::TextFormat { font_id: egui::FontId::new(12.0, semibold()), color: ink, ..Default::default() });
                     let title = p.layout_job(title);
                     p.galley(egui::pos2(head.left() + 6.0, head.center().y - title.size().y / 2.0), title, ink);
                     // The logo in grey, which turns once round as the section opens, and back as it shuts.
@@ -723,7 +709,7 @@ impl App {
                 }
                 let ink = if sel { pal().text } else { lerp_color(pal().muted, pal().text, hover) }.gamma_multiply(open);
                 nav_icon(p, rect.left_center() + vec2(18.0, 0.0), page, if sel { pal().accent.gamma_multiply(open) } else { ink });
-                p.text(rect.left_center() + vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::new(13.5, semibold()), ink);
+                p.text(rect.left_center() + vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::new(15.5, theme::display()), ink);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
                     self.page = page;
                     self.page_changed = Some(Instant::now());
@@ -824,7 +810,7 @@ impl App {
                 2 => ("Start from a game", "Pick a game you have and Padloom makes a profile with the usual keys for that kind of game. You can change every button afterwards."),
                 _ => ("You are set", "That is all it takes. Here is where to find things when you want more."),
             };
-            ui.label(rt(title).size(22.0).family(semibold()).color(pal().text));
+            ui.label(rt(title).size(24.0).family(theme::display()).color(pal().text));
             ui.add_space(4.0);
             ui.add(egui::Label::new(rt(about).size(13.5).color(pal().muted)).wrap());
             ui.add_space(14.0);
@@ -916,8 +902,7 @@ impl App {
         }
         let start = *self.intro_start.get_or_insert_with(Instant::now);
         let t = fixed.unwrap_or_else(|| start.elapsed().as_secs_f32());
-        let logo = egui::pos2(14.0 + 4.0 + 15.0, chrome::TITLE_H + 18.0 + 16.0);
-        if (fixed.is_none() && intro::skipped(ctx)) || !intro::paint(ctx, t, logo, 30.0) {
+        if (fixed.is_none() && intro::skipped(ctx)) || !intro::paint(ctx, t, chrome::LOGO, chrome::LOGO_SIZE) {
             self.intro_done = true;
         }
     }
@@ -973,7 +958,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     match &upd {
                         UpdateState::Available(info) => {
-                            ui.label(rt("Update Padloom").size(20.0).family(semibold()).color(pal().text));
+                            ui.label(rt("Update Padloom").size(22.0).family(theme::display()).color(pal().text));
                             ui.label(rt(tf!("Version {} is ready. You have {}.", info.version, updater::current_version())).color(pal().muted));
                             ui.label(rt("Padloom restarts by itself when it is done. Your profiles and settings are kept.").size(12.0).color(pal().faint));
                             if let Some(e) = &error {
@@ -997,7 +982,7 @@ impl App {
                             }
                         }
                         UpdateState::Installing(msg) => {
-                            ui.label(rt("Updating Padloom").size(20.0).family(semibold()).color(pal().text));
+                            ui.label(rt("Updating Padloom").size(22.0).family(theme::display()).color(pal().text));
                             ui.add_space(4.0);
                             ui.spinner();
                             ui.add(egui::Label::new(rt(msg).color(pal().muted)).wrap());
@@ -1064,7 +1049,7 @@ impl App {
             open = false;
         }
         let screen = ctx.screen_rect();
-        let win = egui::Window::new(rt(self.selected.label(self.kind)).size(18.0).family(semibold()))
+        let win = egui::Window::new(rt(self.selected.label(self.kind)).size(20.0).family(theme::display()))
             .id(egui::Id::new("button-popup"))
             .open(&mut open)
             .collapsible(false)
@@ -1196,7 +1181,7 @@ impl App {
         let _ = shown;
         self.editor_open = open;
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(rt("Controller"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1296,7 +1281,7 @@ impl App {
             }
 
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 if self.pad_tab == PadTab::Options {
                     changed |= self.controller_options(ui, cfg);
                     return;
@@ -1372,7 +1357,7 @@ impl App {
     }
 
     fn profiles_page(&mut self, ctx: &egui::Context, cfg: &mut Config, _status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Profiles", cfg);
             let names = self.profile_names();
             card().show(ui, |ui| {
@@ -1414,7 +1399,7 @@ impl App {
             });
             ui.add_space(12.0);
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 self.starter_card(ui, cfg, &names);
                 ui.add_space(12.0);
                 self.gallery_card(ui, cfg);
@@ -1525,7 +1510,7 @@ impl App {
     }
 
     fn auto_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Auto-switch", cfg);
             let names = self.profile_names();
             card().show(ui, |ui| {
@@ -1610,9 +1595,9 @@ impl App {
     }
 
     fn settings_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Settings", cfg);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Appearance");

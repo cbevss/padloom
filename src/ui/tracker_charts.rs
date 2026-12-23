@@ -1,0 +1,414 @@
+//! The Tracker tab's charts: every ranked player by division with yours lit, the latest matches
+//! side by side, and the lines of rank points and of days. Each says more under the pointer.
+
+use super::theme::{display, figures, lerp_color, pal, ts};
+use super::tracker_look::*;
+use crate::tracker;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke};
+use serde_json::Value;
+
+/// How many ranked players stand in each division, lowest first.
+pub(super) struct Crowd {
+    pub ranks: Vec<(String, f64)>,
+    pub total: f64,
+}
+
+impl Crowd {
+    pub fn of(answer: &Value) -> Option<Crowd> {
+        let ranks: Vec<(String, f64)> = answer["ranks"].as_array()?.iter().filter_map(|r| Some((r["rank"].as_str()?.to_string(), tracker::n(&r["total_profiles"])))).collect();
+        let total: f64 = ranks.iter().map(|r| r.1).sum();
+        (total > 0.0).then_some(Crowd { ranks, total })
+    }
+
+    pub fn place(&self, rank: &str) -> Option<usize> {
+        self.ranks.iter().position(|r| r.0 == rank)
+    }
+
+    /// How near the top a division is: the share of players who are in it or above it.
+    pub fn top(&self, at: usize) -> f64 {
+        100.0 - tracker::share(self.ranks[..at].iter().map(|r| r.1).sum(), self.total)
+    }
+}
+
+/// "82%", with more figures where they tell apart: "4.2%", "0.04%".
+pub(super) fn top_text(percent: f64) -> String {
+    let shown = if percent >= 10.0 { format!("{percent:.0}") } else if percent >= 1.0 { format!("{percent:.1}") } else { format!("{:.2}", percent.max(0.01)) };
+    tf!("Top {}%", shown)
+}
+
+/// A round number a little above `most`, to be the top of a chart's scale.
+fn round_up(most: f64) -> f64 {
+    let step = 10f64.powf(most.max(1.0).log10().floor());
+    [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0].iter().map(|m| m * step).find(|v| *v >= most).unwrap_or(10.0 * step)
+}
+
+/// Every ranked player as a skyline: a bar for each division in its tier's colour, the player's
+/// own lit and the rest dimmed. `whole` is the large one of the leaderboard, with a scale and
+/// the badges; without it, only the bars. `mine` is the rank to light and the name to put over
+/// it. It rises once, the first time it is seen.
+pub(super) fn skyline(ui: &mut egui::Ui, config: Option<&Value>, crowd: &Crowd, mine: Option<(&str, &str)>, size: egui::Vec2, whole: bool, still: bool) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter().clone();
+    let small = FontId::new(13.0, figures());
+    let count = crowd.ranks.len().max(1);
+    let most = crowd.ranks.iter().map(|r| r.1).fold(1.0, f64::max);
+    let hi = if whole { round_up(most) } else { most };
+    let (gutter, foot) = if whole { (50.0, (rect.width() / count as f32).min(26.0) + 8.0) } else { (0.0, 1.0) };
+    let plot = Rect::from_min_max(pos2(rect.left() + gutter, rect.top() + 24.0), pos2(rect.right(), rect.bottom() - foot));
+    if whole {
+        for step in 0..=4 {
+            let y = plot.bottom() - plot.height() * step as f32 / 4.0;
+            painter.hline(plot.x_range(), y, Stroke::new(1.0_f32, line().gamma_multiply(if step == 0 { 1.0 } else { 0.55 })));
+            painter.text(pos2(plot.left() - 10.0, y), Align2::RIGHT_CENTER, num(hi * step as f64 / 4.0), small.clone(), muted());
+        }
+    } else {
+        painter.hline(plot.x_range(), plot.bottom() + 0.5, Stroke::new(1.0_f32, line()));
+    }
+
+    // Seconds since it was first drawn, for the bars to rise one after another from the left.
+    let id = ui.id().with(("skyline", whole));
+    let now = ui.input(|i| i.time);
+    let since = now - ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+    let rise = |i: usize| {
+        let t = ((since as f32 - 0.012 * i as f32) / 0.42).clamp(0.0, 1.0);
+        if still { 1.0 } else { 1.0 - (1.0 - t).powi(4) }
+    };
+    if !still && since < 1.0 {
+        ui.ctx().request_repaint();
+    }
+
+    let step = plot.width() / count as f32;
+    let me = mine.and_then(|m| crowd.place(m.0));
+    let under = response.hover_pos().filter(|p| p.x >= plot.left()).map(|p| (((p.x - plot.left()) / step) as usize).min(count - 1));
+    for (i, (rank, players)) in crowd.ranks.iter().enumerate() {
+        let tier = rank_tint(config, rank);
+        // On white the pale tiers need some weight.
+        let tier = if pal().light { lerp_color(tier, Color32::BLACK, 0.16) } else { tier };
+        let lit = under == Some(i) || me == Some(i);
+        // With nobody to point out, every bar is in its own full colour.
+        let colour = if lit || me.is_none() { tier } else { lerp_color(pal().card, tier, if whole { 0.62 } else { 0.42 }) };
+        let x = plot.left() + step * i as f32;
+        let gap = (step * 0.16).clamp(1.0, 5.0);
+        // A division with hardly anyone in it still shows as a sliver.
+        let high = ((plot.height() * (*players / hi) as f32).max(if *players > 0.0 { 1.5 } else { 0.0 })) * rise(i);
+        let bar = Rect::from_min_max(pos2(x + gap / 2.0, plot.bottom() - high), pos2(x + step - gap / 2.0, plot.bottom()));
+        let round = (bar.width() / 2.0).min(4.0).min(high);
+        painter.rect_filled(bar, Rounding { nw: round, ne: round, sw: 0.0, se: 0.0 }, colour);
+        if me == Some(i) {
+            // Who the lit bar is, over it.
+            let y = bar.top() - 5.0;
+            painter.add(egui::Shape::convex_polygon(vec![pos2(bar.center().x, y), pos2(bar.center().x - 4.5, y - 6.0), pos2(bar.center().x + 4.5, y - 6.0)], ink(), Stroke::NONE));
+            let name = painter.layout_no_wrap(mine.map_or(String::new(), |m| m.1.to_string()), FontId::new(13.5, display()), ink());
+            let (w, h) = (name.size().x, name.size().y);
+            painter.galley(pos2((bar.center().x - w / 2.0).min(rect.right() - w).max(plot.left()), y - 7.0 - h), name, ink());
+        }
+        if whole {
+            let side = (step - 2.0).clamp(8.0, 26.0);
+            paint_rank(ui, Rect::from_center_size(pos2(x + step / 2.0, plot.bottom() + 5.0 + side / 2.0), vec2(side, side)), rank, if lit || me.is_none() { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.75) });
+        }
+    }
+    if let Some(i) = under {
+        let (rank, players) = &crowd.ranks[i];
+        response.on_hover_ui_at_pointer(|ui| {
+            ui.horizontal(|ui| {
+                rank_badge(ui, config, rank, 40.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.horizontal(|ui| {
+                        ui.label(din(plain(tracker::name(config, "ranks", rank))).size(17.0).color(ink()));
+                        ui.label(bold(plain(top_text(crowd.top(i)))).size(13.0).color(legible(rank_tint(config, rank))));
+                    });
+                    ui.label(plain(tf!("{} players, {}% of everyone ranked", num(*players), format!("{:.1}", tracker::share(*players, crowd.total)))).size(12.5).color(muted()));
+                });
+            });
+        });
+    }
+}
+
+/// The rank session a match counted for, whichever queue it was.
+pub(super) fn session_of(m: &Value) -> Option<&Value> {
+    ["ranked_session", "ranked_solo_session", "legend_session"].iter().map(|k| &m[*k]).find(|s| s.is_object())
+}
+
+/// The rank points a match gave or took. A player's first ranked match of a season "gives"
+/// every point they are placed with, which is not a gain, so it counts as nothing.
+pub(super) fn gained(session: &Value) -> Option<f64> {
+    let (delta, points) = (tracker::n(&session["rank_points_delta"]), tracker::n(&session["rank_points"]));
+    (delta != points || points == 0.0).then_some(delta)
+}
+
+/// A match's score with the player's own team first.
+pub(super) fn score_of(m: &Value) -> String {
+    let team = (m["player_summary"]["team"].as_u64().unwrap_or(0) as usize).min(1);
+    format!("{} \u{2013} {}", tracker::n(&m["scores"][team]), tracker::n(&m["scores"][1 - team]))
+}
+
+/// The latest matches side by side, oldest first: kills rise from the line and deaths hang
+/// from it, in the colour of how the match went, with the rank points it gave under each.
+/// Says which match was clicked.
+pub(super) fn form_chart(ui: &mut egui::Ui, config: Option<&Value>, list: &[Value]) -> Option<String> {
+    let shown: Vec<&Value> = list.iter().rev().collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 178.0), Sense::click());
+    let painter = ui.painter().clone();
+    let small = FontId::new(13.0, figures());
+    let k = |m: &Value| tracker::n(&m["player_summary"]["kills"]);
+    let d = |m: &Value| tracker::n(&m["player_summary"]["deaths"]);
+    let (top, low) = (shown.iter().map(|m| k(m)).fold(1.0, f64::max), shown.iter().map(|m| d(m)).fold(1.0, f64::max));
+    let words = [ts("Kills"), ts("Deaths")].map(|w| painter.layout_no_wrap(w, FontId::proportional(12.0), muted()));
+    let gutter = words[0].size().x.max(words[1].size().x) + 14.0;
+    let plot = Rect::from_min_max(pos2(rect.left() + gutter, rect.top() + 18.0), pos2(rect.right(), rect.bottom() - 24.0));
+    let unit = plot.height() / (top + low) as f32;
+    let mid = plot.top() + unit * top as f32;
+    let [kills, deaths] = words;
+    painter.galley(pos2(rect.left(), (plot.top() + mid) / 2.0 - kills.size().y / 2.0), kills, muted());
+    painter.galley(pos2(rect.left(), (plot.bottom() + mid) / 2.0 - deaths.size().y / 2.0), deaths, muted());
+    let step = plot.width() / shown.len() as f32;
+    let under = response.hover_pos().filter(|p| p.x >= plot.left()).map(|p| (((p.x - plot.left()) / step) as usize).min(shown.len() - 1));
+    if let Some(i) = under {
+        painter.rect_filled(Rect::from_min_max(pos2(plot.left() + step * i as f32, rect.top()), pos2(plot.left() + step * (i + 1) as f32, rect.bottom())), Rounding::same(8.0), ink().gamma_multiply(0.06));
+    }
+    let best = shown.iter().position(|m| k(m) == top);
+    for (i, m) in shown.iter().enumerate() {
+        let tint = outcome_colour(m["player_summary"]["outcome"].as_str().unwrap_or(""));
+        let x = plot.left() + step * (i as f32 + 0.5);
+        let half = (step * 0.31).clamp(2.0, 13.0);
+        let round = half.min(4.0);
+        let up = Rect::from_min_max(pos2(x - half, mid - 1.0 - unit * k(m) as f32), pos2(x + half, mid - 1.0));
+        let down = Rect::from_min_max(pos2(x - half, mid + 1.0), pos2(x + half, mid + 1.0 + unit * d(m) as f32));
+        painter.rect_filled(up, Rounding { nw: round, ne: round, sw: 0.0, se: 0.0 }, tint);
+        painter.rect_filled(down, Rounding { nw: 0.0, ne: 0.0, sw: round, se: round }, lerp_color(pal().bg, tint, 0.38));
+        if best == Some(i) || under == Some(i) {
+            painter.text(pos2(x, up.top() - 2.0), Align2::CENTER_BOTTOM, num(k(m)), FontId::new(14.0, display()), ink());
+        }
+        if step >= 30.0 {
+            if let Some(rp) = session_of(m).and_then(gained) {
+                painter.text(pos2(x, rect.bottom() - 10.0), Align2::CENTER_CENTER, signed(rp), small.clone(), muted());
+            }
+        }
+    }
+    painter.hline(plot.x_range(), mid, Stroke::new(1.0_f32, line()));
+    let m = shown[under?];
+    let me = &m["player_summary"];
+    let clicked = response.clicked();
+    let mut said = format!("{}   {}   {}\n{} / {} / {}   K/D {:.2}", tracker::name(config, "maps", m["map"].as_str().unwrap_or("")), score_of(m), tracker::name(config, "profile_match_outcomes", me["outcome"].as_str().unwrap_or("")), num(k(m)), num(d(m)), num(tracker::n(&me["assists"])), tracker::ratio(k(m), d(m)));
+    if let Some(rp) = session_of(m).and_then(gained) {
+        said.push_str(&format!("   {}", tf!("{} RP", signed(rp))));
+    }
+    said.push_str(&format!("\n{}", tracker::ago(m["ended_at"].as_str().unwrap_or(""))));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(said);
+    clicked.then(|| m["id"].as_str().map(str::to_string)).flatten()
+}
+
+/// Draws a line with its colour fading away below it.
+fn filled(painter: &egui::Painter, line: &[egui::Pos2], bottom: f32, colour: Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (i, p) in line.iter().enumerate() {
+        mesh.colored_vertex(*p, colour.gamma_multiply(0.26));
+        mesh.colored_vertex(pos2(p.x, bottom), colour.gamma_multiply(0.0));
+        if i > 0 {
+            let b = (i * 2) as u32;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b, b + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(line.to_vec(), Stroke::new(2.0_f32, colour)));
+}
+
+/// A scale's lines across a plot, with their figures at the left.
+fn scale(painter: &egui::Painter, rect: Rect, plot: Rect, steps: usize, show: impl Fn(f64) -> String) {
+    for step in 0..=steps {
+        let share = step as f32 / steps as f32;
+        let y = plot.bottom() - plot.height() * share;
+        painter.hline(plot.x_range(), y, Stroke::new(1.0_f32, line().gamma_multiply(if step == 0 { 1.0 } else { 0.55 })));
+        painter.text(pos2(plot.left() - 10.0, y).max(pos2(rect.left(), y)), Align2::RIGHT_CENTER, show(share as f64), FontId::new(13.0, figures()), muted());
+    }
+}
+
+/// Values over days as a filled line from nought up, with the day under the pointer.
+pub(super) fn area_chart(ui: &mut egui::Ui, height: f32, points: &[(String, f64)], colour: Color32, show: impl Fn(f64) -> String) {
+    if points.len() < 2 {
+        return note(ui, "Not enough days played yet to draw a line.", muted());
+    }
+    let hi = round_up(points.iter().map(|p| p.1).fold(0.0, f64::max) * 100.0) / 100.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let plot = Rect::from_min_max(pos2(rect.left() + 40.0, rect.top() + 8.0), pos2(rect.right() - 6.0, rect.bottom() - 24.0));
+    let painter = ui.painter();
+    scale(painter, rect, plot, 2, |share| show(hi * share));
+    let at = |i: usize| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * (points[i].1 / hi) as f32);
+    let path: Vec<egui::Pos2> = (0..points.len()).map(at).collect();
+    filled(painter, &path, plot.bottom(), colour);
+    let last = path[path.len() - 1];
+    painter.circle_filled(last, 6.0, pal().card);
+    painter.circle_filled(last, 4.0, colour);
+    let small = FontId::new(13.0, figures());
+    painter.text(pos2(plot.left(), rect.bottom()), Align2::LEFT_BOTTOM, &points[0].0, small.clone(), muted());
+    painter.text(pos2(plot.right(), rect.bottom()), Align2::RIGHT_BOTTOM, &points[points.len() - 1].0, small, muted());
+    if let Some(pointer) = response.hover_pos() {
+        let nearest = (((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) * (points.len() - 1) as f32).round() as usize;
+        painter.vline(path[nearest].x, plot.y_range(), Stroke::new(1.0_f32, muted().gamma_multiply(0.6)));
+        painter.circle_filled(path[nearest], 5.0, ink());
+        response.on_hover_text_at_pointer(format!("{}   {}", points[nearest].0, show(points[nearest].1)));
+    }
+}
+
+/// Rank points at the end of each day Padloom has seen, oldest first, with the day under the pointer.
+pub(super) fn day_chart(ui: &mut egui::Ui, days: &[(String, tracker::Day)]) {
+    if days.len() < 2 {
+        return note(ui, "Padloom notes your rank points each day you open the tracker. Come back another day and a line starts here.", muted());
+    }
+    let points: Vec<f64> = days.iter().map(|d| d.1.rp).collect();
+    let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (lo, hi) = (lo - (hi - lo).max(20.0) * 0.15, hi + (hi - lo).max(20.0) * 0.15);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+    let plot = rect.shrink2(vec2(6.0, 8.0));
+    let at = |i: usize| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * ((points[i] - lo) / (hi - lo)) as f32);
+    let colour = if points[points.len() - 1] >= points[0] { win() } else { loss() };
+    filled(ui.painter(), &(0..points.len()).map(at).collect::<Vec<_>>(), plot.bottom(), colour);
+    ui.painter().circle_filled(at(points.len() - 1), 4.0, colour);
+    if let Some(p) = response.hover_pos() {
+        let nearest = (((p.x - plot.left()) / plot.width()).clamp(0.0, 1.0) * (points.len() - 1) as f32).round() as usize;
+        ui.painter().circle_filled(at(nearest), 5.0, ink());
+        let (day, d) = &days[nearest];
+        response.on_hover_text_at_pointer(format!("{day}   {} RP   K/D {:.2}   {}", num(d.rp), d.kd, pct(d.win)));
+    }
+    let change = points[points.len() - 1] - points[0];
+    ui.label(plain(tf!("{} RP over {} days", signed(change), days.len())).size(12.0).color(muted()));
+}
+
+/// The season's rank points, match by match: a filled line, a mark for each match in the
+/// colour of how it went, and the figures of the one under the pointer.
+pub(super) fn rp_chart(ui: &mut egui::Ui, config: Option<&Value>, list: &[Value]) {
+    // Newest first as it comes; drawn oldest first. A match before the season's rank is
+    // given has no points yet, and isn't drawn.
+    let seen: Vec<&Value> = list.iter().rev().filter(|s| tracker::n(&s["rank_points"]) > 0.0).collect();
+    if seen.len() < 2 {
+        return note(ui, "Not enough ranked matches this season to draw.", muted());
+    }
+    let points: Vec<f64> = seen.iter().map(|s| tracker::n(&s["rank_points"])).collect();
+    let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (lo, hi) = (lo - (hi - lo).max(20.0) * 0.12, hi + (hi - lo).max(20.0) * 0.12);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
+    let plot = Rect::from_min_max(pos2(rect.left() + 50.0, rect.top() + 8.0), pos2(rect.right() - 8.0, rect.bottom() - 8.0));
+    let painter = ui.painter();
+    scale(painter, rect, plot, 3, |share| num(lo + (hi - lo) * share));
+    let path: Vec<egui::Pos2> = points.iter().enumerate().map(|(i, p)| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * ((p - lo) / (hi - lo)) as f32)).collect();
+    filled(painter, &path, plot.bottom(), accent());
+    // With many matches the marks would run into one another, so then only the last is marked.
+    let every = plot.width() / path.len() as f32 >= 9.0;
+    for (i, dot) in path.iter().enumerate().filter(|(i, _)| every || i + 1 == path.len()) {
+        let delta = tracker::n(&seen[i]["rank_points_delta"]);
+        let size = if i + 1 == path.len() { 5.0 } else { 3.0 };
+        painter.circle_filled(*dot, size + 2.0, pal().card);
+        painter.circle_filled(*dot, size, if delta == 0.0 { muted() } else { way_colour(delta) });
+    }
+    // The match nearest the pointer.
+    if let Some(pointer) = response.hover_pos() {
+        let nearest = path.iter().enumerate().min_by(|a, b| (a.1.x - pointer.x).abs().total_cmp(&(b.1.x - pointer.x).abs())).map_or(0, |(i, _)| i);
+        painter.vline(path[nearest].x, plot.y_range(), Stroke::new(1.0_f32, muted().gamma_multiply(0.6)));
+        painter.circle_filled(path[nearest], 5.0, ink());
+        let s = seen[nearest];
+        response.on_hover_text_at_pointer(format!("{}   {} RP   {}\n{}", tracker::name(config, "ranks", s["rank"].as_str().unwrap_or("")), num(points[nearest]), signed(tracker::n(&s["rank_points_delta"])), tracker::ago(s["created_at"].as_str().unwrap_or(""))));
+    }
+}
+
+/// A ring filled to a share, with a figure in its middle.
+pub(super) fn ring(ui: &mut egui::Ui, size: f32, share: f64, colour: Color32, big: String, small: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let (c, radius) = (r.center(), size / 2.0 - 5.0);
+    let arc = |to: f32| -> Vec<egui::Pos2> {
+        (0..=72).map(|i| {
+            let a = to * i as f32 / 72.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            pos2(c.x + radius * a.cos(), c.y + radius * a.sin())
+        }).collect()
+    };
+    let painter = ui.painter();
+    painter.circle_stroke(c, radius, Stroke::new(7.0_f32, line()));
+    let share = share.clamp(0.0, 1.0) as f32;
+    if share > 0.003 {
+        painter.add(egui::Shape::line(arc(share), Stroke::new(7.0_f32, colour)));
+        for end in [0.0, share] {
+            let a = end * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            painter.circle_filled(pos2(c.x + radius * a.cos(), c.y + radius * a.sin()), 3.5, colour);
+        }
+    }
+    painter.text(c - vec2(0.0, 6.0), Align2::CENTER_CENTER, big, FontId::new(size * 0.22, display()), ink());
+    painter.text(c + vec2(0.0, size * 0.15), Align2::CENTER_CENTER, ts(small), FontId::proportional(12.0), muted());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crowd() -> Crowd {
+        Crowd::of(&serde_json::json!({ "ranks": [
+            { "rank": "copper", "total_profiles": 500 },
+            { "rank": "gold", "total_profiles": 400 },
+            { "rank": "champion", "total_profiles": 100 },
+        ] })).unwrap()
+    }
+
+    #[test]
+    fn the_top_of_the_ladder_is_the_smallest_share() {
+        let c = crowd();
+        assert_eq!(c.total, 1000.0);
+        assert_eq!((c.top(0), c.top(1), c.top(2)), (100.0, 50.0, 10.0));
+        assert_eq!((c.place("gold"), c.place("unranked")), (Some(1), None));
+        // Nobody counted yet is nothing to draw.
+        assert!(Crowd::of(&serde_json::json!({ "ranks": [] })).is_none());
+        assert!(Crowd::of(&serde_json::json!({ "kind": "not_found" })).is_none());
+    }
+
+    #[test]
+    fn pointing_at_a_bar_tells_about_that_rank() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply(&ctx);
+        ctx.style_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let crowd = crowd();
+        // Three bars over a chart 350 wide, 50 of them the figures at its left: the middle of the second.
+        let mut told = String::new();
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                time: Some(frame as f64 * 0.1),
+                events: vec![egui::Event::PointerMoved(pos2(200.0, 150.0 + frame as f32 * 0.1))],
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| skyline(ui, None, &crowd, Some(("copper", "me")), vec2(350.0, 240.0), true, false));
+            });
+            fn words(shape: &egui::Shape, into: &mut String) {
+                match shape {
+                    egui::Shape::Text(t) => *into = format!("{into}{}\n", t.galley.text()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| words(s, into)),
+                    _ => {}
+                }
+            }
+            told.clear();
+            out.shapes.iter().for_each(|s| words(&s.shape, &mut told));
+        }
+        assert!(told.contains("Top 50%") && told.contains("400 players, 40.0% of everyone ranked"), "{told}");
+    }
+
+    #[test]
+    fn a_share_says_as_much_as_it_can_tell_apart() {
+        assert_eq!([82.4, 4.23, 0.041, 0.0].map(top_text), ["Top 82%", "Top 4.2%", "Top 0.04%", "Top 0.01%"]);
+    }
+
+    #[test]
+    fn a_scale_ends_on_a_round_number() {
+        assert_eq!([52_989.0, 1.0, 11.0, 999.0].map(round_up), [60_000.0, 1.0, 15.0, 1000.0]);
+    }
+
+    #[test]
+    fn the_match_that_places_a_player_is_no_gain() {
+        assert_eq!(gained(&serde_json::json!({ "rank_points_delta": 2600, "rank_points": 2600 })), None);
+        assert_eq!(gained(&serde_json::json!({ "rank_points_delta": -21, "rank_points": 2579 })), Some(-21.0));
+    }
+}

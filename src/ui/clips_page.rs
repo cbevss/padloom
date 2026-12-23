@@ -354,14 +354,14 @@ impl App {
         // Dev aid: a snapshot shows made-up settings and no clips, unless PADLOOM_SNAPSHOT_CLIPS asks for the real folder.
         let snapshot = self.snapshot.is_some() && std::env::var("PADLOOM_SNAPSHOT_CLIPS").is_err();
         let mut demo = crate::model::ClipsCfg { enabled: true, ..Default::default() };
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Clips", cfg);
             ui.label(rt("Padloom can record your game as you play and save the last stretch of it when you press a key. Clips stay on this PC, in your Videos folder.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
             let state = if snapshot { clips::State::default() } else { clips::state() };
             let mut page = lock(&PAGE);
             let page = page.get_or_insert_with(Page::default);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 let c = if self.snapshot.is_some() { &mut demo } else { &mut cfg.clips };
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());

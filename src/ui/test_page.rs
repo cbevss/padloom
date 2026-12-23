@@ -170,11 +170,11 @@ impl App {
         let live = made_up().map_or_else(health::live, |m| m.0);
         let kind = status.pads.first().map_or(cfg.last_kind, |p| p.kind);
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Test", cfg);
             segmented(ui, &mut tab, &[(Tab::Tester, "What games see"), (Tab::Health, "Stick health"), (Tab::Usage, "Usage")]);
             ui.add_space(10.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
+            page_scroll(ui, |ui| match tab {
                 Tab::Tester => tester(ui, cfg, &live, kind),
                 Tab::Health => health_tab(ui, cfg, &live, &mut checks),
                 Tab::Usage => usage_tab(ui, cfg, kind),
@@ -338,7 +338,7 @@ fn health_tab(ui: &mut egui::Ui, cfg: &Config, live: &health::Live, checks: &mut
         ui.set_width(ui.available_width());
         section_title(ui, "How often it reports");
         if live.rate > 0.0 {
-            ui.label(rt(tf!("About {:.0} times a second", live.rate)).size(20.0).family(semibold()).color(pal().text));
+            ui.label(rt(tf!("About {:.0} times a second", live.rate)).size(22.0).family(super::theme::display()).color(pal().text));
             ui.label(rt(tf!("That is a new reading every {:.1} ms.", 1000.0 / live.rate)).size(12.0).color(pal().muted));
         } else {
             ui.label(rt("Move a stick in circles for a second or two to measure it.").color(pal().faint));
@@ -357,7 +357,7 @@ fn usage_tab(ui: &mut egui::Ui, cfg: &mut Config, kind: ControllerKind) {
         ui.horizontal(|ui| {
             for (value, label) in [(crate::tracker::count(u.presses as f64), "Presses"), (span(played), "With a controller in hand"), (u.days.len().to_string(), "Days played")] {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(value).size(24.0).family(semibold()).color(pal().text));
+                    ui.label(egui::RichText::new(value).size(26.0).family(super::theme::display()).color(pal().text));
                     ui.label(rt(label).size(12.0).color(pal().muted));
                 });
                 ui.add_space(28.0);

@@ -354,7 +354,7 @@ impl App {
         // Everything from here on is one change for undo; the steps above have been dealt with.
         let before = cfg.design.clone();
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Designer", cfg);
             ui.label(rt("Pick a skin, then put your name, colours and pictures on the controller. The design shows on the Controller page and on the overlay, so it is what your viewers see.").size(12.0).color(pal().muted));
             ui.add_space(8.0);

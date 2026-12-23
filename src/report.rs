@@ -226,6 +226,13 @@ pub fn open_battery(name: String, hardware_id: String, kind: String) {
     });
 }
 
+/// The address of a new issue for a bug, with the questions that help to answer it and which
+/// Padloom it is. Nothing is sent until the person presses Submit there.
+pub fn bug_url() -> String {
+    let body = format!("What happened:\n\n\nWhat I expected:\n\n\nHow to make it happen again:\n\n\nPadloom {}", env!("CARGO_PKG_VERSION"));
+    format!("{ISSUES}?title={}&body={}", encode("Bug: "), encode(&body))
+}
+
 /// For `--hardware-report`: the report as text, without opening anything.
 pub fn preview(kind: Kind) -> String {
     let (devices, seen) = (devices(), recognised());
@@ -246,6 +253,13 @@ mod tests {
             (0x054C, 0x0CE6, 1, 5, "DualSense Wireless Controller\u{7}".into()),
             (0x1234, 0x0001, 0x0C, 1, "Some headset".into()),
         ]
+    }
+
+    #[test]
+    fn a_bug_report_opens_a_new_issue_with_the_version() {
+        let link = bug_url();
+        assert!(link.starts_with("https://github.com/cbevss/padloom/issues/new?title=Bug%3A%20&body=What%20happened"), "{link}");
+        assert!(link.ends_with(env!("CARGO_PKG_VERSION")) && link.len() < MAX_URL);
     }
 
     #[test]

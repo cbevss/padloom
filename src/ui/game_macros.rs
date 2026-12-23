@@ -46,11 +46,11 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 12.0, right: 26.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {
             self.header(ui, "", cfg);
             let g = &library[self.game_sel];
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(rt(g.game).size(18.0).family(semibold()));
+                        ui.label(rt(g.game).size(20.0).family(super::theme::display()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let missing: Vec<&presets::PresetMacro> = g.macros.iter().filter(|m| !existing.contains(&format!("{} · {}", g.game, m.name))).collect();
                             if ui.add_enabled(!missing.is_empty(), primary_button("Add all")).clicked() {

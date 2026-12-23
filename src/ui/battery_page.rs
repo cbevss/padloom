@@ -366,11 +366,11 @@ impl App {
     pub(super) fn battery_page(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         let snap = battery::snapshot();
         let low_at = cfg.battery.low_at;
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Battery", cfg);
             ui.label(rt("The battery of your wireless mouse, keyboard, headset and controllers. Read when Padloom starts, when a device connects and when you press Refresh.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     toggle_row(ui, "Show battery levels", "Finds your devices by themselves. Off stops all reading.", &mut cfg.battery.enabled);

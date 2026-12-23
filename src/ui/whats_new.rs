@@ -69,7 +69,7 @@ impl App {
         egui::Area::new(egui::Id::new("whats-new")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, chrome::TITLE_H / 2.0)).show(ctx, |ui| {
             card().stroke(Stroke::new(1.0_f32, pal().accent)).inner_margin(egui::Margin::same(24.0)).show(ui, |ui| {
                 ui.set_width(460.0);
-                ui.label(rt(tf!("What's new in Padloom {version}")).size(20.0).family(semibold()).color(pal().text));
+                ui.label(rt(tf!("What's new in Padloom {version}")).size(22.0).family(super::theme::display()).color(pal().text));
                 ui.add_space(6.0);
                 match &notes {
                     None => {

@@ -478,9 +478,9 @@ impl OverlayProc {
 
 impl App {
     pub(super) fn overlay_page(&mut self, ctx: &egui::Context, cfg: &mut Config, status: &Status) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Overlay", cfg);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 let o = &mut cfg.overlay;
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());

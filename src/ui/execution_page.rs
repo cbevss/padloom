@@ -697,9 +697,9 @@ impl App {
         let world_state = emulation::state();
         let mut preview_shown = false;
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Execution", cfg);
-            egui::ScrollArea::vertical().id_salt("exec-page").auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 sel = sel.min(saved.scripts.len().saturating_sub(1));
                 let current = saved.scripts.get(sel).cloned();
                 let run = current.as_ref().and_then(exec::run_of);

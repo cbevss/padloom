@@ -215,9 +215,9 @@ impl App {
         crate::kbm::observe();
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
         let kind = cfg.last_kind;
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin::symmetric(26.0, 20.0))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Keyboard & mouse", cfg);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            page_scroll(ui, |ui| {
                 // Sets, same as on the Controller page: click to switch.
                 let shown = self.edit.shown_kbm_sets();
                 let live_set = self.shared.status().kbm_set;
@@ -429,7 +429,7 @@ impl App {
                             ui.label(rt("Click a key or mouse button on the picture to choose what it does.").color(pal().muted));
                             return;
                         };
-                        ui.label(rt(keys::name(vk)).size(18.0).family(semibold()));
+                        ui.label(rt(keys::name(vk)).size(20.0).family(super::theme::display()));
                         ui.add_space(4.0);
                         let mut to_pad = set.key_pad.contains_key(&vk);
                         ui.horizontal(|ui| {
