@@ -420,7 +420,7 @@ pub fn ago(stamp: &str) -> String {
     match past {
         0..=89 => "just now".to_string(),
         90..=5399 => tf!("{} min ago", past / 60),
-        5400..=129_599 => tf!("{} h ago", past / 3600),
+        5400..=172_799 => tf!("{} h ago", past / 3600),
         _ => tf!("{} days ago", past / 86400),
     }
 }
