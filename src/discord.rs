@@ -466,9 +466,9 @@ mod tests {
         let one = DiscordCfg { their_colour: crate::model::TeamColour::None, ..cfg.clone() };
         assert_eq!(activity_at(&one, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1"));
         // What the game itself says comes before anything read off the screen.
-        let live = Vars { score_line: Some("\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)".into()), ..vars(Some("Counter-Strike 2")) };
-        assert_eq!(activity_at(&cfg, &live, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)"));
-        assert_eq!(fill("Now {score}", &live), "Now \u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)");
+        let live = Vars { score_line: Some("\u{1F7E7} T 4 \u{2013} 7 CT \u{1F7E6}".into()), ..vars(Some("Counter-Strike 2")) };
+        assert_eq!(activity_at(&cfg, &live, 0).unwrap().1.state.as_deref(), Some("\u{1F7E7} T 4 \u{2013} 7 CT \u{1F7E6}"));
+        assert_eq!(fill("Now {score}", &live), "Now \u{1F7E7} T 4 \u{2013} 7 CT \u{1F7E6}");
     }
 
     #[test]

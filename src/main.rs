@@ -21,6 +21,7 @@ mod scripts;
 mod health;
 mod stream;
 mod ds4win;
+mod operator_art;
 mod keys;
 mod lighting;
 mod livescore;

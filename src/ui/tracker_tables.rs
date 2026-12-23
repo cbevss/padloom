@@ -15,11 +15,14 @@ fn clutches(v: &Value) -> (f64, f64) {
 }
 
 /// One of the boxes above a table that name its leaders.
-fn leader(ui: &mut egui::Ui, width: f32, edge: Color32, title: &str, name: String, figure: String, under: String) {
+fn leader(ui: &mut egui::Ui, width: f32, edge: Color32, title: &str, operator: Option<&str>, name: String, figure: String, under: String) {
     feature(ui, width, edge, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.label(rt(title).size(11.0).color(MUTED));
         ui.horizontal(|ui| {
+            if let Some(slug) = operator {
+                operator_icon(ui, slug, 34.0, edge);
+            }
             ui.add(egui::Label::new(bold(plain(name)).size(19.0).color(TEXT)).truncate());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(bold(plain(figure)).size(19.0).color(edge));
@@ -58,13 +61,13 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             if let Some(o) = played.iter().copied().max_by(|a, b| rounds(a).total_cmp(&rounds(b))) {
-                leader(ui, third, tint(o), "Most played", tracker::name(config, "operators", &slug(o)), num(rounds(o)), tf!("{} rounds, {} won", num(rounds(o)), format!("{:.0}%", won(o))));
+                leader(ui, third, tint(o), "Most played", Some(slug(o).as_str()), tracker::name(config, "operators", &slug(o)), num(rounds(o)), tf!("{} rounds, {} won", num(rounds(o)), format!("{:.0}%", won(o))));
             }
             if let Some(o) = enough.iter().copied().max_by(|a, b| kd(a).total_cmp(&kd(b))) {
-                leader(ui, third, tint(o), "Best K/D", tracker::name(config, "operators", &slug(o)), format!("{:.2}", kd(o)), tf!("{} kills, {} deaths", num(tracker::n(&o["kills"])), num(tracker::n(&o["deaths"]))));
+                leader(ui, third, tint(o), "Best K/D", Some(slug(o).as_str()), tracker::name(config, "operators", &slug(o)), format!("{:.2}", kd(o)), tf!("{} kills, {} deaths", num(tracker::n(&o["kills"])), num(tracker::n(&o["deaths"]))));
             }
             if let Some(o) = enough.iter().copied().max_by(|a, b| won(a).total_cmp(&won(b))) {
-                leader(ui, third, tint(o), "Most rounds won", tracker::name(config, "operators", &slug(o)), format!("{:.0}%", won(o)), tf!("{} rounds, {} won", num(rounds(o)), format!("{:.0}%", won(o))));
+                leader(ui, third, tint(o), "Most rounds won", Some(slug(o).as_str()), tracker::name(config, "operators", &slug(o)), format!("{:.0}%", won(o)), tf!("{} rounds, {} won", num(rounds(o)), format!("{:.0}%", won(o))));
             }
         });
         ui.add_space(10.0);
@@ -128,8 +131,7 @@ impl App {
                 let (clutch_won, clutch_all) = clutches(o);
                 row(ui, &w, 30.0, stripe(n), |r| {
                     r.cell(|ui| {
-                        let (pip, _) = ui.allocate_exact_size(vec2(3.0, 18.0), Sense::hover());
-                        ui.painter().rect_filled(pip, egui::Rounding::same(1.5), tint(o));
+                        operator_icon(ui, &slug(o), 26.0, tint(o));
                         ui.label(bold(plain(tracker::name(config, "operators", &slug(o)))).size(12.5).color(TEXT));
                         let position = config.and_then(|c| c["operators"][slug(o).as_str()]["position"].as_str()).unwrap_or("");
                         ui.add(egui::Label::new(plain(tracker::name(config, "operator_positions", position)).size(11.0).color(FAINT)).truncate());
@@ -178,16 +180,16 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             if let Some(m) = played.iter().copied().max_by(|a, b| matches(a).total_cmp(&matches(b))) {
-                leader(ui, quarter, ACCENT, "Most played", name(m), num(matches(m)), hours(time(m)));
+                leader(ui, quarter, ACCENT, "Most played", None, name(m), num(matches(m)), hours(time(m)));
             }
             if let Some(m) = enough.iter().copied().max_by(|a, b| won(a).total_cmp(&won(b))) {
-                leader(ui, quarter, WIN, "Best map", name(m), format!("{:.0}%", won(m)), record(m));
+                leader(ui, quarter, WIN, "Best map", None, name(m), format!("{:.0}%", won(m)), record(m));
             }
             if let Some(m) = enough.iter().copied().min_by(|a, b| won(a).total_cmp(&won(b))) {
-                leader(ui, quarter, LOSS, "Hardest map", name(m), format!("{:.0}%", won(m)), record(m));
+                leader(ui, quarter, LOSS, "Hardest map", None, name(m), format!("{:.0}%", won(m)), record(m));
             }
             if let Some(m) = enough.iter().copied().max_by(|a, b| kd(a).total_cmp(&kd(b))) {
-                leader(ui, quarter, GOLD, "Best K/D", name(m), format!("{:.2}", kd(m)), tf!("{} kills, {} deaths", num(tracker::n(&m["kills"])), num(tracker::n(&m["deaths"]))));
+                leader(ui, quarter, GOLD, "Best K/D", None, name(m), format!("{:.2}", kd(m)), tf!("{} kills, {} deaths", num(tracker::n(&m["kills"])), num(tracker::n(&m["deaths"]))));
             }
         });
         ui.add_space(10.0);
@@ -347,10 +349,11 @@ impl App {
         }
     }
 
-    pub(super) fn tracker_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>) {
-        boxed(ui, "Find a player", None, |ui| {
+    /// The search box at the top of the page.
+    pub(super) fn tracker_find(&mut self, ui: &mut egui::Ui) {
+        {
             ui.horizontal(|ui| {
-                let typed = ui.add(egui::TextEdit::singleline(&mut self.tracker.query).hint_text(tx("Ubisoft name, or the start of it")).desired_width(320.0).margin(egui::Margin::symmetric(10.0, 7.0)));
+                let typed = ui.add(egui::TextEdit::singleline(&mut self.tracker.query).hint_text(tx("Search for a player: Ubisoft name, or the start of it")).desired_width(340.0).margin(egui::Margin::symmetric(10.0, 7.0)));
                 let options: Vec<(usize, &str)> = PLATFORMS.iter().enumerate().map(|(i, (_, name))| (i, *name)).collect();
                 pick(ui, &mut self.tracker.search_platform, &options);
                 let name = tracker::clean_name(&self.tracker.query);
@@ -360,15 +363,34 @@ impl App {
                     self.tracker.searched = Some((PLATFORMS[self.tracker.search_platform.min(2)].0.to_string(), name));
                 }
             });
-        });
+        }
+    }
+
+    /// The players the search found, above whatever else the page shows, until one is opened
+    /// or the list is closed.
+    pub(super) fn tracker_found(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>) {
         let Some((platform, name)) = self.tracker.searched.clone() else { return };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(bold(plain(tf!("Players whose name starts with \u{201C}{name}\u{201D}"))).size(14.0).color(TEXT));
+            ui.label(rt("Open one, then press Claim profile if it is you.").size(11.5).color(FAINT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = btn(ui, "Close").clicked());
+        });
+        ui.add_space(4.0);
+        if close {
+            self.tracker.searched = None;
+            return;
+        }
         let found = tracker::get(ctx, &format!("/search?platform={platform}&username={name}"));
         if !waiting(ui, &found) {
+            ui.add_space(10.0);
             return;
         }
         let Some(list) = found.ready().and_then(Value::as_array) else { return };
         if list.is_empty() {
-            return note(ui, tf!("No player whose name starts with \u{201C}{name}\u{201D} on that platform."), MUTED);
+            note(ui, tf!("No player whose name starts with \u{201C}{name}\u{201D} on that platform."), MUTED);
+            ui.add_space(10.0);
+            return;
         }
         let mut look_up = None;
         panel().show(ui, |ui| {
@@ -411,8 +433,9 @@ impl App {
         ui.add_space(10.0);
         if let Some(who) = look_up {
             self.tracker.viewing = Some(who);
-            self.tracker.tab = Tab::Overview;
+            self.tracker.tab = Tab::Profile;
             self.tracker.open_match = None;
+            self.tracker.searched = None;
         }
     }
 }

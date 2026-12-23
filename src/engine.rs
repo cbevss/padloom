@@ -779,7 +779,7 @@ fn run(shared: Arc<Shared>) {
             }
             if config.clips.on_score || clip_score_on {
                 clip_score_on = config.clips.on_score;
-                crate::clips::watch_score(&config.clips, crate::livescore::current().or_else(crate::screenscore::current));
+                crate::clips::watch_score(&config.clips, crate::livescore::score());
             }
             let (switched, flips) = switches.apply(profile, &inp, fg_padloom || !active);
             if !flips.is_empty() {

@@ -62,11 +62,27 @@ pub fn current() -> Option<[u32; 2]> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
-    live().map(|l| l.score)
+    live().filter(|l| !l.training).map(|l| l.score)
 }
 
-/// The same score written with the game's own teams and their colours, blue side first:
-/// "🟦 CT 7 – 4 T 🟧 (you: T)".
+/// Whether the game says this is training, where there is no match and no score to show.
+pub fn training() -> bool {
+    live().is_some_and(|l| l.training)
+}
+
+/// The score to show: the game's own, or else the one read off the screen. None in training,
+/// where the screen has no scoreboard to read.
+pub fn score() -> Option<[u32; 2]> {
+    if training() { None } else { current().or_else(crate::screenscore::current) }
+}
+
+/// The clock to show, chosen the same way.
+pub fn clock() -> Option<crate::screenscore::Clock> {
+    if training() { None } else { current_clock().or_else(crate::screenscore::current_clock) }
+}
+
+/// The same score written with the game's own teams and their colours, your side first:
+/// "🟧 T 4 – 7 CT 🟦".
 pub fn current_line() -> Option<String> {
     live().map(|l| l.line)
 }
@@ -76,7 +92,7 @@ pub fn current_clock() -> Option<crate::screenscore::Clock> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(8)).and_then(|(_, l)| l.clock)
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(at, l)| !l.training && at.elapsed() < Duration::from_secs(8)).and_then(|(_, l)| l.clock)
 }
 
 fn live() -> Option<Live> {
@@ -97,17 +113,23 @@ struct Live {
     line: String,
     /// The game's clock, from the games that send it.
     clock: Option<crate::screenscore::Clock>,
+    /// Training, where goals are counted but there is no match.
+    training: bool,
 }
+
+/// Rocket League's playlists that are training: free play, and training packs.
+const ROCKET_TRAINING: [u64; 2] = [9, 21];
 
 /// One team as its game shows it: a coloured square and its name.
 type Team = (&'static str, &'static str);
 
-/// Both teams in the order their game lists them, each beside its colour, and which is yours
-/// when that is known.
+/// Both teams, each beside its colour, given in the order their game lists them and written
+/// with yours first when that is known.
 fn teams(first: (Team, u32), second: (Team, u32), mine_first: Option<bool>) -> Live {
+    // Your own team stands on the left; until it is known, the game's order is kept.
+    let (first, second) = if mine_first == Some(false) { (second, first) } else { (first, second) };
     let (((sq1, name1), n1), ((sq2, name2), n2)) = (first, second);
-    let you = mine_first.map_or(String::new(), |f| format!(" (you: {})", if f { name1 } else { name2 }));
-    Live { score: if mine_first == Some(false) { [n2, n1] } else { [n1, n2] }, line: format!("{sq1} {name1} {n1} \u{2013} {n2} {name2} {sq2}{you}"), clock: None }
+    Live { score: [n1, n2], line: format!("{sq1} {name1} {n1} \u{2013} {n2} {name2} {sq2}"), clock: None, training: false }
 }
 
 /// How each Valve game stands, and whether Padloom could open its listening address.
@@ -461,6 +483,9 @@ fn rocket_score(v: &Value, mine: &mut Option<u64>) -> Option<Option<Live>> {
         }
         "UpdateState" => {
             let game = &data["Game"];
+            if game["PlaylistId"].as_u64().is_some_and(|p| ROCKET_TRAINING.contains(&p)) {
+                return Some(Some(Live { score: [0, 0], line: "In training".into(), clock: None, training: true }));
+            }
             let score = |team: u64| game["Teams"].as_array()?.iter().find(|t| t["TeamNum"].as_u64() == Some(team))?["Score"].as_u64().map(|n| n as u32);
             if game["bHasTarget"].as_bool() == Some(true) && !game["Target"]["Name"].as_str().unwrap_or_default().is_empty() {
                 *mine = game["Target"]["TeamNum"].as_u64().filter(|t| *t <= 1);
@@ -590,12 +615,17 @@ mod tests {
         // Playing for orange: yours first, and it is remembered while no car is watched.
         let live = rocket_score(&state(1, 2, 32, true, "PlayerA"), &mut mine).unwrap().unwrap();
         assert_eq!((live.score, live.clock.unwrap().text()), ([2, 1], "+0:32".to_string()));
-        assert_eq!(live.line, "\u{1F7E6} Blue 1 \u{2013} 2 Orange \u{1F7E7} (you: Orange)");
+        assert_eq!(live.line, "\u{1F7E7} Orange 2 \u{2013} 1 Blue \u{1F7E6}");
         assert_eq!(rocket_score(&state(1, 3, 30, true, ""), &mut mine).unwrap().unwrap().score, [3, 1]);
         // Older builds hold the body as text; other messages say nothing of the score; leaving ends it.
         let held = serde_json::json!({"Event": "UpdateState", "Data": state(4, 0, 9, false, "")["Data"].to_string()});
         assert_eq!(rocket_score(&held, &mut mine).unwrap().unwrap().score, [0, 4]);
         assert_eq!(rocket_score(&serde_json::json!({"Event": "BallHit", "Data": {}}), &mut mine), None);
+        // Free play counts goals too, but it is no match: it says so by its playlist.
+        let mut free = state(11, 0, 747, false, "PlayerA");
+        free["Data"]["Game"]["PlaylistId"] = serde_json::json!(9);
+        let live = rocket_score(&free, &mut mine).unwrap().unwrap();
+        assert_eq!((live.training, live.line.as_str(), live.clock), (true, "In training", None));
         assert_eq!(rocket_score(&serde_json::json!({"Event": "MatchDestroyed", "Data": {}}), &mut mine), Some(None));
         assert_eq!(mine, None);
     }
@@ -637,11 +667,11 @@ mod tests {
         let state = |team: &str, watching: &str| json!({ "provider": { "appid": 730, "steamid": "1" }, "map": { "team_ct": { "score": 7 }, "team_t": { "score": 4 } }, "player": { "steamid": watching, "team": team } });
         let mut mine = None;
         let got = cs2_score(&state("T", "1"), &mut mine).unwrap();
-        assert_eq!((got.score, got.line.as_str()), ([4, 7], "\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7} (you: T)"));
+        assert_eq!((got.score, got.line.as_str()), ([4, 7], "\u{1F7E7} T 4 \u{2013} 7 CT \u{1F7E6}"));
         // Watching an opponent after dying doesn't change whose side you are on.
         assert_eq!(cs2_score(&state("CT", "2"), &mut mine).unwrap().score, [4, 7]);
         assert_eq!(cs2_score(&state("CT", "1"), &mut mine).unwrap().score, [7, 4], "sides swap at half time");
-        // Before your side is known the teams are still shown, with no "you".
+        // Before your side is known the teams are shown in the game's own order.
         assert_eq!(cs2_score(&state("CT", "2"), &mut None).unwrap().line, "\u{1F7E6} CT 7 \u{2013} 4 T \u{1F7E7}");
         assert_eq!(cs2_score(&json!({ "provider": { "appid": 730 } }), &mut mine), None, "no match in the menus");
     }
@@ -651,7 +681,7 @@ mod tests {
         let state = |team: &str| json!({ "map": { "radiant_score": 21, "dire_score": 30 }, "player": { "team_name": team } });
         assert_eq!(dota_score(&state("radiant")).unwrap().score, [21, 30]);
         let dire = dota_score(&state("dire")).unwrap();
-        assert_eq!((dire.score, dire.line.as_str()), ([30, 21], "\u{1F7E9} Radiant 21 \u{2013} 30 Dire \u{1F7E5} (you: Dire)"));
+        assert_eq!((dire.score, dire.line.as_str()), ([30, 21], "\u{1F7E5} Dire 30 \u{2013} 21 Radiant \u{1F7E9}"));
         assert_eq!(dota_score(&json!({})), None);
     }
 
@@ -660,7 +690,7 @@ mod tests {
         let p = |name: &str, team: &str, kills: u32| json!({ "riotIdGameName": name, "summonerName": name, "team": team, "scores": { "kills": kills } });
         let v = json!({ "activePlayer": { "riotIdGameName": "Me", "summonerName": "Me#EUW" }, "allPlayers": [p("Ally", "CHAOS", 3), p("me", "CHAOS", 5), p("Foe", "ORDER", 2), p("Foe2", "ORDER", 4)] });
         let got = league_score(&v).unwrap();
-        assert_eq!((got.score, got.line.as_str()), ([8, 6], "\u{1F7E6} Blue 6 \u{2013} 8 Red \u{1F7E5} (you: Red)"));
+        assert_eq!((got.score, got.line.as_str()), ([8, 6], "\u{1F7E5} Red 8 \u{2013} 6 Blue \u{1F7E6}"));
         assert_eq!(league_score(&json!({ "activePlayer": { "summonerName": "Nobody" }, "allPlayers": [p("Foe", "ORDER", 2)] })), None);
     }
 
@@ -690,7 +720,7 @@ mod tests {
     #[test]
     fn nothing_is_given_while_it_is_off() {
         ON.store(false, Ordering::Relaxed);
-        put(Some(Live { score: [1, 2], line: String::new(), clock: None }));
+        put(Some(Live { score: [1, 2], line: String::new(), clock: None, training: false }));
         assert_eq!(current(), None);
     }
 }

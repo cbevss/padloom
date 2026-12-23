@@ -264,6 +264,79 @@ pub(super) fn stat(ui: &mut egui::Ui, width: f32, label: &str, value: String, un
     });
 }
 
+/// One headline figure in a box of its own, with a mark for whether it is up or down on the
+/// season before and what it was then.
+pub(super) fn trend_card(ui: &mut egui::Ui, width: f32, label: &str, value: String, now: f64, before: Option<(f64, String)>) {
+    panel().show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(width - 28.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(rt(label).size(12.0).color(MUTED));
+            ui.horizontal(|ui| {
+                ui.label(bold(plain(value)).size(27.0).color(TEXT));
+                if let Some((was, _)) = &before {
+                    if (now - *was).abs() > 1e-9 {
+                        let up = now > *was;
+                        let (r, _) = ui.allocate_exact_size(vec2(24.0, 16.0), Sense::hover());
+                        let colour = if up { WIN } else { LOSS };
+                        let y = |v: f32| if up { r.bottom() - 2.0 - v * 12.0 } else { r.top() + 2.0 + v * 12.0 };
+                        let line = vec![pos2(r.left() + 1.0, y(0.0)), pos2(r.left() + 8.0, y(0.55)), pos2(r.left() + 12.0, y(0.3)), pos2(r.left() + 21.0, y(1.0))];
+                        ui.painter().add(egui::Shape::line(line, Stroke::new(2.0_f32, colour)));
+                        ui.painter().add(egui::Shape::line(vec![pos2(r.left() + 15.0, y(1.0)), pos2(r.left() + 21.0, y(1.0)), pos2(r.left() + 21.0, y(0.55))], Stroke::new(2.0_f32, colour)));
+                    }
+                }
+            });
+            ui.label(plain(match &before {
+                Some((_, text)) => tf!("{} last season", text),
+                None => "\u{2013}".to_string(),
+            }).size(11.0).color(FAINT));
+        });
+    });
+}
+
+/// Values over days as a filled line from nought up, with the day under the pointer.
+pub(super) fn area_chart(ui: &mut egui::Ui, height: f32, points: &[(String, f64)], colour: Color32, show: impl Fn(f64) -> String) {
+    if points.len() < 2 {
+        return note(ui, "Not enough days played yet to draw a line.", MUTED);
+    }
+    let hi = points.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-6) * 1.15;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let plot = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 6.0), pos2(rect.right() - 8.0, rect.bottom() - 20.0));
+    let at = |i: usize| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * (points[i].1 / hi) as f32);
+    let painter = ui.painter();
+    let small = FontId::proportional(10.5);
+    for step in 0..=2 {
+        let y = plot.bottom() - plot.height() * step as f32 / 2.0;
+        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, LINE.gamma_multiply(0.7)));
+        painter.text(pos2(rect.left(), y), Align2::LEFT_CENTER, show(hi * step as f64 / 2.0), small.clone(), FAINT);
+    }
+    let line: Vec<egui::Pos2> = (0..points.len()).map(at).collect();
+    let mut mesh = egui::Mesh::default();
+    for (i, p) in line.iter().enumerate() {
+        mesh.colored_vertex(*p, colour.gamma_multiply(0.28));
+        mesh.colored_vertex(pos2(p.x, plot.bottom()), colour.gamma_multiply(0.0));
+        if i > 0 {
+            let b = (i * 2) as u32;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b, b + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(line.clone(), Stroke::new(2.0_f32, colour)));
+    for dot in &line {
+        painter.circle_filled(*dot, 3.0, PANEL);
+        painter.circle_filled(*dot, 2.0, colour);
+    }
+    painter.text(pos2(plot.left(), rect.bottom()), Align2::LEFT_BOTTOM, &points[0].0, small.clone(), FAINT);
+    painter.text(pos2(plot.right(), rect.bottom()), Align2::RIGHT_BOTTOM, &points[points.len() - 1].0, small, FAINT);
+    if let Some(pointer) = response.hover_pos() {
+        let nearest = (((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) * (points.len() - 1) as f32).round() as usize;
+        painter.line_segment([pos2(line[nearest].x, plot.top()), pos2(line[nearest].x, plot.bottom())], Stroke::new(1.0_f32, MUTED.gamma_multiply(0.5)));
+        painter.circle_filled(line[nearest], 4.0, TEXT);
+        response.on_hover_text_at_pointer(format!("{}   {}", points[nearest].0, show(points[nearest].1)));
+    }
+}
+
 /// Figures in rows of so many.
 pub(super) fn stats(ui: &mut egui::Ui, columns: usize, items: &[(&str, String, String, Color32)]) {
     let gap = 10.0;
@@ -296,6 +369,56 @@ pub(super) fn btn_main(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Re
     ui.add_enabled(enabled, egui::Button::new(bold(rt(text)).size(13.0).color(BG)).fill(ACCENT).rounding(Rounding::same(8.0)).min_size(vec2(0.0, 30.0)))
 }
 
+/// The small picture beside a tab's name.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Glyph {
+    Home,
+    Person,
+    Pad,
+    Shield,
+    Pin,
+    Bars,
+}
+
+impl Glyph {
+    /// Drawn by hand inside a 16 by 16 box, so it takes any colour and stays sharp.
+    pub(super) fn paint(self, p: &egui::Painter, r: Rect, colour: Color32) {
+        let at = |x: f32, y: f32| pos2(r.left() + x, r.top() + y);
+        let solid = |points: Vec<egui::Pos2>| egui::Shape::convex_polygon(points, colour, Stroke::NONE);
+        match self {
+            Glyph::Home => {
+                p.add(solid(vec![at(8.0, 1.5), at(15.0, 8.0), at(1.0, 8.0)]));
+                p.rect_filled(Rect::from_min_max(at(3.0, 8.0), at(13.0, 14.5)), Rounding::same(1.0), colour);
+                p.rect_filled(Rect::from_min_max(at(6.7, 10.5), at(9.3, 14.5)), Rounding::ZERO, PANEL);
+            }
+            Glyph::Person => {
+                p.circle_filled(at(8.0, 4.8), 3.2, colour);
+                p.rect_filled(Rect::from_min_max(at(2.0, 9.5), at(14.0, 15.0)), Rounding { nw: 6.0, ne: 6.0, sw: 1.0, se: 1.0 }, colour);
+            }
+            Glyph::Pad => {
+                p.rect_filled(Rect::from_min_max(at(0.5, 4.0), at(15.5, 13.0)), Rounding::same(4.5), colour);
+                p.rect_filled(Rect::from_min_max(at(3.0, 7.9), at(7.0, 9.1)), Rounding::ZERO, PANEL);
+                p.rect_filled(Rect::from_min_max(at(4.4, 6.5), at(5.6, 10.5)), Rounding::ZERO, PANEL);
+                p.circle_filled(at(10.3, 9.6), 1.1, PANEL);
+                p.circle_filled(at(12.6, 7.4), 1.1, PANEL);
+            }
+            Glyph::Shield => {
+                p.add(solid(vec![at(8.0, 1.0), at(14.0, 3.2), at(14.0, 8.5), at(11.5, 12.8), at(8.0, 15.0), at(4.5, 12.8), at(2.0, 8.5), at(2.0, 3.2)]));
+            }
+            Glyph::Pin => {
+                p.circle_filled(at(8.0, 6.0), 5.0, colour);
+                p.add(solid(vec![at(3.9, 8.8), at(12.1, 8.8), at(8.0, 15.5)]));
+                p.circle_filled(at(8.0, 6.0), 1.9, PANEL);
+            }
+            Glyph::Bars => {
+                for (x, top) in [(1.5, 8.0), (6.25, 2.0), (11.0, 5.5)] {
+                    p.rect_filled(Rect::from_min_max(at(x, top), at(x + 3.5, 14.5)), Rounding::same(1.0), colour);
+                }
+            }
+        }
+    }
+}
+
 /// A few choices side by side, one lit.
 pub(super) fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
     egui::Frame::none().fill(RAISED).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::same(3.0)).show(ui, |ui| {
@@ -313,20 +436,24 @@ pub(super) fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, option
 }
 
 /// The page's sub-tabs: names in a row, the open one underlined.
-pub(super) fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
+pub(super) fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str, Glyph)]) {
     let mut under = None;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 26.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(4.0);
-        for (option, name) in options {
+        for (option, name, glyph) in options {
             let on = *value == *option;
-            let shown = ui.add(egui::Label::new(bold(rt(*name)).size(14.0).color(if on { TEXT } else { MUTED })).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let colour = if on { TEXT } else { MUTED };
+            let (icon, drawn) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+            glyph.paint(ui.painter(), icon, if on { ACCENT } else { MUTED });
+            let shown = ui.add(egui::Label::new(bold(rt(*name)).size(14.0).color(colour)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
             if on {
-                under = Some(shown.rect);
+                under = Some(icon.union(shown.rect));
             }
-            if shown.clicked() {
+            if shown.clicked() || drawn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *value = *option;
             }
+            ui.add_space(16.0);
         }
     });
     ui.add_space(2.0);
@@ -423,7 +550,7 @@ pub(super) fn feature(ui: &mut egui::Ui, width: f32, edge: Color32, add: impl Fn
     let shown = egui::Frame::none().fill(lerp_color(PANEL, edge, 0.07)).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(12.0)).inner_margin(egui::Margin { left: 16.0, right: 12.0, top: 12.0, bottom: 12.0 }).show(ui, |ui| {
         // Top to bottom whatever row the box itself stands in.
         ui.vertical(|ui| {
-            ui.set_width(width - 30.0);
+            ui.set_width(width - 28.0);
             add(ui);
         });
     });
@@ -434,13 +561,31 @@ pub(super) fn feature(ui: &mut egui::Ui, width: f32, edge: Color32, add: impl Fn
 /// A rank's picture at a size, made once and kept: the built-in PNG brought down to the dots
 /// it will fill, so it stays sharp when small and on a scaled-up screen.
 pub(super) fn rank_texture(ctx: &egui::Context, name: &'static str, size: f32) -> Option<egui::TextureHandle> {
+    art_texture(ctx, "rank", name, crate::ranks::art(name)?, size)
+}
+
+/// An operator's own icon in a square of its own; a bar of the operator's colour where there
+/// is no icon for it yet.
+pub(super) fn operator_icon(ui: &mut egui::Ui, slug: &str, size: f32, tint: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    match crate::operator_art::art(slug).and_then(|(name, png)| art_texture(ui.ctx(), "operator", name, png, size)) {
+        Some(texture) => {
+            ui.painter().image(texture.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(3.0, size * 0.75)), Rounding::same(1.5), tint);
+        }
+    }
+}
+
+fn art_texture(ctx: &egui::Context, kind: &'static str, name: &'static str, png: &'static [u8], size: f32) -> Option<egui::TextureHandle> {
     let px = ((size * ctx.pixels_per_point()).ceil() as u32).clamp(8, 512);
-    let id = egui::Id::new(("rank-art", name, px));
+    let id = egui::Id::new((kind, "art", name, px));
     if let Some(kept) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(kept);
     }
-    let art = crate::toast::Art::of(crate::ranks::art(name)?)?.sized(px);
-    let texture = ctx.load_texture(format!("rank-{name}-{px}"), egui::ColorImage::from_rgba_premultiplied([art.side as usize, art.side as usize], &art.dots), egui::TextureOptions::LINEAR);
+    let art = crate::toast::Art::of(png)?.sized(px);
+    let texture = ctx.load_texture(format!("{kind}-{name}-{px}"), egui::ColorImage::from_rgba_premultiplied([art.side as usize, art.side as usize], &art.dots), egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
     Some(texture)
 }

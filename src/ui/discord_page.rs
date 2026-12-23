@@ -494,10 +494,10 @@ impl App {
         crate::livescore::sync(cfg.discord.enabled && cfg.discord.live_score, game.as_deref());
         let wanted = cfg.discord.enabled && cfg.discord.show_score;
         crate::screenscore::sync(game.as_deref().filter(|_| wanted).and_then(|g| crate::model::ScoreAreas::for_game(&cfg.discord.score_areas, g)));
-        let score = crate::livescore::current().or_else(crate::screenscore::current);
+        let score = crate::livescore::score();
         // The clock moves every second and Discord takes only so many changes: the one shown
         // is renewed every few seconds.
-        let read = crate::livescore::current_clock().or_else(crate::screenscore::current_clock);
+        let read = crate::livescore::clock();
         if self.game_clock.as_ref().is_none_or(|(at, was)| read.is_none() || was.overtime != read.is_some_and(|c| c.overtime) || at.elapsed() >= std::time::Duration::from_secs(6)) {
             self.game_clock = read.map(|c| (std::time::Instant::now(), c));
         }
@@ -634,7 +634,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     section_title(ui, "How it will look");
                     ui.add_space(6.0);
-                    let vars = Vars { game: game.as_deref(), score: if snapshot { Some([3, 1]) } else { crate::livescore::current().or_else(crate::screenscore::current) }, score_line: crate::livescore::current_line(), clock: crate::livescore::current_clock().or_else(crate::screenscore::current_clock), profile: &status.effective_profile };
+                    let vars = Vars { game: game.as_deref(), score: if snapshot { Some([3, 1]) } else { crate::livescore::score() }, score_line: crate::livescore::current_line(), clock: crate::livescore::clock(), profile: &status.effective_profile };
                     let shown = discord::activity(d, &vars).map(|x| x.1);
                     let title = if d.mode == PresenceMode::Game && !discord::PADLOOM_APP_ID.is_empty() { "Padloom" } else { "your application's name" };
                     let why_not = if discord::app_id(d).is_none() { "Add an Application ID to see it" } else { "Nothing shows until a game is running" };
