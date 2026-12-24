@@ -2259,5 +2259,22 @@
 "Activa los clips, juega y pulsa tu tecla para guardar el último tramo",
 "{} a {}",
 "{secs:.1} s",
-"unos {}"
+"unos {}",
+"Cuenta",
+"Termina en el navegador",
+"Padloom abrió allí la página de Discord. Esto cambia solo cuando termines",
+"Iniciar sesión",
+"Opcional: todo en Padloom funciona sin cuenta. Discord le da a Padloom tu nombre, tu foto y tu ID de Discord, y nada más",
+"Iniciar sesión con Discord",
+"Cerrar sesión",
+"Pulsa otra vez para eliminar",
+"Eliminar cuenta",
+"Sesión iniciada con Discord como {}",
+"Se ha cerrado tu sesión.",
+"No se pudo iniciar sesión. Inténtalo de nuevo.",
+"Se rechazó en Discord, así que no se inició sesión.",
+"Esta cuenta no puede iniciar sesión en Padloom.",
+"No se terminó de iniciar sesión en el navegador. Inténtalo de nuevo.",
+"Tu cuenta se ha eliminado.",
+"No se pudo eliminar la cuenta. Comprueba la conexión a internet e inténtalo de nuevo."
 ]

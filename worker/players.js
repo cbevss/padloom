@@ -1,18 +1,16 @@
 // The Siege players padloom.app knows by name, so a search in Padloom can be answered here
 // instead of with one of its look-ups at stats.cc.
 //
-// Only who someone is gets kept: their id, platform, name and level (which puts the list in the
-// same order as stats.cc does and isn't sent on). How they play is never kept here; that is
-// asked of stats.cc once someone is chosen from the list.
+// Only who someone is gets kept: their id, platform, name and level. How they play is never kept
+// here; that is asked of stats.cc once someone is chosen from the list.
 //
 // Players are learned from every answer stats.cc gives Padloom: searches, profiles, matches,
 // encounters and leaderboards. Each is kept under their id, which stays the same when they change
 // their name, so nobody is here twice and a new name takes the old one's place.
 //
-// stats.cc lets its data be kept if the copies are kept up to date, and wants anyone who hides
-// their profile gone from them within 24 hours. It has no way of saying who that was, so a player
-// stats.cc hasn't named again in NAMES_KEPT_HOURS (wrangler.jsonc) is forgotten. A part of a name
-// that has been asked for is asked for again after that long too.
+// A player stats.cc hasn't named again in NAMES_KEPT_HOURS (wrangler.jsonc) is forgotten. A part
+// of a name that has been asked for is asked for again well before that, so new players and new
+// names turn up: after a week, or after a day when nobody was found by it.
 
 import { DurableObject } from "cloudflare:workers";
 import { signed } from "./reports.js";
@@ -33,6 +31,8 @@ const FEW_LETTERS = 4;
 const WRITES_PER_DAY = 40_000;
 /** Comes after anything a name can go on with. */
 const LAST = "\u{10FFFF}";
+/** How long an answer to a part of a name holds, and one that found nobody. */
+const HOLDS = 7 * DAY, HOLDS_EMPTY = DAY;
 
 const keyOf = (name) => name.toLowerCase();
 const today = (now) => new Date(now).toISOString().slice(0, 10);
@@ -55,9 +55,9 @@ export function people(answer) {
 /** Whoever is called exactly what was typed first, and the rest as they came. */
 export const closest = (all, part) => [...all.filter((p) => keyOf(p.name) === part), ...all.filter((p) => keyOf(p.name) !== part)].slice(0, MOST);
 
-/** The players as Padloom reads them from stats.cc, with their names and nothing about their play. */
+/** The players as Padloom reads them from stats.cc, with their names and levels and nothing about their play. */
 export function listed(hits, everyone) {
-  const list = hits.map((p) => ({ type: "username", profile: { id: p.id, user_id: p.user_id, platform: p.platform, username: p.name } }));
+  const list = hits.map((p) => ({ type: "username", profile: { id: p.id, user_id: p.user_id, platform: p.platform, username: p.name, level: p.level } }));
   // Where there may be others, empty places say so. Every Padloom passes over them, and asks again as more is typed.
   while (!everyone && list.length < MOST) list.push({});
   return list;
@@ -75,6 +75,7 @@ export class Players extends DurableObject {
     this.lasts = kept - 2 * this.sweep;
     // How long someone goes without being written down as seen again.
     this.again = this.lasts / 8;
+    this.holds = Math.min(this.lasts, HOLDS);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS players (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, platform TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, level INTEGER NOT NULL, seen INTEGER NOT NULL) WITHOUT ROWID`);
     this.sql.exec("CREATE INDEX IF NOT EXISTS players_by_name ON players (platform, key)");
@@ -82,6 +83,8 @@ export class Players extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS asked (platform TEXT NOT NULL, part TEXT NOT NULL, everyone INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (platform, part)) WITHOUT ROWID");
     // Players who asked not to be kept: only their ids, so they aren't learned again.
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID");
+    // Some of those aren't to be shown by Padloom at all.
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('removed') WHERE name = 'hidden'").toArray().length) this.sql.exec("ALTER TABLE removed ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
     // Each day's searches answered here and by stats.cc, and the rows written.
     this.sql.exec("CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, here INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0, writes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
   }
@@ -92,13 +95,13 @@ export class Players extends DurableObject {
 
   /** The players whose names begin with `part`, whether that is all of them, and whether it is enough not to ask stats.cc. */
   find(platform, part) {
-    const since = Date.now() - this.lasts;
-    const hits = this.sql.exec("SELECT id, user_id, platform, name, key FROM players WHERE platform = ? AND key >= ? AND key < ? AND seen >= ? ORDER BY key = ? DESC, level DESC, key LIMIT ?",
+    const now = Date.now(), since = now - this.lasts;
+    const hits = this.sql.exec("SELECT id, user_id, platform, name, key, level, seen FROM players WHERE platform = ? AND key >= ? AND key < ? AND seen >= ? ORDER BY key = ? DESC, level DESC, key LIMIT ?",
       platform, part, part + LAST, since, part, MOST).toArray();
     // Whoever fits this part also fits any shorter beginning of it.
     const parts = [];
     for (let n = LEAST; n <= part.length; n++) parts.push(part.slice(0, n));
-    const asked = this.sql.exec("SELECT part, everyone FROM asked WHERE platform = ? AND at >= ? AND part IN (SELECT value FROM json_each(?))", platform, since, JSON.stringify(parts)).toArray();
+    const asked = this.sql.exec("SELECT part, everyone FROM asked WHERE platform = ? AND at >= ? AND part IN (SELECT value FROM json_each(?))", platform, now - (hits.length ? this.holds : Math.min(this.holds, HOLDS_EMPTY)), JSON.stringify(parts)).toArray();
     const everyone = asked.some((a) => a.everyone);
     const enough = everyone || asked.some((a) => a.part === part) || hits[0]?.key === part || (hits.length >= MOST && part.length <= FEW_LETTERS);
     if (enough) this.tally("here");
@@ -126,11 +129,11 @@ export class Players extends DurableObject {
     let writes = 0;
     const write = (...what) => { writes += this.sql.exec(...what).rowsWritten; };
     const ids = JSON.stringify(all.map((p) => p.id));
-    const here = new Map(this.sql.exec("SELECT id, user_id, platform, name, seen FROM players WHERE id IN (SELECT value FROM json_each(?))", ids).toArray().map((r) => [r.id, r]));
+    const here = new Map(this.sql.exec("SELECT id, user_id, platform, name, level, seen FROM players WHERE id IN (SELECT value FROM json_each(?))", ids).toArray().map((r) => [r.id, r]));
     let oldest = now;
     for (const p of all) {
       const was = here.get(p.id), same = was && was.name === p.name && was.platform === p.platform && was.user_id === p.user_id;
-      if (same && now - was.seen < this.again) {
+      if (same && was.level === p.level && now - was.seen < this.again) {
         oldest = Math.min(oldest, was.seen);
         continue;
       }
@@ -148,7 +151,7 @@ export class Players extends DurableObject {
       // Anyone here who fits but wasn't named has changed their name or is hidden now.
       if (asked.everyone) write("DELETE FROM players WHERE platform = ? AND key >= ? AND key < ? AND id NOT IN (SELECT value FROM json_each(?))", asked.platform, asked.part, asked.part + LAST, ids);
       // It holds for as long as every one of its players is here.
-      write("INSERT INTO asked (platform, part, everyone, at) VALUES (?, ?, ?, ?) ON CONFLICT (platform, part) DO UPDATE SET everyone = excluded.everyone, at = excluded.at", asked.platform, asked.part, asked.everyone ? 1 : 0, oldest);
+      write("INSERT INTO asked (platform, part, everyone, at) VALUES (?, ?, ?, ?) ON CONFLICT (platform, part) DO UPDATE SET everyone = excluded.everyone, at = excluded.at", asked.platform, asked.part, asked.everyone ? 1 : 0, Math.min(now, oldest + this.lasts - this.holds));
     }
     if (writes) this.tally("writes", writes);
   }
@@ -161,9 +164,9 @@ export class Players extends DurableObject {
 
   /** Clears away what has run out. */
   async alarm() {
-    const now = Date.now(), until = now - this.lasts;
-    this.sql.exec("DELETE FROM players WHERE seen < ?", until);
-    this.sql.exec("DELETE FROM asked WHERE at < ?", until);
+    const now = Date.now();
+    this.sql.exec("DELETE FROM players WHERE seen < ?", now - this.lasts);
+    this.sql.exec("DELETE FROM asked WHERE at < ?", now - this.holds);
     this.sql.exec("DELETE FROM days WHERE day < ?", today(now - 60 * DAY));
     const { any } = this.sql.exec("SELECT EXISTS (SELECT 1 FROM players) OR EXISTS (SELECT 1 FROM asked) AS any").one();
     if (any) await this.ctx.storage.setAlarm(now + this.sweep);
@@ -177,14 +180,41 @@ export class Players extends DurableObject {
     return { players: this.count("players"), parts: this.count("asked"), removed: this.count("removed"), hours: (this.lasts + 2 * this.sweep) / HOUR, days: this.sql.exec("SELECT * FROM days ORDER BY day DESC LIMIT 14").toArray() };
   }
 
-  /** Keeps a player out from now on, or lets them back in. */
-  remove(id, out) {
+  /** Keeps a player out from now on, or lets them back in. Someone hidden isn't shown by Padloom at all. */
+  remove(id, out, hidden = false) {
     if (out) {
-      this.sql.exec("INSERT OR IGNORE INTO removed (id, at) VALUES (?, ?)", id, Date.now());
+      this.sql.exec("INSERT INTO removed (id, at, hidden) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET hidden = excluded.hidden", id, Date.now(), hidden ? 1 : 0);
       this.gone({ id });
-    } else this.sql.exec("DELETE FROM removed WHERE id = ?", id);
+    } else {
+      this.sql.exec("DELETE FROM removed WHERE id = ?", id);
+      // Searches answered while they were out don't have them, so those are asked again.
+      this.sql.exec("DELETE FROM asked");
+    }
+  }
+
+  /** Which of these players are kept out, each with whether they are hidden too. */
+  out(ids) {
+    return Object.fromEntries(this.sql.exec("SELECT id, hidden FROM removed WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)).toArray().map((r) => [r.id, Boolean(r.hidden)]));
+  }
+
+  hidden() {
+    return this.sql.exec("SELECT id FROM removed WHERE hidden = 1").toArray().map((r) => r.id);
   }
 }
+
+let shut = { at: 0, ids: new Set() };
+
+/** The ids of the players Padloom doesn't show. Asked for at most once a minute, since every profile goes by it. */
+export async function hidden(env) {
+  if (Date.now() - shut.at > 60e3) {
+    // When they can't be had, the last ones known still count.
+    try { shut = { at: Date.now(), ids: new Set(await players(env).hidden()) }; } catch { shut.at = Date.now(); }
+  }
+  return shut.ids;
+}
+
+/** After a change to who is hidden, so it counts at once here. */
+export const recheck = () => { shut.at = 0; };
 
 export const players = (env) => env.PLAYERS.get(env.PLAYERS.idFromName("players"));
 

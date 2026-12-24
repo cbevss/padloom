@@ -2259,5 +2259,22 @@
 "Ligue os clipes, jogue e aperte sua tecla para salvar o último trecho",
 "{} a {}",
 "{secs:.1} s",
-"cerca de {}"
+"cerca de {}",
+"Conta",
+"Termine no navegador",
+"O Padloom abriu a página do Discord lá. Isto muda sozinho quando você terminar",
+"Entrar",
+"Opcional: tudo no Padloom funciona sem conta. O Discord informa ao Padloom seu nome, sua foto e seu ID do Discord, e nada mais",
+"Entrar com o Discord",
+"Sair",
+"Pressione de novo para excluir",
+"Excluir conta",
+"Conectado com o Discord como {}",
+"Você foi desconectado.",
+"Não foi possível entrar. Tente de novo.",
+"O pedido foi recusado no Discord, então você não entrou.",
+"Esta conta não pode entrar no Padloom.",
+"A entrada não foi concluída no navegador. Tente de novo.",
+"Sua conta foi excluída.",
+"Não foi possível excluir a conta. Verifique a conexão com a internet e tente de novo."
 ]

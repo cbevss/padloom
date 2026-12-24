@@ -2259,5 +2259,22 @@
 "Activez les clips, jouez et appuyez sur votre touche pour enregistrer les derniers instants",
 "{} à {}",
 "{secs:.1} s",
-"environ {}"
+"environ {}",
+"Compte",
+"Terminez dans votre navigateur",
+"Padloom y a ouvert la page de Discord. Ceci change tout seul une fois que vous avez terminé",
+"Se connecter",
+"Facultatif : tout dans Padloom fonctionne sans compte. Discord donne à Padloom votre nom, votre photo et votre identifiant Discord, et rien d'autre",
+"Se connecter avec Discord",
+"Se déconnecter",
+"Appuyez encore pour supprimer",
+"Supprimer le compte",
+"Connecté avec Discord en tant que {}",
+"Vous avez été déconnecté.",
+"La connexion a échoué. Réessayez.",
+"La demande a été refusée sur Discord, vous n'êtes donc pas connecté.",
+"Ce compte ne peut pas se connecter à Padloom.",
+"La connexion n'a pas été terminée dans le navigateur. Réessayez.",
+"Votre compte a été supprimé.",
+"Impossible de supprimer le compte. Vérifiez la connexion internet et réessayez."
 ]

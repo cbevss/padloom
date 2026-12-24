@@ -2259,5 +2259,22 @@
 "Schalte Clips ein, spiel ein Spiel und drück deine Taste, um das letzte Stück zu speichern",
 "{} bis {}",
 "{secs:.1} s",
-"etwa {}"
+"etwa {}",
+"Konto",
+"Im Browser abschließen",
+"Padloom hat dort die Seite von Discord geöffnet. Das hier ändert sich von selbst, sobald du fertig bist",
+"Anmelden",
+"Freiwillig: Alles in Padloom geht auch ohne Konto. Discord nennt Padloom deinen Namen, dein Bild und deine Discord-ID und sonst nichts",
+"Mit Discord anmelden",
+"Abmelden",
+"Zum Löschen noch einmal drücken",
+"Konto löschen",
+"Mit Discord angemeldet als {}",
+"Du wurdest abgemeldet.",
+"Die Anmeldung hat nicht geklappt. Versuche es noch einmal.",
+"Bei Discord wurde abgelehnt, deshalb bist du nicht angemeldet.",
+"Dieses Konto kann sich nicht bei Padloom anmelden.",
+"Die Anmeldung wurde im Browser nicht abgeschlossen. Versuche es noch einmal.",
+"Dein Konto wurde gelöscht.",
+"Das Konto konnte nicht gelöscht werden. Prüfe die Internetverbindung und versuche es noch einmal."
 ]

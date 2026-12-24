@@ -2,6 +2,7 @@
 //!
 //! stats.cc gives each player's Ubisoft id, and Ubisoft shows anyone the picture that goes with
 //! it. A picture is asked for once while the app is open, a few at a time, and kept in memory.
+//! The pictures of people signed in to Padloom come from Discord's in the same way.
 
 use eframe::egui::{self, ColorImage, TextureHandle};
 use std::collections::HashMap;
@@ -64,6 +65,13 @@ pub fn backdrop(ctx: &egui::Context, id: &str, wide: f32) -> Option<TextureHandl
     Some(made)
 }
 
+/// What a Discord picture goes by here: whose it is and which one.
+fn of_discord(account: &str, picture: &str) -> Option<String> {
+    let digits = (5..=24).contains(&account.len()) && account.bytes().all(|b| b.is_ascii_digit());
+    let named = (1..=64).contains(&picture.len()) && picture.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    (digits && named).then(|| format!("discord/{account}/{picture}"))
+}
+
 fn fetch(id: &str) -> Option<image::RgbaImage> {
     // Dev aid: with saved answers in place of the internet, a saved picture stands for everyone's.
     if let Some(dir) = std::env::var_os("PADLOOM_TRACKER_FILES") {
@@ -71,7 +79,11 @@ fn fetch(id: &str) -> Option<image::RgbaImage> {
         return std::fs::read(dir.join(format!("avatar-{id}.png"))).or_else(|_| std::fs::read(dir.join("avatar.png"))).ok().and_then(|b| read(&b));
     }
     use std::io::Read;
-    let answer = crate::tracker::site_agent().ok()?.get(&format!("https://ubisoft-avatars.akamaized.net/{id}/default_146_146.png")).call().ok()?;
+    let from = match id.strip_prefix("discord/") {
+        Some(whose) => format!("https://cdn.discordapp.com/avatars/{whose}.png?size=128"),
+        None => format!("https://ubisoft-avatars.akamaized.net/{id}/default_146_146.png"),
+    };
+    let answer = crate::tracker::site_agent().ok()?.get(&from).call().ok()?;
     let mut bytes = Vec::new();
     answer.into_reader().take(MOST).read_to_end(&mut bytes).ok()?;
     read(&bytes)
@@ -83,7 +95,15 @@ pub fn get(ctx: &egui::Context, id: &str, size: f32) -> Option<TextureHandle> {
     if !is_id(id) {
         return None;
     }
-    let id = id.to_ascii_lowercase();
+    sized(ctx, id.to_ascii_lowercase(), size)
+}
+
+/// The picture of someone signed in to Padloom, in the same way.
+pub fn discord(ctx: &egui::Context, account: &str, picture: &str, size: f32) -> Option<TextureHandle> {
+    sized(ctx, of_discord(account, picture)?, size)
+}
+
+fn sized(ctx: &egui::Context, id: String, size: f32) -> Option<TextureHandle> {
     let px = ((size * ctx.pixels_per_point()).round() as u32).clamp(8, 512);
     let key = egui::Id::new(("avatar", &id, px));
     if let Some(made) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
@@ -151,6 +171,14 @@ mod tests {
         assert!(is_id("0c8784d1-2fb7-4b5b-bad1-ea6d51b1800b"));
         for bad in ["", "0c8784d1", "0c8784d1-2fb7-4b5b-bad1-ea6d51b1800/", "../../../../../../../../../../../../x", "0c8784d12fb74b5bbad1ea6d51b1800b0000"] {
             assert!(!is_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_discord_picture_goes_by_whose_it_is() {
+        assert_eq!(of_discord("111111111111111111", "a_1f2e3d").as_deref(), Some("discord/111111111111111111/a_1f2e3d"));
+        for (account, picture) in [("", "a"), ("111111111111111111", ""), ("11111x", "a"), ("111111", "../x"), ("111111", "a?b"), ("111111", "a/b")] {
+            assert_eq!(of_discord(account, picture), None);
         }
     }
 

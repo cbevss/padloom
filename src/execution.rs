@@ -16,6 +16,7 @@ pub mod adapters;
 pub mod process;
 pub mod rcon;
 mod secret;
+pub(crate) use secret::{protect, reveal};
 #[cfg(test)]
 mod tests;
 

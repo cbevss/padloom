@@ -33,6 +33,7 @@ mod lettering;
 mod marks;
 mod theme;
 mod transfer;
+mod admin_page;
 
 pub use overlay::run_overlay;
 pub use battery_dock::run as run_battery_dock;
@@ -80,6 +81,8 @@ enum Page {
     Overlay,
     AutoSwitch,
     Settings,
+    /// Only for an account padloom.app says is an admin.
+    Admin,
 }
 
 /// Width of the navigation column; the title bar matches it.
@@ -92,6 +95,7 @@ pub struct App {
     /// The game's clock as last given to Discord, and when.
     game_clock: Option<(Instant, crate::screenscore::Clock)>,
     tracker: tracker_page::Ui,
+    admin: admin_page::Ui,
     tray_error: Option<String>,
     /// Driver install progress, and the last checked (ViGEmBus, HidHide) installed state.
     drivers: crate::drivers::Shared,
@@ -174,6 +178,7 @@ impl SnapshotJob {
             "profiles" => (Page::Profiles, Element::Button(Btn::A)),
             "auto" => (Page::AutoSwitch, Element::Button(Btn::A)),
             "settings" => (Page::Settings, Element::Button(Btn::A)),
+            "admin" => (Page::Admin, Element::Button(Btn::A)),
             "macros" => (Page::Macros, Element::Button(Btn::A)),
             "games" => (Page::GameMacros, Element::Button(Btn::A)),
             "overlay" => (Page::Overlay, Element::Button(Btn::A)),
@@ -214,6 +219,7 @@ impl App {
 
     pub fn new_snapshot(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, job: SnapshotJob) -> Self {
         let mut app = Self::build(cc, shared, false, Some(job));
+        crate::account::pose();
         if let Ok(v) = std::env::var("PADLOOM_SNAPSHOT_UPDATE") {
             if let Ok(mut st) = app.update.lock() {
                 *st = UpdateState::Available(updater::UpdateInfo { version: v, exe_url: String::new(), sha_url: String::new(), page_url: "https://github.com/cbevss/padloom/releases".into() });
@@ -283,6 +289,9 @@ impl App {
         if snapshot.is_none() && cfg.check_updates {
             updater::spawn_checker(update.clone(), cc.egui_ctx.clone());
         }
+        if snapshot.is_none() {
+            crate::account::start(&cc.egui_ctx);
+        }
         let kind = cfg.last_kind;
         Self {
             kind,
@@ -315,6 +324,7 @@ impl App {
             tray,
             game_clock: None,
             tracker: Default::default(),
+            admin: Default::default(),
             tray_error,
             drivers: Default::default(),
             driver_status: None,
@@ -677,7 +687,7 @@ impl App {
                 ("Automation", &[(Page::Profiles, "Profiles"), (Page::AutoSwitch, "Auto-switch"), (Page::Macros, "Macros"), (Page::GameMacros, "Game macros"), (Page::Scripts, "Scripts"), (Page::Execution, "Execution")]),
                 ("Appearance", &[(Page::Designer, "Designer"), (Page::Overlay, "Overlay")]),
                 ("Sharing", &[(Page::Discord, "Discord"), (Page::Clips, "Clips")]),
-                ("Padloom", &[(Page::Settings, "Settings")]),
+                ("Padloom", if crate::account::is_admin() { &[(Page::Settings, "Settings"), (Page::Admin, "Admin")] } else { &[(Page::Settings, "Settings")] }),
             ];
             if siege {
                 sections.insert(4, ("Rainbow Six Siege", &[(Page::Tracker, "Tracker")]));
@@ -1656,6 +1666,8 @@ impl App {
         egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             self.header(ui, "Settings", cfg);
             page_scroll(ui, |ui| {
+                self.account_card(ui);
+                ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Appearance");
@@ -2046,6 +2058,7 @@ impl eframe::App for App {
             Page::Overlay => self.overlay_page(ctx, &mut cfg, &status),
             Page::AutoSwitch => self.auto_page(ctx, &mut cfg, &status),
             Page::Settings => self.settings_page(ctx, &mut cfg),
+            Page::Admin => self.admin_page(ctx, &mut cfg),
         }
         self.export_dialog_ui(ctx, &cfg, &status);
         self.welcome_ui(ctx, &mut cfg, &status);
@@ -2174,6 +2187,11 @@ fn nav_icon(p: &egui::Painter, c: egui::Pos2, page: Page, col: Color32) {
             p.rect_stroke(r(-1.0, 0.0, 15.0, 9.0), Rounding::same(2.5), st);
             p.rect_filled(r(8.0, 0.0, 2.0, 4.0), Rounding::same(1.0), col);
             p.rect_filled(r(-3.0, 0.0, 7.0, 5.0), Rounding::same(1.0), col);
+        }
+        Page::Admin => {
+            // A shield with a tick on it.
+            p.add(egui::Shape::closed_line([vec2(0.0, -8.0), vec2(6.5, -5.5), vec2(6.0, 1.5), vec2(0.0, 7.5), vec2(-6.0, 1.5), vec2(-6.5, -5.5)].iter().map(|v| c + *v).collect(), st));
+            p.add(egui::Shape::line(vec![c + vec2(-2.8, -0.8), c + vec2(-0.6, 1.6), c + vec2(3.0, -2.8)], st));
         }
         Page::Settings => {
             p.circle_stroke(c, 4.6, st);

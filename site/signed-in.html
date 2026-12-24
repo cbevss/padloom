@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signing in: Padloom</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#232528">
+<link rel="icon" href="/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    color-scheme: dark;
+    --slate: #2d2f32; --pit: #131417; --ring: #f3f4f6; --violet-soft: #a79cff; --mist: #a9adb6;
+    --display: "Unbounded", "Arial Rounded MT Bold", system-ui, sans-serif;
+    --body: "Figtree", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; font: 400 1.0625rem/1.6 var(--body); color: var(--ring); background: var(--pit) linear-gradient(var(--slate), var(--pit) 40rem) no-repeat; -webkit-font-smoothing: antialiased; }
+  a { color: var(--violet-soft); }
+  :focus-visible { outline: 2px solid var(--violet-soft); outline-offset: 3px; border-radius: 4px; }
+  .wrap { width: min(42rem, 100% - 2.5rem); margin-inline: auto; }
+  .top { padding-block: 1.25rem; }
+  .brand { display: inline-flex; align-items: center; gap: .7rem; color: var(--ring); text-decoration: none; font: 700 1.05rem var(--display); letter-spacing: -.01em; }
+  .brand img { width: 2.1rem; height: 2.1rem; border-radius: .55rem; display: block; }
+  .brand span span { color: var(--violet-soft); }
+  main { padding-block: 2.2rem 5rem; }
+  h1 { font: 700 clamp(1.7rem, 5vw, 2.4rem)/1.12 var(--display); letter-spacing: -.035em; margin: 0 0 .9rem; }
+  p { margin: 0 0 .9rem; }
+  .lede { color: var(--mist); }
+</style>
+</head>
+<body>
+<header class="wrap top"><a class="brand" href="/"><img src="/img/icon.png" alt="" width="34" height="34"><span>Pad<span>loom</span></span></a></header>
+<main class="wrap">
+  <h1 id="title">Go back to Padloom</h1>
+  <p class="lede" id="text">You can close this tab.</p>
+</main>
+<script>
+(() => {
+  // How it went is after the # in the address. Only these are ever shown.
+  const says = {
+    ok: ["You're signed in", "You can close this tab and go back to Padloom."],
+    denied: ["You weren't signed in", "Discord was told no. To try again, press Sign in with Discord in Padloom's settings."],
+    blocked: ["This account can't sign in", "It was blocked from Padloom. Everything that doesn't need an account still works."],
+    failed: ["That didn't work", "Discord or Padloom couldn't finish signing you in. Try again from Padloom's settings."],
+    again: ["This sign-in has run out", "Go back to Padloom and press Sign in with Discord again."],
+    app: ["Start from Padloom", "To sign in, open Padloom, go to Settings and press Sign in with Discord."],
+    busy: ["Too many tries", "Wait a minute, then try again from Padloom's settings."],
+  }[location.hash.slice(1)];
+  if (says) [document.getElementById("title").textContent, document.getElementById("text").textContent] = says;
+})();
+</script>
+</body>
+</html>

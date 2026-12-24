@@ -1,6 +1,7 @@
 // padloom.app: the website's files come from site/, and anything under /api/ is answered here.
 //
-// Reports sent from Padloom (/report, /api/report/ and /api/reports) are in reports.js.
+// Reports sent from Padloom (/report, /api/report/ and /api/reports) are in reports.js. Signing in
+// (/signin, /api/account and /api/accounts) is in accounts.js, and what an admin may do in admin.js.
 //
 // /api/r6/ is Padloom's way to the stats.cc API for Rainbow Six Siege. The stats.cc key is a
 // secret kept in Cloudflare (STATS_CC_KEY): it is added to requests here and never sent to
@@ -8,9 +9,11 @@
 // same question isn't asked of stats.cc twice, and one address can only ask so often.
 //
 // Searching for a player by name is answered from the players kept in players.js when it can be,
-// and by stats.cc when it can't. Either way it gives names only.
+// and by stats.cc when it can't. Either way it gives names and levels only.
 
-import { AT_ONCE, LEAST, Players, closest, listed, manage, people, players } from "./players.js";
+import { Accounts, account, owner, signIn } from "./accounts.js";
+import { admin } from "./admin.js";
+import { AT_ONCE, LEAST, Players, closest, hidden, listed, manage, people, players } from "./players.js";
 import { Reports, page, reports } from "./reports.js";
 
 const UPSTREAM = "https://api.stats.cc/siege/v2";
@@ -62,7 +65,8 @@ function route(path, params) {
     if (parts.length === 2 && UUID.test(parts[1])) return { ...made(`/profiles/${parts[1].toLowerCase()}`, "", 5 * MINUTE), who: { id: parts[1].toLowerCase() } };
     if (parts.length === 3 && UUID.test(parts[1]) && PROFILE_PARTS[parts[2]]) {
       const part = PROFILE_PARTS[parts[2]];
-      return made(`/profiles/${parts[1].toLowerCase()}/${parts[2]}`, pick(part.query), part.keep);
+      const found = made(`/profiles/${parts[1].toLowerCase()}/${parts[2]}`, pick(part.query), part.keep);
+      return found && { ...found, about: parts[1].toLowerCase() };
     }
     if (parts.length === 3 && SLUG.test(parts[1]) && !UUID.test(parts[1])) {
       const name = parts[2].replaceAll("%20", " ");
@@ -93,10 +97,19 @@ async function siege(request, env, ctx, url) {
   if (!env.STATS_CC_KEY) return json({ kind: "not_set_up" }, 503);
   const found = route(url.pathname.slice("/api/r6".length), url.searchParams);
   if (!found) return json({ kind: "not_found" }, 404);
-  return found.search ? search(request, env, ctx, found) : relay(request, env, ctx, found);
+  if (found.search) return search(request, env, ctx, found);
+  // Someone who asked not to be shown by Padloom is as good as unknown to it.
+  const shut = found.who || found.about ? await hidden(env) : new Set();
+  const unknown = () => json({ kind: "unknown_profile" }, 404);
+  if (shut.has(found.about || found.who?.id)) return unknown();
+  const answer = await relay(request, env, ctx, found);
+  if (shut.size && found.who?.name && answer.status === 200) {
+    try { if (shut.has((await answer.clone().json()).id)) return unknown(); } catch {}
+  }
+  return answer;
 }
 
-/** Players by a part of their name: their names and nothing else. */
+/** Players by a part of their name: their names and levels and nothing else. */
 async function search(request, env, ctx, found) {
   const { platform, part } = found.search;
   if (env.SEARCHES) {
@@ -129,11 +142,11 @@ async function note(env, found, status, text) {
   } catch {}
 }
 
-/** Asks stats.cc, or gives the answer kept from the last time. */
-async function relay(request, env, ctx, found) {
+/** Asks stats.cc, or gives the answer kept from the last time unless it has to be asked `again`. */
+async function relay(request, env, ctx, found, again = false) {
   const cache = caches.default;
   const kept = new Request("https://relay.padloom.internal/r6" + found.to);
-  const hit = await cache.match(kept);
+  const hit = again ? null : await cache.match(kept);
   if (hit) return json(await hit.text(), hit.status, { "x-padloom-kept": "yes" });
 
   // Only answers that have to be fetched count against an address's allowance.
@@ -170,16 +183,27 @@ async function relay(request, env, ctx, found) {
 }
 
 // Cloudflare finds the stores by these names.
-export { Players, Reports };
+export { Accounts, Players, Reports };
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (/^\/report(\.html|\/)?$/i.test(url.pathname)) return page(request, env, url);
+    if (url.pathname === "/signin" || url.pathname === "/signin/done") return signIn(request, env, url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     // Says only whether the key has been set, never what it is.
     if (url.pathname === "/api/health") return json({ ok: true, key: Boolean(env.STATS_CC_KEY) });
     if (url.pathname.startsWith("/api/r6/")) return siege(request, env, ctx, url);
+    if (url.pathname === "/api/account" || url.pathname.startsWith("/api/account/")) return account(request, env, url);
+    if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/"))
+      return admin(request, env, url, async (path, params, again) => {
+        const found = env.STATS_CC_KEY ? route(path, params) : null;
+        return found ? relay(request, env, ctx, found, again) : json({ kind: "not_found" }, 404);
+      });
+    if (url.pathname.startsWith("/api/accounts")) {
+      const said = await owner(request, env, url);
+      return said ? json(said) : json({ kind: "not_found" }, 404);
+    }
     if (url.pathname.startsWith("/api/players")) {
       const said = await manage(request, env, url);
       return said ? json(said) : json({ kind: "not_found" }, 404);

@@ -4,27 +4,32 @@
   "name": "padloom-site",
   "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./site", "binding": "ASSETS", "run_worker_first": ["/api/*", "/report", "/report/", "/report.html"] },
+  "assets": { "directory": "./site", "binding": "ASSETS", "run_worker_first": ["/api/*", "/report", "/report/", "/report.html", "/signin", "/signin/done"] },
   // How often one address may ask stats.cc something new: 30 times a minute.
   // And how often it may start or send a report: 6 times a minute. And how often it may search for
   // a player by name, which is mostly answered here: 120 times a minute, so the names kept here
-  // can't be copied out in bulk, which stats.cc doesn't allow.
+  // can't be copied out in bulk, which stats.cc doesn't allow. And how often it may ask for a page
+  // or an answer of signing in, which takes three: 20 times a minute.
   "ratelimits": [
     { "name": "ASKS", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
     { "name": "TICKETS", "namespace_id": "1002", "simple": { "limit": 6, "period": 60 } },
-    { "name": "SEARCHES", "namespace_id": "1003", "simple": { "limit": 120, "period": 60 } }
+    { "name": "SEARCHES", "namespace_id": "1003", "simple": { "limit": 120, "period": 60 } },
+    { "name": "SIGNINS", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } }
   ],
-  // Where reports (worker/reports.js) and the names of Siege players (worker/players.js) are kept.
-  // Cloudflare makes them by itself on the next deploy.
-  "durable_objects": { "bindings": [{ "name": "REPORTS", "class_name": "Reports" }, { "name": "PLAYERS", "class_name": "Players" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Reports"] }, { "tag": "v2", "new_sqlite_classes": ["Players"] }],
+  // Where reports (worker/reports.js), the names of Siege players (worker/players.js) and the accounts
+  // of people who signed in (worker/accounts.js) are kept. Cloudflare makes them by itself on the next deploy.
+  "durable_objects": { "bindings": [{ "name": "REPORTS", "class_name": "Reports" }, { "name": "PLAYERS", "class_name": "Players" }, { "name": "ACCOUNTS", "class_name": "Accounts" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Reports"] }, { "tag": "v2", "new_sqlite_classes": ["Players"] }, { "tag": "v3", "new_sqlite_classes": ["Accounts"] }],
   // REPORTS_TO is where the BEV Discord bot is told of a new report. Empty means it isn't told.
   // REPORTS_READER is the public half of the key that may read reports. It can check a signature,
   // not make one, so it is fine for anyone to see. Empty means nobody can read them.
-  // NAMES_KEPT_HOURS is how long a Siege player's name is kept after stats.cc last gave it. stats.cc's
-  // terms want players who hide their profile gone within 24 hours, so no more than that without its say-so.
+  // NAMES_KEPT_HOURS is how long a Siege player's name is kept after stats.cc last gave it: 30 days.
+  // stats.cc's terms want players who hide their profile gone within 24 hours; it agreed to longer
+  // for this list in December 2026.
+  // DISCORD_APP is Padloom's application at Discord, which people sign in with. It is no secret.
   "vars": {
-    "NAMES_KEPT_HOURS": "24",
+    "NAMES_KEPT_HOURS": "720",
+    "DISCORD_APP": "1584395015256412223",
     "REPORTS_TO": "https://bevbotdiscord.com/api/padloom/report",
     "REPORTS_READER": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw7KYa4gq/cuiG5PmlRHMyd0rq59WfmRO+ULRmR1mZg9ocFWgUUwsgEZ0XtPB8QorKEVahb2BQlDLpjXFS+dlbw=="
   }

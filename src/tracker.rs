@@ -179,6 +179,11 @@ pub fn forget(who: &Player) {
     state().kept.retain(|path, _| (who.id.is_empty() || !path.contains(&who.id)) && path.to_lowercase() != by_name);
 }
 
+/// Forgets who was found by which part of a name, when that has changed.
+pub fn forget_searches() {
+    state().kept.retain(|path, _| !path.starts_with("/search"));
+}
+
 /// Whether anything is being asked right now.
 pub fn busy() -> bool {
     !state().asking.is_empty()

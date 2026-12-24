@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod lang;
+mod account;
 mod amgp;
 mod battery;
 mod bundle;

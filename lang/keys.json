@@ -2259,5 +2259,22 @@
 "Turn on clips, play a game, and press your key to save the last stretch of it",
 "{} to {}",
 "{secs:.1} s",
-"about {}"
+"about {}",
+"Account",
+"Finish in your browser",
+"Padloom opened Discord's page there. This changes by itself once you are done",
+"Sign in",
+"Optional: everything in Padloom works without an account. Discord tells Padloom your name, picture and Discord ID, and nothing else",
+"Sign in with Discord",
+"Sign out",
+"Press again to delete",
+"Delete account",
+"Signed in with Discord as {}",
+"You have been signed out.",
+"Signing in didn't work. Try again.",
+"Discord was told no, so you weren't signed in.",
+"This account can't sign in to Padloom.",
+"Signing in wasn't finished in the browser. Try again.",
+"Your account was deleted.",
+"Couldn't delete the account. Check the internet connection and try again."
 ]
