@@ -561,6 +561,14 @@ pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Images (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All files (*.*)\0*.*\0\0", "png")
 }
 
+pub fn open_music_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Music (*.mp3;*.m4a;*.wav;*.flac;*.wma;*.aac)\0*.mp3;*.m4a;*.wav;*.flac;*.wma;*.aac\0All files (*.*)\0*.*\0\0", "mp3")
+}
+
+pub fn open_video_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Videos (*.mp4;*.mov;*.m4v)\0*.mp4;*.mov;*.m4v\0All files (*.*)\0*.*\0\0", "mp4")
+}
+
 /// Puts a file on the clipboard, as copying it in Explorer does, so it can be pasted into a
 /// chat or a folder. Says whether it worked.
 pub fn copy_file(path: &std::path::Path) -> bool {

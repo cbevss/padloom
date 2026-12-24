@@ -166,10 +166,21 @@ impl Screen {
         }
     }
 
+    /// The card's own handle, for making a file to write to.
+    pub fn card(&self) -> Card {
+        Card(self.manager.clone())
+    }
+
     pub fn has_picture(&self) -> bool {
         self.latest.is_some()
     }
 }
+
+/// The graphics card a screen is on, as the video writer wants it.
+pub struct Card(IMFDXGIDeviceManager);
+
+// Windows keeps this safe to use from any thread.
+unsafe impl Send for Card {}
 
 /// How a video is to be made.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -179,10 +190,6 @@ pub struct Shape {
     pub to: (u32, u32),
     pub fps: u32,
     pub bits_per_second: u32,
-    /// The sound going in: how many samples a second, of two channels. None for no sound.
-    pub sound_rate: Option<u32>,
-    /// The same for the microphone, which gets a sound track of its own.
-    pub mic_rate: Option<u32>,
 }
 
 /// The video size for a screen, no taller than `max_h` (0 = as the screen is), with even sides.
@@ -195,24 +202,22 @@ fn pack(a: u32, b: u32) -> u64 {
     (a as u64) << 32 | b as u64
 }
 
-/// One MP4 file being written.
+/// One MP4 file of the screen's pictures being written. The sound is kept apart (see `tape`).
 pub struct Writer {
     writer: IMFSinkWriter,
     video: u32,
-    /// The sound tracks: the PC's sound, then the microphone.
-    audio: [Option<u32>; 2],
 }
 
 // Windows' video objects may be used from any thread; they are only ever used from one at a time.
 unsafe impl Send for Writer {}
 
 impl Writer {
-    pub fn create(path: &Path, screen: &Screen, shape: Shape) -> Result<Self> {
+    pub fn create(path: &Path, card: &Card, shape: Shape) -> Result<Self> {
         unsafe {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 4)?;
             let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
-            attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &screen.manager)?;
+            attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &card.0)?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             // Frames come at the screen's pace, not as fast as the encoder can take them.
             attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
@@ -242,35 +247,8 @@ impl Writer {
             let tune = tune.ok_or_else(windows::core::Error::empty)?;
             tune.SetUINT32(&CODECAPI_AVEncMPVGOPSize, shape.fps)?;
             writer.SetInputMediaType(video, &input, &tune)?;
-
-            let track = |rate: Option<u32>| -> Result<Option<u32>> {
-                let Some(rate) = rate else { return Ok(None) };
-                {
-                    let out = MFCreateMediaType()?;
-                    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                    out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-                    out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                    out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-                    out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                    out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
-                    let stream = writer.AddStream(&out)?;
-                    let input = MFCreateMediaType()?;
-                    input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                    input.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-                    input.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                    input.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-                    input.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-                    input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 4)?;
-                    input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-                    writer.SetInputMediaType(stream, &input, None)?;
-                    Ok(Some(stream))
-                }
-            };
-            let audio = [track(shape.sound_rate)?, track(shape.mic_rate)?];
             writer.BeginWriting()?;
-            let _ = shape;
-            Ok(Self { writer, video, audio })
+            Ok(Self { writer, video })
         }
     }
 
@@ -285,29 +263,6 @@ impl Writer {
             sample.SetSampleTime(at)?;
             sample.SetSampleDuration(for_)?;
             self.writer.WriteSample(self.video, &sample)
-        }
-    }
-
-    /// Writes sound to a track (0 the PC's, 1 the microphone's): 16-bit samples, left and right
-    /// in turn, starting at `at`.
-    pub fn sound(&mut self, track: usize, pcm: &[i16], rate: u32, at: i64) -> Result<()> {
-        let Some(stream) = self.audio[track] else { return Ok(()) };
-        if pcm.is_empty() {
-            return Ok(());
-        }
-        unsafe {
-            let bytes = pcm.len() * 2;
-            let buffer = MFCreateMemoryBuffer(bytes as u32)?;
-            let mut to = std::ptr::null_mut();
-            buffer.Lock(&mut to, None, None)?;
-            std::ptr::copy_nonoverlapping(pcm.as_ptr().cast::<u8>(), to, bytes);
-            buffer.Unlock()?;
-            buffer.SetCurrentLength(bytes as u32)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(at)?;
-            sample.SetSampleDuration((pcm.len() as i64 / 2) * SECOND / rate as i64)?;
-            self.writer.WriteSample(stream, &sample)
         }
     }
 

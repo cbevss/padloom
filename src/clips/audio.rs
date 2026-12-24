@@ -10,10 +10,9 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 use windows::core::Result;
 
-/// A run of sound: when it was heard, and its rate.
+/// A run of sound and when it was heard: left and right in turn, at [`RATE`].
 pub struct Chunk {
     pub when: Instant,
-    pub rate: u32,
     pub pcm: Vec<i16>,
 }
 
@@ -135,7 +134,7 @@ fn listen(tx: &Sender<Chunk>, stop: &AtomicBool, mic: bool) -> Result<()> {
         let mut sent = 0i64;
         let send = |pcm: Vec<i16>, sent: &mut i64| {
             let n = pcm.len() as i64 / 2;
-            let ok = tx.send(Chunk { when: began + Duration::from_nanos((*sent as u64) * 1_000_000_000 / rate as u64), rate, pcm }).is_ok();
+            let ok = tx.send(Chunk { when: began + Duration::from_nanos((*sent as u64) * 1_000_000_000 / rate as u64), pcm }).is_ok();
             *sent += n;
             ok
         };

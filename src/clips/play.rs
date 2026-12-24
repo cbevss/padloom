@@ -1,24 +1,23 @@
-//! Playing a clip inside Padloom: its pictures, one at a time or at their own pace, and its
-//! sound. Each player reads its file on threads of its own and hands the window the picture to
-//! show, so the window never waits on the disk or the decoder.
+//! Playing an edit inside Padloom: its pictures, one at a time or at their own pace, and its
+//! sound, just as it will be saved. The player reads and draws on threads of its own and hands
+//! the window the picture to show, so the window never waits on the disk or the decoder.
 
+use super::audio::RATE;
+use super::edit::{Edit, Spot};
+use super::look::{Order, Painter, Scene};
+use super::read::Reel;
+use super::sound::Mix;
 use super::video::SECOND;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
-use windows::core::{GUID, HSTRING, Result};
+use windows::core::Result;
 
-const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-const ENDED: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
-
-/// A picture to show: red, green, blue, alpha for each dot, and when in the clip it is from.
+/// A picture to show: red, green, blue, alpha for each dot.
 pub struct Frame {
     pub w: usize,
     pub h: usize,
@@ -26,7 +25,7 @@ pub struct Frame {
 }
 
 enum Cmd {
-    Seek(i64),
+    Show(Spot),
     Step(i32),
     Play,
     Pause,
@@ -34,65 +33,101 @@ enum Cmd {
 
 struct Shared {
     cmds: Mutex<Vec<Cmd>>,
+    edit: Mutex<Arc<Edit>>,
+    /// Counts up with each change to the edit.
+    edits: AtomicU64,
     frame: Mutex<Option<Frame>>,
-    /// When the picture showing is from, and how long the clip is; both in 100-nanosecond steps.
-    at: AtomicI64,
-    length: AtomicI64,
-    /// How long one picture lasts.
-    step: AtomicI64,
+    /// The moment on screen.
+    spot: Mutex<Spot>,
+    /// The most dots a picture is drawn with, across and down.
+    room: Mutex<(usize, usize)>,
     playing: AtomicBool,
-    muted: AtomicBool,
+    /// How loud it plays here, out of 100. The saved clip is as loud as the edit says.
+    loud: AtomicU32,
     stop: AtomicBool,
     /// Sound follows these: a new number means "start again from `sound_from`".
     sound_run: AtomicU64,
-    sound_from: AtomicI64,
+    sound_from: Mutex<i64>,
     /// When the window last drew this player, in milliseconds since it opened.
     seen: AtomicU64,
     opened: Instant,
+    trouble: Mutex<Option<String>>,
     repaint: Box<dyn Fn() + Send + Sync>,
 }
 
-/// A clip open for playing. Dropping it closes the file.
+impl Shared {
+    fn edit(&self) -> Arc<Edit> {
+        lock(&self.edit).clone()
+    }
+
+    fn see(&self) {
+        self.seen.store(self.opened.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// An edit open for playing. Dropping it closes the files.
 pub struct Player {
     shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Player {
-    /// Opens a clip and shows its first picture. `repaint` is called whenever there is a new one.
-    pub fn open(path: &Path, muted: bool, repaint: impl Fn() + Send + Sync + 'static) -> Self {
+    /// Opens an edit and shows its first picture. `repaint` is called whenever there is a new one.
+    pub fn open(edit: Edit, loud: u32, repaint: impl Fn() + Send + Sync + 'static) -> Self {
+        let first = edit.spot(0);
         let shared = Arc::new(Shared {
-            cmds: Mutex::new(vec![Cmd::Seek(0)]),
+            cmds: Mutex::new(vec![Cmd::Show(first)]),
+            edit: Mutex::new(Arc::new(edit)),
+            edits: AtomicU64::new(1),
             frame: Mutex::new(None),
-            at: AtomicI64::new(0),
-            length: AtomicI64::new(0),
-            step: AtomicI64::new(SECOND / 60),
+            spot: Mutex::new(first),
+            room: Mutex::new((1280, 720)),
             playing: AtomicBool::new(false),
-            muted: AtomicBool::new(muted),
+            loud: AtomicU32::new(loud),
             stop: AtomicBool::new(false),
             sound_run: AtomicU64::new(0),
-            sound_from: AtomicI64::new(0),
+            sound_from: Mutex::new(0),
             seen: AtomicU64::new(0),
             opened: Instant::now(),
+            trouble: Mutex::new(None),
             repaint: Box::new(repaint),
         });
+        let mut threads = Vec::new();
         for (name, sound) in [("padloom-play", false), ("padloom-play-sound", true)] {
-            let (s, p) = (shared.clone(), path.to_path_buf());
-            let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let s = shared.clone();
+            threads.extend(std::thread::Builder::new().name(name.into()).spawn(move || {
                 let _ = super::video::start_media();
-                let _ = if sound { sounds(&s, &p) } else { pictures(&s, &p) };
-                s.playing.store(false, Ordering::Release);
-            });
+                if sound {
+                    let _ = sounds(&s);
+                } else if let Err(e) = pictures(&s) {
+                    *lock(&s.trouble) = Some(e.message());
+                    s.playing.store(false, Ordering::Release);
+                    (s.repaint)();
+                }
+            }));
         }
-        Self { shared }
+        Self { shared, threads }
     }
 
     fn send(&self, cmd: Cmd) {
-        self.shared.cmds.lock().unwrap_or_else(|e| e.into_inner()).push(cmd);
+        lock(&self.shared.cmds).push(cmd);
     }
 
-    /// Shows the picture at a moment, and stops there.
-    pub fn seek(&self, at: i64) {
-        self.send(Cmd::Seek(at.clamp(0, self.length())));
+    /// Plays the edit as it is now from here on.
+    pub fn set_edit(&self, edit: &Edit) {
+        if **lock(&self.shared.edit) != *edit {
+            *lock(&self.shared.edit) = Arc::new(edit.clone());
+            self.shared.edits.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Shows the picture at a moment, and stops there. It can be one that was taken out.
+    pub fn show(&self, spot: Spot) {
+        self.send(Cmd::Show(spot));
     }
 
     /// Moves one picture on (1) or back (-1), and stops there.
@@ -101,7 +136,7 @@ impl Player {
     }
 
     pub fn play(&self) {
-        self.shared.seen.store(self.shared.opened.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.shared.see();
         self.send(Cmd::Play);
     }
 
@@ -113,29 +148,42 @@ impl Player {
         self.shared.playing.load(Ordering::Acquire)
     }
 
-    pub fn position(&self) -> i64 {
-        self.shared.at.load(Ordering::Acquire)
+    pub fn spot(&self) -> Spot {
+        *lock(&self.shared.spot)
     }
 
-    pub fn length(&self) -> i64 {
-        self.shared.length.load(Ordering::Acquire)
+    pub fn set_loud(&self, loud: u32) {
+        self.shared.loud.store(loud, Ordering::Relaxed);
     }
 
-    /// How long one picture lasts.
-    pub fn frame_length(&self) -> i64 {
-        self.shared.step.load(Ordering::Acquire).max(1)
+    /// Says how many dots there is room for on screen, so no more are drawn.
+    pub fn set_room(&self, w: usize, h: usize) {
+        let mut room = lock(&self.shared.room);
+        if *room != (w, h) {
+            *room = (w, h);
+            drop(room);
+            self.shared.edits.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
-    pub fn set_muted(&self, muted: bool) {
-        self.shared.muted.store(muted, Ordering::Relaxed);
+    pub fn trouble(&self) -> Option<String> {
+        lock(&self.shared.trouble).clone()
     }
 
     /// The newest picture, if there is one the window hasn't taken yet. Asking also tells the
     /// player it is still on show: one nobody has drawn for a second stops playing, so a clip
     /// doesn't play on unseen after its page is left.
     pub fn take_frame(&self) -> Option<Frame> {
-        self.shared.seen.store(self.shared.opened.elapsed().as_millis() as u64, Ordering::Relaxed);
-        self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.shared.see();
+        lock(&self.shared.frame).take()
+    }
+
+    /// Closes the files, and waits until they are.
+    pub fn close(mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
     }
 }
 
@@ -145,286 +193,281 @@ impl Drop for Player {
     }
 }
 
-fn open(path: &Path) -> Result<IMFSourceReader> {
-    unsafe {
-        let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1)?;
-        let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
-        attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
-        MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)
+/// What the edit makes of a moment, but for its dots.
+pub fn scene(edit: &Edit, spot: Spot) -> Scene {
+    Scene {
+        view: edit.view,
+        look: edit.look,
+        light: edit.light(edit.when(spot)),
+        words: edit.words.iter().filter(|w| w.clip == spot.clip && (w.from..w.to).contains(&spot.at)).cloned().collect(),
     }
 }
 
-/// One picture as the reader hands it over, and when it is from and how long it lasts.
-struct Read {
-    sample: IMFSample,
-    at: i64,
-    lasts: i64,
+/// The size to draw at: the finished picture's, or smaller where there is no room for it.
+fn fit(canvas: (u32, u32), room: (usize, usize)) -> (usize, usize) {
+    let (w, h) = (canvas.0 as f32, canvas.1 as f32);
+    let k = (room.0 as f32 / w).min(room.1 as f32 / h).min(1.0);
+    ((w * k).round().max(2.0) as usize, (h * k).round().max(2.0) as usize)
 }
 
-fn read(r: &IMFSourceReader, stream: u32) -> Result<Option<Read>> {
-    unsafe {
-        // A read can come back empty while the decoder gets going.
-        for _ in 0..200 {
-            let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
-            r.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
-            if let Some(sample) = sample {
-                let lasts = sample.GetSampleDuration().unwrap_or(0);
-                return Ok(Some(Read { sample, at, lasts }));
+struct Stage<'a> {
+    s: &'a Shared,
+    painter: Painter,
+    /// The clips open now, by their file.
+    reels: Vec<(PathBuf, Reel)>,
+}
+
+impl Stage<'_> {
+    fn reel(&mut self, path: &PathBuf) -> Result<&mut Reel> {
+        let i = match self.reels.iter().position(|r| r.0 == *path) {
+            Some(i) => i,
+            None => {
+                if self.reels.len() >= 3 {
+                    self.reels.remove(0);
+                }
+                self.reels.push((path.clone(), Reel::open(path)?));
+                self.reels.len() - 1
             }
-            if flags & ENDED != 0 {
-                return Ok(None);
+        };
+        Ok(&mut self.reels[i].1)
+    }
+
+    /// Draws the picture at a moment and hands it to the window. Gives when it is from and how
+    /// long it lasts. `hurry` says something else has been asked for meanwhile.
+    fn show(&mut self, edit: &Edit, spot: Spot, told: Spot, hurry: &dyn Fn() -> bool) -> Result<Option<(i64, i64)>> {
+        let Some(clip) = edit.clips.get(spot.clip) else { return Ok(None) };
+        let room = *lock(&self.s.room);
+        let reel = self.reel(&clip.path)?;
+        if !reel.go(spot.at, hurry)? {
+            return Ok(None);
+        }
+        let when = reel.at();
+        let (w, h) = fit(edit.canvas(), room);
+        let scene = scene(edit, spot);
+        let mut rgba = Vec::new();
+        let i = self.reels.iter().position(|r| r.0 == clip.path).unwrap_or(0);
+        let painter = &mut self.painter;
+        self.reels[i].1.look(|dots| painter.draw(&dots, &scene, w, h, Order::Rgba, &mut rgba))?;
+        *lock(&self.s.frame) = Some(Frame { w, h, rgba });
+        *lock(&self.s.spot) = told;
+        (self.s.repaint)();
+        Ok(when)
+    }
+}
+
+fn pictures(s: &Shared) -> Result<()> {
+    let mut stage = Stage { s, painter: Painter::default(), reels: Vec::new() };
+    // While playing: the clock's time and the video's time when playing began.
+    let mut run: Option<(Instant, i64)> = None;
+    let mut known = 0;
+    // The next kept part's first picture, being found ahead of time so the cut is seamless.
+    let mut cue: Option<(PathBuf, i64, JoinHandle<Option<Reel>>)> = None;
+    let mut last_run = usize::MAX;
+    while !s.stop.load(Ordering::Acquire) {
+        let edits = s.edits.load(Ordering::Acquire);
+        let edit = s.edit();
+        let mut cmds = std::mem::take(&mut *lock(&s.cmds));
+        // Dragging along the bar asks for many moments: only the last one matters.
+        if let Some(last) = cmds.iter().rposition(|c| matches!(c, Cmd::Show(_))) {
+            cmds.drain(..last);
+        }
+        let hurry = || s.stop.load(Ordering::Relaxed) || lock(&s.cmds).iter().any(|c| matches!(c, Cmd::Show(_)));
+        let mut start: Option<i64> = None;
+        if edits != known {
+            known = edits;
+            if run.is_some() {
+                // Goes on from the moment on screen, which may now be reached at another time.
+                start = Some(edit.when(*lock(&s.spot)));
+            } else if cmds.is_empty() {
+                let spot = *lock(&s.spot);
+                stage.show(&edit, spot, spot, &hurry)?;
             }
         }
-        Ok(None)
-    }
-}
-
-/// Makes a picture the window can show, no wider than 1280 dots (every second or third dot of
-/// a bigger one is plenty for a preview and far lighter to draw).
-fn picture(r: &IMFSourceReader, read: &Read) -> Result<Frame> {
-    unsafe {
-        let kind = r.GetCurrentMediaType(VIDEO)?;
-        let size = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
-        let (w, h) = ((size >> 32) as usize, size as u32 as usize);
-        // The pictures come a few dots bigger than the video, rounded up to whole blocks:
-        // only the video's own size is shown.
-        let real = r.GetNativeMediaType(VIDEO, 0).and_then(|k| k.GetUINT64(&MF_MT_FRAME_SIZE)).unwrap_or(size);
-        let real = (((real >> 32) as usize).clamp(1, w.max(1)), (real as u32 as usize).clamp(1, h.max(1)));
-        let stride = kind.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
-        let buffer = read.sample.ConvertToContiguousBuffer()?;
-        let (mut data, mut len) = (std::ptr::null_mut(), 0u32);
-        buffer.Lock(&mut data, None, Some(&mut len))?;
-        let bytes = std::slice::from_raw_parts(data, len as usize);
-        let frame = shrink(bytes, h, stride, real);
-        buffer.Unlock()?;
-        Ok(frame)
-    }
-}
-
-/// Blue-green-red rows, top-down or bottom-up, to a red-green-blue picture of every `k`th dot.
-/// `h` is how many rows there are; `show` is the width and height of the part to show.
-fn shrink(bytes: &[u8], h: usize, stride: i32, show: (usize, usize)) -> Frame {
-    let k = show.0.div_ceil(1280).max(1);
-    let (ow, oh) = ((show.0 / k).max(1), (show.1 / k).max(1));
-    let row = stride.unsigned_abs() as usize;
-    let mut rgba = Vec::with_capacity(ow * oh * 4);
-    for y in 0..oh {
-        let line = y * k;
-        let from = if stride < 0 { (h - 1 - line) * row } else { line * row };
-        for x in 0..ow {
-            match bytes.get(from + x * k * 4..from + x * k * 4 + 3) {
-                Some(p) => rgba.extend([p[2], p[1], p[0], 255]),
-                None => rgba.extend([0, 0, 0, 255]),
+        for cmd in cmds {
+            let stop_playing = |run: &mut Option<(Instant, i64)>| {
+                *run = None;
+                s.playing.store(false, Ordering::Release);
+            };
+            match cmd {
+                Cmd::Show(spot) => {
+                    start = None;
+                    stop_playing(&mut run);
+                    stage.show(&edit, spot, spot, &hurry)?;
+                }
+                Cmd::Step(by) => {
+                    start = None;
+                    stop_playing(&mut run);
+                    let spot = *lock(&s.spot);
+                    let step = edit.clips.get(spot.clip).map(|c| c.path.clone()).and_then(|p| stage.reel(&p).ok().map(|r| r.at().unwrap_or((spot.at, r.step))));
+                    let (at, lasts) = step.unwrap_or((spot.at, SECOND / 60));
+                    let to = if by > 0 { at + lasts } else { (at - 1).max(0) };
+                    let most = edit.clips.get(spot.clip).map_or(0, |c| c.length - 1).max(0);
+                    let to = Spot { at: to.min(most), ..spot };
+                    if let Some((at, _)) = stage.show(&edit, to, to, &hurry)? {
+                        *lock(&s.spot) = Spot { at, ..to };
+                    }
+                }
+                Cmd::Pause => {
+                    start = None;
+                    stop_playing(&mut run);
+                }
+                Cmd::Play => {
+                    let from = edit.when(*lock(&s.spot));
+                    // Play at the end starts again from the beginning.
+                    start = Some(if from + SECOND / 20 >= edit.length() { 0 } else { from });
+                }
             }
         }
-    }
-    Frame { w: ow, h: oh, rgba }
-}
-
-fn pictures(s: &Shared, path: &Path) -> Result<()> {
-    unsafe {
-        let r = open(path)?;
-        r.SetStreamSelection(ALL, false)?;
-        r.SetStreamSelection(VIDEO, true)?;
-        let want = MFCreateMediaType()?;
-        want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        r.SetCurrentMediaType(VIDEO, None, &want)?;
-        let length = u64::try_from(&r.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)?).unwrap_or(0) as i64;
-        s.length.store(length, Ordering::Release);
-        let show = |read: &Read| {
-            if let Ok(frame) = picture(&r, read) {
-                *s.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+        if let Some(from) = start {
+            // The first picture is found before the clock starts, so nothing is skipped.
+            let spot = edit.spot(from);
+            stage.show(&edit, spot, spot, &hurry)?;
+            *lock(&s.sound_from) = from;
+            s.sound_run.fetch_add(1, Ordering::AcqRel);
+            s.playing.store(true, Ordering::Release);
+            run = Some((Instant::now(), from));
+            last_run = usize::MAX;
+        }
+        let Some((began, from)) = run else {
+            std::thread::sleep(Duration::from_millis(6));
+            continue;
+        };
+        if (s.opened.elapsed().as_millis() as u64).saturating_sub(s.seen.load(Ordering::Relaxed)) > 1000 {
+            run = None;
+            s.playing.store(false, Ordering::Release);
+            continue;
+        }
+        let runs = edit.runs();
+        let now = from + (began.elapsed().as_nanos() / 100) as i64;
+        let Some((n, r)) = runs.iter().enumerate().find(|(_, r)| now < r.ends()) else {
+            // The end: its last picture stays, and Play begins again.
+            run = None;
+            if let Some(r) = runs.last() {
+                *lock(&s.spot) = Spot { clip: r.clip, at: r.to };
             }
-            s.at.store(read.at, Ordering::Release);
-            if read.lasts > 0 {
-                s.step.store(read.lasts, Ordering::Release);
-            }
+            s.playing.store(false, Ordering::Release);
             (s.repaint)();
+            continue;
         };
-        // Goes to the picture that is on screen at `at`: the reader can only jump to a picture
-        // a video can start from, so it reads on from there to the one wanted.
-        let seek = |at: i64| -> Result<()> {
-            r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(at))?;
-            let mut last = None;
-            while let Some(read) = read(&r, VIDEO)? {
-                let covers = read.at + read.lasts.max(1) > at;
-                last = Some(read);
-                if covers || s.stop.load(Ordering::Relaxed) {
-                    break;
+        let spot = Spot { clip: r.clip, at: r.at(now) };
+        if n != last_run {
+            last_run = n;
+            if let Some((path, at, finding)) = cue.take() {
+                if let (true, Ok(Some(reel))) = (path == edit.clips[r.clip].path && at == r.from, finding.join()) {
+                    stage.reels.retain(|x| x.0 != path);
+                    stage.reels.push((path, reel));
                 }
             }
-            if let Some(read) = &last {
-                show(read);
-            }
-            Ok(())
-        };
-        // While playing: the clock's time and the clip's time when playing began.
-        let mut run: Option<(Instant, i64)> = None;
-        while !s.stop.load(Ordering::Acquire) {
-            let mut cmds = std::mem::take(&mut *s.cmds.lock().unwrap_or_else(|e| e.into_inner()));
-            // Dragging along the bar asks for many moments: only the last one matters.
-            if let Some(last) = cmds.iter().rposition(|c| matches!(c, Cmd::Seek(_))) {
-                cmds.drain(..last);
-            }
-            for cmd in cmds {
-                let stop_playing = |run: &mut Option<(Instant, i64)>| {
-                    *run = None;
-                    s.playing.store(false, Ordering::Release);
-                };
-                match cmd {
-                    Cmd::Seek(at) => {
-                        stop_playing(&mut run);
-                        seek(at)?;
-                    }
-                    Cmd::Step(by) => {
-                        stop_playing(&mut run);
-                        if by > 0 {
-                            if let Some(read) = read(&r, VIDEO)? {
-                                show(&read);
-                            }
-                        } else {
-                            seek((s.at.load(Ordering::Acquire) - 1).max(0))?;
-                        }
-                    }
-                    Cmd::Pause => stop_playing(&mut run),
-                    Cmd::Play => {
-                        let mut from = s.at.load(Ordering::Acquire);
-                        // Play at the end starts again from the beginning.
-                        if from + 2 * s.step.load(Ordering::Acquire) >= length {
-                            seek(0)?;
-                            from = 0;
-                        }
-                        s.sound_from.store(from, Ordering::Release);
-                        s.sound_run.fetch_add(1, Ordering::AcqRel);
-                        s.playing.store(true, Ordering::Release);
-                        run = Some((Instant::now(), from));
-                    }
-                }
-            }
-            let Some((began, from)) = run else {
-                std::thread::sleep(Duration::from_millis(8));
-                continue;
-            };
-            if (s.opened.elapsed().as_millis() as u64).saturating_sub(s.seen.load(Ordering::Relaxed)) > 1000 {
-                run = None;
-                s.playing.store(false, Ordering::Release);
-                continue;
-            }
-            let Some(next) = read(&r, VIDEO)? else {
-                run = None;
-                s.playing.store(false, Ordering::Release);
-                (s.repaint)();
-                continue;
-            };
-            let due = began + Duration::from_nanos((next.at - from).max(0) as u64 * 100);
-            let now = Instant::now();
-            if due > now {
-                std::thread::sleep((due - now).min(Duration::from_millis(250)));
-            } else if now - due > Duration::from_millis(120) {
-                // Running late: this picture is skipped to catch up with the clock.
-                s.at.store(next.at, Ordering::Release);
-                continue;
-            }
-            show(&next);
         }
-        Ok(())
+        // The next part is looked up a second and a half before it is needed.
+        if let Some(next) = runs.get(n + 1).filter(|_| cue.is_none() && r.ends() - now < SECOND * 3 / 2) {
+            let (path, at) = (edit.clips[next.clip].path.clone(), next.from);
+            let find = path.clone();
+            if let Ok(finding) = std::thread::Builder::new().name("padloom-play-next".into()).spawn(move || {
+                let mut reel = Reel::open(&find).ok()?;
+                reel.go(at, &|| false).ok()?;
+                Some(reel)
+            }) {
+                cue = Some((path, at, finding));
+            }
+        }
+        let shown = stage.show(&edit, spot, spot, &hurry)?;
+        // Until the next picture is due, or this part is over.
+        let next = shown.map_or(now + SECOND / 60, |(at, lasts)| r.when((at + lasts).min(r.to)).max(now + SECOND / 480)).min(r.ends());
+        let due = began + Duration::from_nanos((next - from).max(0) as u64 * 100);
+        let wait = due.saturating_duration_since(Instant::now());
+        std::thread::sleep(wait.min(Duration::from_millis(40)));
     }
+    Ok(())
 }
 
-/// Plays the clip's first sound track through the PC's speakers or headset, in step with the
-/// pictures: it starts again from wherever the pictures say whenever they start playing.
-fn sounds(s: &Shared, path: &Path) -> Result<()> {
+/// Plays the edit's sound through the PC's speakers or headset, in step with the pictures: it
+/// starts again from wherever the pictures say whenever they start playing.
+fn sounds(s: &Shared) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let r = open(path)?;
-        r.SetStreamSelection(ALL, false)?;
-        // A clip recorded without sound has no track to select, and this ends here.
-        r.SetStreamSelection(AUDIO, true)?;
-        let want = MFCreateMediaType()?;
-        want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        want.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-        want.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        r.SetCurrentMediaType(AUDIO, None, &want)?;
-        let kind = r.GetCurrentMediaType(AUDIO)?;
-        let (rate, channels) = (kind.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?, kind.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as u16);
-        let block = channels as usize * 2;
-        let format = WAVEFORMATEX { wFormatTag: 1, nChannels: channels, nSamplesPerSec: rate, nAvgBytesPerSec: rate * block as u32, nBlockAlign: block as u16, wBitsPerSample: 16, cbSize: 0 };
-
+        // Opened up at once, so the wave can be drawn and Play has something to play.
+        let mut known = s.edits.load(Ordering::Acquire);
+        let mut mix = Mix::new(&s.edit());
+        let mut whole = mix.done();
+        let format = WAVEFORMATEX { wFormatTag: 1, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let client: IAudioClient = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
-        // Windows turns the clip's sound into whatever the speakers take.
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 2_000_000, 0, &format, None)?;
-        let room = client.GetBufferSize()? as usize;
-        let render: IAudioRenderClient = client.GetService()?;
-
+        let mut speaker: Option<(IAudioClient, IAudioRenderClient, u32)> = None;
         let mut run = 0u64;
-        let mut going = false;
-        // Sound read from the file and not yet handed to Windows.
-        let mut ready: Vec<u8> = Vec::new();
-        let mut ended = false;
+        let mut at = 0i64;
         while !s.stop.load(Ordering::Acquire) {
-            let playing = s.playing.load(Ordering::Acquire);
-            let asked = s.sound_run.load(Ordering::Acquire);
-            if !playing {
-                if going {
+            let edits = s.edits.load(Ordering::Acquire);
+            if edits != known || (!whole && mix.done()) {
+                known = edits;
+                mix = Mix::new(&s.edit());
+                whole = mix.done();
+            }
+            if !s.playing.load(Ordering::Acquire) {
+                // Let go of while it isn't needed, so a headset that comes along later is used.
+                if let Some((client, ..)) = speaker.take() {
                     let _ = client.Stop();
-                    going = false;
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(8));
                 continue;
             }
-            if asked != run || !going {
-                run = asked;
-                let from = s.sound_from.load(Ordering::Acquire);
-                let _ = client.Stop();
-                let _ = client.Reset();
-                r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(from))?;
-                ready.clear();
-                ended = false;
-                // The reader starts a little before the moment asked for: that much is dropped.
-                if let Some(first) = read(&r, AUDIO)? {
-                    let early = ((from - first.at).max(0) as u64 * rate as u64 / SECOND as u64) as usize * block;
-                    ready.extend(bytes_of(&first.sample)?.into_iter().skip(early));
+            let asked = s.sound_run.load(Ordering::Acquire);
+            if speaker.is_none() {
+                let open = || -> Result<_> {
+                    let client: IAudioClient = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+                    // Windows turns the sound into whatever the speakers take.
+                    client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1_200_000, 0, &format, None)?;
+                    let room = client.GetBufferSize()?;
+                    let render = client.GetService()?;
+                    Ok((client, render, room))
+                };
+                match open() {
+                    Ok(o) => speaker = Some(o),
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_millis(300));
+                        continue;
+                    }
                 }
-                client.Start()?;
-                going = true;
+                run = asked.wrapping_sub(1);
             }
-            while !ended && ready.len() < room * block {
-                match read(&r, AUDIO)? {
-                    Some(more) => ready.extend(bytes_of(&more.sample)?),
-                    None => ended = true,
+            let Some((client, render, room)) = &speaker else { continue };
+            let mut fill = || -> Result<()> {
+                if asked != run {
+                    run = asked;
+                    let _ = client.Stop();
+                    let _ = client.Reset();
+                    at = (*lock(&s.sound_from) as f64 * RATE as f64 / SECOND as f64) as i64;
                 }
-            }
-            let free = room.saturating_sub(client.GetCurrentPadding()? as usize);
-            let frames = free.min(ready.len() / block);
-            if frames > 0 {
-                let to = render.GetBuffer(frames as u32)?;
-                let n = frames * block;
-                if s.muted.load(Ordering::Relaxed) {
-                    std::ptr::write_bytes(to, 0, n);
-                } else {
-                    std::ptr::copy_nonoverlapping(ready.as_ptr(), to, n);
+                let held = client.GetCurrentPadding()?;
+                let free = room.saturating_sub(held);
+                if free > 0 {
+                    let mut got = vec![[0i16; 2]; free as usize];
+                    mix.run(at, &mut got);
+                    let loud = s.loud.load(Ordering::Relaxed) as i32;
+                    let to = render.GetBuffer(free)?.cast::<i16>();
+                    for (i, f) in got.iter().enumerate() {
+                        to.add(i * 2).write((f[0] as i32 * loud / 100) as i16);
+                        to.add(i * 2 + 1).write((f[1] as i32 * loud / 100) as i16);
+                    }
+                    render.ReleaseBuffer(free, 0)?;
+                    at += free as i64;
                 }
-                render.ReleaseBuffer(frames as u32, 0)?;
-                ready.drain(..n);
+                if held == 0 {
+                    let _ = client.Start();
+                }
+                Ok(())
+            };
+            // The speakers can go away (a headset switched off): they are opened again.
+            if fill().is_err() {
+                speaker = None;
+                // From where the pictures are by then.
+                *lock(&s.sound_from) = s.edit().when(*lock(&s.spot));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(8));
         }
-        let _ = client.Stop();
+        if let Some((client, ..)) = &speaker {
+            let _ = client.Stop();
+        }
         Ok(())
-    }
-}
-
-fn bytes_of(sample: &IMFSample) -> Result<Vec<u8>> {
-    unsafe {
-        let buffer = sample.ConvertToContiguousBuffer()?;
-        let (mut data, mut len) = (std::ptr::null_mut(), 0u32);
-        buffer.Lock(&mut data, None, Some(&mut len))?;
-        let out = std::slice::from_raw_parts(data, len as usize).to_vec();
-        buffer.Unlock()?;
-        Ok(out)
     }
 }
 
@@ -439,29 +482,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_big_picture_is_shown_smaller_and_the_right_way_up() {
-        // Four dots by two, blue-green-red: the top row red, the bottom row blue.
-        let top = [0u8, 0, 255, 0].repeat(4);
-        let bottom = [255u8, 0, 0, 0].repeat(4);
-        let down = shrink(&[top.clone(), bottom.clone()].concat(), 2, 16, (4, 2));
-        assert_eq!((down.w, down.h, &down.rgba[..4], &down.rgba[16..20]), (4, 2, &[255, 0, 0, 255][..], &[0, 0, 255, 255][..]));
-        // The same picture stored from the bottom row up.
-        let up = shrink(&[bottom, top.clone()].concat(), 2, -16, (4, 2));
-        assert_eq!(up.rgba, down.rgba);
-        // A picture 2600 wide is shown at every third dot.
-        let wide = shrink(&vec![7u8; 2600 * 3 * 4], 3, 2600 * 4, (2600, 3));
-        assert_eq!((wide.w, wide.h), (866, 1));
-        // Rows that are cut short come out black, not as a crash.
-        assert_eq!(shrink(&[1, 2, 3, 4], 2, 8, (2, 2)).rgba.len(), 16);
-        // Only the part to show is kept: the top-left dot of a padded picture.
-        let part = shrink(&[top.clone(), top].concat(), 2, 16, (1, 1));
-        assert_eq!((part.w, part.h, part.rgba), (1, 1, vec![255, 0, 0, 255]));
-    }
-
-    #[test]
     fn a_moment_reads_to_the_hundredth() {
         assert_eq!(clock(0), "0:00.00");
         assert_eq!(clock(42_500_000), "0:04.25");
         assert_eq!(clock(725 * SECOND + SECOND / 2), "12:05.50");
+    }
+
+    #[test]
+    fn a_picture_is_drawn_no_bigger_than_there_is_room_for() {
+        assert_eq!(fit((1920, 1080), (960, 960)), (960, 540));
+        assert_eq!(fit((1080, 1920), (900, 400)), (225, 400));
+        assert_eq!(fit((640, 360), (1280, 720)), (640, 360));
     }
 }

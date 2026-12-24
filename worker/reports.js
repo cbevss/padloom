@@ -11,6 +11,12 @@
 //
 // Reading them needs a signature made with a key that isn't here: only its public half is, as
 // REPORTS_READER in wrangler.jsonc. tools/reports.mjs does the signing.
+//
+// Each new report is also handed to the BEV Discord bot, which posts it in the channel its owner
+// picked on BEV's admin page. REPORTS_TO in wrangler.jsonc is where BEV is told, and it is told
+// only a report's number and a code made for that one hand-over. BEV fetches the report from here
+// with the code, so it never has to believe what it was sent, and the code stops working once BEV
+// has said the report is posted. While BEV can't take one, it is tried again for a week.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -22,10 +28,13 @@ const PER_DAY = 200, PICTURES_PER_DAY = 60;
 /** Pictures stop being taken once this much is kept. */
 const FULL = 700e6;
 const PICTURE_MAX = 1.5e6;
+/** How long a report BEV can't take yet is tried for, how long after each try the next one is, and how many go at a time. */
+const HAND_FOR = 7 * DAY, HAND_AGAIN = [60e3, 5 * 60e3, 15 * 60e3, 30 * 60e3], HAND_AT_ONCE = 5;
 
 const KINDS = ["bug", "keyboard", "mouse", "controller", "battery", "translation"];
 const STATES = ["new", "seen", "done"];
 const TICKET = /^[0-9a-f]{32}$/;
+const code = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 const json = (body, status = 200, more = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...more } });
 
@@ -59,6 +68,8 @@ export class Reports extends DurableObject {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS reports (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'new', kind TEXT NOT NULL,
       about TEXT NOT NULL, answers TEXT NOT NULL, details TEXT NOT NULL, contact TEXT NOT NULL, picture BLOB, picture_type TEXT)`);
+    // The reports BEV hasn't posted yet, each with its code.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS handing (report INTEGER PRIMARY KEY, code TEXT NOT NULL, since INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL)");
   }
 
   count(what, ...values) {
@@ -70,7 +81,7 @@ export class Reports extends DurableObject {
     const now = Date.now();
     this.sql.exec("DELETE FROM tickets WHERE made < ?", now - TICKET_LIVES);
     if (this.count("tickets") >= PER_DAY * 5) return null;
-    const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const id = code();
     this.sql.exec("INSERT INTO tickets (id, made) VALUES (?, ?)", id, now);
     return id;
   }
@@ -83,7 +94,7 @@ export class Reports extends DurableObject {
   }
 
   /** Keeps a report and uses up its ticket. */
-  add(ticket, r) {
+  async add(ticket, r) {
     const state = this.check(ticket);
     if (state !== "ok") return { kind: state === "used" ? "used" : "no_ticket" };
     const now = Date.now();
@@ -92,7 +103,39 @@ export class Reports extends DurableObject {
     this.sql.exec("UPDATE tickets SET used = 1 WHERE id = ?", ticket);
     const { id } = this.sql.exec("INSERT INTO reports (at, kind, about, answers, details, contact, picture, picture_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
       now, r.kind, r.about, r.answers, r.details, r.contact, pic ? pic.bytes : null, pic ? pic.type : null).one();
+    if (this.env.REPORTS_TO) {
+      this.sql.exec("INSERT INTO handing (report, code, since, next) VALUES (?, ?, ?, ?)", id, code(), now, now);
+      await this.ctx.storage.setAlarm(now);
+    }
     return { id, picture: pic ? "kept" : r.picture ? "left_out" : "none" };
+  }
+
+  /** Tells BEV of the reports that are due, oldest first, and sets when to go on. */
+  async alarm() {
+    const now = Date.now();
+    this.sql.exec("DELETE FROM handing WHERE since < ? OR report NOT IN (SELECT id FROM reports)", now - HAND_FOR);
+    const due = this.sql.exec("SELECT report, code, tries FROM handing WHERE next <= ? ORDER BY tries, report LIMIT ?", now, HAND_AT_ONCE).toArray();
+    for (const h of due) {
+      if (await tell(this.env.REPORTS_TO, h.report, h.code)) {
+        this.sql.exec("DELETE FROM handing WHERE report = ?", h.report);
+        continue;
+      }
+      // What stopped one most likely stops the rest, so they all wait and BEV isn't asked over and
+      // over. The one that was tried goes to the back, so it can't hold the others up.
+      const then = Date.now() + HAND_AGAIN[Math.min(h.tries, HAND_AGAIN.length - 1)];
+      this.sql.exec("UPDATE handing SET tries = tries + 1 WHERE report = ?", h.report);
+      this.sql.exec("UPDATE handing SET next = ? WHERE next < ?", then, then);
+      break;
+    }
+    const { next } = this.sql.exec("SELECT MIN(next) AS next FROM handing").one();
+    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 2000));
+  }
+
+  /** A report being handed over, or null when the code isn't the one made for it. */
+  handed(id, given) {
+    const [r] = this.sql.exec(`SELECT id, at, kind, about, answers, details, contact, picture IS NOT NULL AS has_picture
+      FROM reports JOIN handing ON report = id WHERE id = ? AND code = ?`, id, given).toArray();
+    return r ? { ...r, answers: JSON.parse(r.answers), has_picture: Boolean(r.has_picture) } : null;
   }
 
   /** Reports in the states asked for, oldest first, without their pictures. */
@@ -121,6 +164,19 @@ export class Reports extends DurableObject {
 }
 
 const store = (env) => env.REPORTS.get(env.REPORTS.idFromName("reports"));
+
+/** Tells BEV of one report. True once BEV says it has dealt with it. */
+async function tell(to, id, given) {
+  if (!to) return false;
+  try {
+    const got = await fetch(to, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", "user-agent": "Padloom-Reports" }, body: JSON.stringify({ id, code: given }), signal: AbortSignal.timeout(60e3) });
+    return got.status === 200 && (await got.json()).ok === true;
+  } catch {
+    return false;
+  }
+}
+
+const sendPicture = (pic) => (pic ? new Response(pic.bytes, { headers: { "content-type": pic.type, "cache-control": "no-store", "x-content-type-options": "nosniff" } }) : json({ kind: "not_found" }, 404));
 
 /** Whether an address may ask again so soon. */
 async function allowed(request, env) {
@@ -177,6 +233,14 @@ export async function reports(request, env, url) {
     const kept = await store(env).add(typeof sent.ticket === "string" ? sent.ticket : "", report);
     return kept.id ? json(kept) : json(kept, kept.kind === "full" ? 429 : 403);
   }
+  // BEV fetching the report it was just told of.
+  if (url.pathname === "/api/report/handed" || url.pathname === "/api/report/handed/picture") {
+    const given = request.headers.get("x-padloom-code") || "", id = Number(url.searchParams.get("id")) || 0;
+    const report = request.method === "GET" && TICKET.test(given) && id > 0 ? await store(env).handed(id, given) : null;
+    if (!report) return json({ kind: "not_found" }, 404);
+    if (!url.pathname.endsWith("picture")) return json(report);
+    return sendPicture(await store(env).image(id));
+  }
   if (url.pathname === "/api/reports" || url.pathname.startsWith("/api/reports/")) {
     const body = request.method === "POST" ? await request.text() : "";
     if (!(await signed(request, url, body, env.REPORTS_READER))) return json({ kind: "not_found" }, 404);
@@ -187,8 +251,7 @@ export async function reports(request, env, url) {
       return json({ counts: await kept.counts(), reports: await kept.list(states, Number(url.searchParams.get("after")) || 0) });
     }
     if (request.method === "GET" && url.pathname === "/api/reports/picture") {
-      const pic = await kept.image(Number(url.searchParams.get("id")) || 0);
-      return pic ? new Response(pic.bytes, { headers: { "content-type": pic.type, "cache-control": "no-store", "x-content-type-options": "nosniff" } }) : json({ kind: "not_found" }, 404);
+      return sendPicture(await kept.image(Number(url.searchParams.get("id")) || 0));
     }
     if (request.method === "POST" && (url.pathname === "/api/reports/mark" || url.pathname === "/api/reports/delete")) {
       let ask = {};

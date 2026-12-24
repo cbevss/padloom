@@ -6,8 +6,15 @@
 //! nothing leaves this PC.
 
 pub mod audio;
+pub mod edit;
 pub mod join;
+pub mod look;
+pub mod notes;
 pub mod play;
+pub mod read;
+pub mod save;
+pub mod sound;
+pub mod tape;
 pub mod video;
 
 use crate::model::{ClipQuality, ClipsCfg};
@@ -15,7 +22,8 @@ use crate::scripts::Inputs;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use video::SECOND;
 
@@ -123,13 +131,15 @@ fn scored(was: [u32; 2], now: [u32; 2]) -> bool {
 pub fn watch_score(cfg: &ClipsCfg, score: Option<[u32; 2]>) {
     static SCORE: Mutex<(Option<[u32; 2]>, Option<Instant>)> = Mutex::new((None, None));
     let mut s = lock(&SCORE);
-    if !cfg.enabled || !cfg.on_score {
+    if !cfg.enabled {
         *s = (None, None);
         return;
     }
     if let Some(now) = score {
         if s.0.is_some_and(|was| scored(was, now)) {
-            s.1 = Some(Instant::now() + Duration::from_secs(3));
+            // Remembered either way: the editor shows where in a clip it was.
+            mark(true);
+            s.1 = cfg.on_score.then(|| Instant::now() + Duration::from_secs(3));
         }
         s.0 = Some(now);
     }
@@ -141,6 +151,10 @@ pub fn watch_score(cfg: &ClipsCfg, score: Option<[u32; 2]>) {
 
 /// Where clips are kept: "Padloom Clips" in the user's Videos folder.
 pub fn folder() -> PathBuf {
+    // Dev aid: PADLOOM_SNAPSHOT_CLIPS is a folder of clips to show in a picture of the app.
+    if let Some(dir) = std::env::var_os("PADLOOM_SNAPSHOT_CLIPS").map(PathBuf::from).filter(|d| d.is_dir()) {
+        return dir;
+    }
     PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Videos").join("Padloom Clips")
 }
 
@@ -234,30 +248,145 @@ pub fn screen_in_front() -> isize {
     unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY) as isize }
 }
 
+/// A piece of the recording on disk: its pictures, and its sound beside them. The files go
+/// when nothing needs them any more.
+struct Scrap {
+    video: PathBuf,
+    /// The PC's sound and the microphone's, as plain samples.
+    sounds: Vec<PathBuf>,
+    /// Whether the video has been closed, and came out whole.
+    closed: Mutex<Option<bool>>,
+    told: Condvar,
+}
+
+impl Scrap {
+    fn new(dir: &Path, id: u64, sounds: usize) -> Self {
+        Self { video: dir.join(format!("{id}.mp4")), sounds: (0..sounds).map(|n| dir.join(format!("{id}-{n}.pcm"))).collect(), closed: Mutex::new(None), told: Condvar::new() }
+    }
+
+    fn close(&self, good: bool) {
+        *lock(&self.closed) = Some(good);
+        self.told.notify_all();
+    }
+
+    /// Waits for the video to be closed. False when it can't be used.
+    fn settled(&self) -> bool {
+        let closed = lock(&self.closed);
+        let (closed, _) = self.told.wait_timeout_while(closed, Duration::from_secs(10), |c| c.is_none()).unwrap_or_else(|e| e.into_inner());
+        *closed == Some(true)
+    }
+}
+
+impl Drop for Scrap {
+    fn drop(&mut self) {
+        // Dev aid: PADLOOM_CLIP_KEEP leaves the pieces to be looked at.
+        if std::env::var("PADLOOM_CLIP_KEEP").is_err() {
+            for p in self.sounds.iter().chain([&self.video]) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Piece {
     id: u64,
-    path: PathBuf,
+    files: Arc<Scrap>,
+    began: Instant,
     length: i64,
+}
+
+/// The moments that mattered lately: when, and whether your side scored.
+static MARKS: Mutex<VecDeque<(Instant, bool)>> = Mutex::new(VecDeque::new());
+
+fn mark(score: bool) {
+    let mut marks = lock(&MARKS);
+    marks.push_back((Instant::now(), score));
+    if marks.len() > 2000 {
+        marks.pop_front();
+    }
+}
+
+/// Where those moments are in a video made of these pieces, which begins `from` into the first.
+fn marks_in(pieces: &[Piece], from: i64, marks: &[(Instant, bool)]) -> Vec<notes::Mark> {
+    let mut out = Vec::new();
+    let mut before = -from;
+    for p in pieces {
+        let nanos = |m: &Instant| m.checked_duration_since(p.began).map(|d| (d.as_nanos() / 100) as i64);
+        out.extend(marks.iter().filter_map(|(m, score)| nanos(m).filter(|t| *t < p.length && before + t >= 0).map(|t| notes::Mark { at: before + t, score: *score })));
+        before += p.length;
+    }
+    out
 }
 
 /// A piece being written.
 struct Open {
     id: u64,
-    path: PathBuf,
+    files: Arc<Scrap>,
     writer: video::Writer,
     began: Instant,
     frames: i64,
+}
+
+/// The next piece, with its file being made ready.
+struct Next {
+    id: u64,
+    files: Arc<Scrap>,
+    making: JoinHandle<windows::core::Result<video::Writer>>,
 }
 
 /// Everything open while a game is being recorded.
 struct Rec {
     screen: video::Screen,
     shape: video::Shape,
-    /// Listening to the PC's sound, and to the microphone.
-    listeners: [Option<audio::Listener>; 2],
-    /// Sound that has arrived and not been written yet, for each.
-    waiting: [Vec<audio::Chunk>; 2],
+    /// Listening to the PC's sound and to the microphone, and what has been heard.
+    sounds: Vec<(audio::Listener, tape::Tape)>,
     open: Option<Open>,
+    next: Option<Next>,
+    /// When the piece closed last was over: the next one carries on from there.
+    ended: Option<Instant>,
+}
+
+impl Rec {
+    /// Keeps the sound that has arrived.
+    fn hear(&mut self) {
+        for (listener, tape) in &mut self.sounds {
+            listener.chunks.try_iter().for_each(|c| tape.put(&c));
+        }
+    }
+}
+
+/// A video being put together from pieces, away from the recording so none of that is missed.
+struct Job {
+    made: JoinHandle<windows::core::Result<PathBuf>>,
+    long: bool,
+    beep: bool,
+}
+
+/// The least a clip holds. Asked for sooner than this, it is saved once there is this much:
+/// a clip saved as the recording begins would otherwise hold a single picture.
+const LEAST: i64 = 3 * SECOND;
+
+/// What to do about a clip that was asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Answer {
+    Save,
+    /// Recording has only just begun: a little longer.
+    Wait,
+    /// Nothing has been recorded, and nothing is being.
+    Nothing,
+}
+
+/// `ready` is how much is recorded; `front`, whether the game is in front and so being recorded;
+/// `waited`, how long ago the clip was asked for.
+fn answer(ready: i64, front: bool, waited: Duration) -> Answer {
+    match (ready, front) {
+        (r, _) if r >= LEAST => Answer::Save,
+        (_, true) if waited < Duration::from_secs(8) => Answer::Wait,
+        // The game was left, or won't be recorded: what there is, if it is worth having.
+        (r, _) if r >= SECOND / 2 => Answer::Save,
+        _ => Answer::Nothing,
+    }
 }
 
 struct Recorder {
@@ -267,54 +396,70 @@ struct Recorder {
     /// The first piece of the long recording, while one is being made.
     long_from: Option<(u64, Instant)>,
     rec: Option<Rec>,
+    /// What the pieces there are were recorded as: ones of another shape can't be joined to them.
+    shape: Option<(video::Shape, usize)>,
+    jobs: Vec<Job>,
+    /// How many times in a row recording broke off.
+    broke: u32,
     state: State,
 }
 
 impl Recorder {
-    fn open(&mut self, cfg: &ClipsCfg) -> windows::core::Result<()> {
+    fn new(tmp: PathBuf) -> Self {
+        Self { tmp, pieces: VecDeque::new(), next_id: 0, long_from: None, rec: None, shape: None, jobs: Vec::new(), broke: 0, state: State::default() }
+    }
+
+    fn open(&mut self, cfg: &ClipsCfg, game: &str) -> windows::core::Result<()> {
         let screen = video::Screen::open(screen_in_front())?;
         let to = video::fit(screen.w, screen.h, cfg.max_height);
         let fps = if cfg.fps <= 30 { 30 } else { 60 };
-        let mut listeners = [cfg.sound.then(|| audio::Listener::start(false)), cfg.mic.then(|| audio::Listener::start(true))];
-        let mut waiting = [Vec::new(), Vec::new()];
-        let mut rates = [None, None];
-        for i in 0..2 {
-            // The first sound to arrive says how many samples a second there are. With none
-            // (no speakers, no microphone) that track is left out.
-            rates[i] = listeners[i].as_ref().and_then(|l| l.chunks.recv_timeout(Duration::from_millis(700)).ok()).map(|c| {
-                let rate = c.rate;
-                waiting[i].push(c);
-                rate
-            });
-            if rates[i].is_none() {
-                listeners[i] = None;
+        let origin = Instant::now();
+        let mut sounds = Vec::new();
+        for (wanted, mic) in [(cfg.sound, false), (cfg.mic, true)] {
+            if wanted {
+                sounds.push((audio::Listener::start(mic), tape::Tape::new(origin)));
             }
         }
-        let shape = video::Shape { from: (screen.w, screen.h), to, fps, bits_per_second: bit_rate(cfg.quality, to, fps), sound_rate: rates[0], mic_rate: rates[1] };
-        self.rec = Some(Rec { screen, shape, listeners, waiting, open: None });
+        let shape = video::Shape { from: (screen.w, screen.h), to, fps, bits_per_second: bit_rate(cfg.quality, to, fps) };
+        if self.shape.is_some_and(|s| s != (shape, sounds.len())) {
+            // The screen's size changed: what there is of a long recording is saved, and a new one begun.
+            if self.long_from.is_some() {
+                self.end_long(cfg, game);
+                self.long_from = Some((self.next_id, Instant::now()));
+            }
+            self.pieces.clear();
+        }
+        self.shape = Some((shape, sounds.len()));
+        self.rec = Some(Rec { screen, shape, sounds, open: None, next: None, ended: None });
         Ok(())
     }
 
-    /// Closes the piece being written and keeps it.
+    /// Closes the piece being written and keeps it. Closing a file takes a moment, so that is
+    /// done on the side and the next piece's pictures aren't missed.
     fn close_piece(&mut self) {
-        let Some(open) = self.rec.as_mut().and_then(|r| r.open.take()) else { return };
-        let fps = self.rec.as_ref().map_or(60, |r| r.shape.fps) as i64;
-        if open.frames > 0 && open.writer.finish().is_ok() {
-            self.pieces.push_back(Piece { id: open.id, path: open.path, length: open.frames * SECOND / fps });
-        } else {
-            let _ = std::fs::remove_file(&open.path);
-        }
+        let Some(rec) = self.rec.as_mut() else { return };
+        rec.hear();
+        let Some(open) = rec.open.take().filter(|o| o.frames > 0) else { return };
+        let length = open.frames * SECOND / rec.shape.fps as i64;
+        rec.ended = Some(open.began + Duration::from_nanos(length as u64 * 100));
+        let (writer, files) = (open.writer, open.files.clone());
+        let _ = std::thread::Builder::new().name("padloom-clip-close".into()).spawn(move || files.close(writer.finish().is_ok()));
+        self.pieces.push_back(Piece { id: open.id, files: open.files, began: open.began, length });
     }
 
     /// Stops recording: the screen and the sound are let go of. Pieces already made are kept.
     fn close(&mut self) {
+        if self.rec.is_none() {
+            return;
+        }
         self.close_piece();
-        self.rec = None;
-    }
-
-    fn forget_pieces(&mut self) {
-        for p in self.pieces.drain(..) {
-            let _ = std::fs::remove_file(p.path);
+        // The last of the sound is still on its way.
+        std::thread::sleep(Duration::from_millis(40));
+        if let Some(mut rec) = self.rec.take() {
+            rec.hear();
+            if let Some(next) = rec.next.take() {
+                drop(next.making.join());
+            }
         }
     }
 
@@ -328,7 +473,6 @@ impl Recorder {
         while self.pieces.len() > 1 && have - self.pieces[0].length >= keep {
             if let Some(p) = self.pieces.pop_front() {
                 have -= p.length;
-                let _ = std::fs::remove_file(p.path);
             }
         }
     }
@@ -338,27 +482,52 @@ impl Recorder {
         self.pieces.iter().map(|p| p.length).sum::<i64>() + open
     }
 
-    /// Joins pieces into a video in the clips folder.
-    fn write_out(&mut self, parts: Vec<join::Part>, game: &str, what: &str, beep: bool) {
-        if parts.is_empty() {
+    /// Joins pieces into a video in the clips folder, in the background.
+    fn write_out(&mut self, pieces: Vec<Piece>, from: i64, game: &str, long: bool, beep: bool) {
+        if pieces.is_empty() {
             return;
         }
         let dir = folder();
         let _ = std::fs::create_dir_all(&dir);
-        let out = dir.join(format!("{} {}{what}.mp4", file_name(game), stamp()));
-        match join::join(&parts, &out) {
-            Ok(_) => {
-                self.state.saved = Some((out, Instant::now()));
-                self.state.changes += 1;
-                self.state.trouble = None;
-                crate::toast::show(if what.is_empty() { "Clip saved" } else { "Recording saved" });
-                if beep {
-                    unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0) };
-                }
-            }
-            Err(e) => {
+        let out = dir.join(format!("{} {}{}.mp4", file_name(game), stamp(), if long { " recording" } else { "" }));
+        let made = std::thread::Builder::new().name("padloom-clip-save".into()).spawn(move || {
+            // The last of the sound arrives a moment after it was heard.
+            std::thread::sleep(Duration::from_millis(80));
+            let length = put_together(&pieces, from, &out).inspect_err(|_| {
                 let _ = std::fs::remove_file(&out);
-                self.state.trouble = Some(tf!("The clip could not be saved: {}", e.message()));
+            })?;
+            // A clip begins at a picture a video can start from, a little before it was asked to.
+            let whole: i64 = pieces.iter().map(|p| p.length).sum();
+            let marks = marks_in(&pieces, (whole - length).clamp(0, from), Vec::from(lock(&MARKS).clone()).as_slice());
+            if !marks.is_empty() {
+                notes::change(&out, |a| a.marks = marks);
+            }
+            Ok(out)
+        });
+        self.jobs.extend(made.ok().map(|made| Job { made, long, beep }));
+    }
+
+    /// Hears what came of the videos being put together. `wait` waits for them all.
+    fn finish_jobs(&mut self, wait: bool) {
+        for i in (0..self.jobs.len()).rev() {
+            if !wait && !self.jobs[i].made.is_finished() {
+                continue;
+            }
+            let Job { made, long, beep } = self.jobs.remove(i);
+            match made.join().unwrap_or_else(|_| Err(windows::core::Error::empty())) {
+                Ok(out) => {
+                    self.state.saved = Some((out, Instant::now()));
+                    self.state.changes += 1;
+                    self.state.trouble = None;
+                    crate::toast::show(if long { "Recording saved" } else { "Clip saved" });
+                    if beep {
+                        unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0) };
+                    }
+                }
+                Err(e) => {
+                    self.state.trouble = Some(tf!("The clip could not be saved: {}", e.message()));
+                    crate::toast::show("The clip could not be saved");
+                }
             }
         }
     }
@@ -367,36 +536,61 @@ impl Recorder {
         self.close_piece();
         let lengths: Vec<i64> = self.pieces.iter().map(|p| p.length).collect();
         let (first, into) = last_stretch(&lengths, cfg.seconds as i64 * SECOND);
-        let parts = self.pieces.iter().enumerate().skip(first).map(|(i, p)| join::Part { path: p.path.clone(), from: if i == first { into } else { 0 }, to: i64::MAX }).collect();
-        self.write_out(parts, game, "", cfg.beep);
+        let pieces = self.pieces.iter().skip(first).cloned().collect();
+        self.write_out(pieces, into, game, false, cfg.beep);
     }
 
     fn end_long(&mut self, cfg: &ClipsCfg, game: &str) {
         let Some((from, _)) = self.long_from.take() else { return };
         self.close_piece();
-        let parts = self.pieces.iter().filter(|p| p.id >= from).map(|p| join::Part::whole(p.path.clone())).collect();
-        self.write_out(parts, game, " recording", cfg.beep);
+        let pieces = self.pieces.iter().filter(|p| p.id >= from).cloned().collect();
+        self.write_out(pieces, 0, game, true, cfg.beep);
+    }
+
+    /// Names the next piece and has its file made ready.
+    fn prepare(&mut self) {
+        let (id, tmp) = (self.next_id, self.tmp.clone());
+        let Some(rec) = self.rec.as_mut() else { return };
+        let files = Arc::new(Scrap::new(&tmp, id, rec.sounds.len()));
+        let (card, shape, to) = (rec.screen.card(), rec.shape, files.video.clone());
+        if let Ok(making) = std::thread::Builder::new().name("padloom-clip-next".into()).spawn(move || video::Writer::create(&to, &card, shape)) {
+            rec.next = Some(Next { id, files, making });
+            self.next_id += 1;
+        }
     }
 
     /// One frame's worth of recording: waits for its moment, then writes the picture and any sound.
     fn frame(&mut self) -> windows::core::Result<()> {
-        let id = self.next_id;
-        let tmp = self.tmp.clone();
-        let Some(rec) = self.rec.as_mut() else { return Ok(()) };
-        if rec.open.as_ref().is_some_and(|o| o.began.elapsed() >= PIECE) {
+        if self.rec.as_ref().is_some_and(|r| r.open.as_ref().is_some_and(|o| o.began.elapsed() >= PIECE)) {
             self.close_piece();
         }
-        let Some(rec) = self.rec.as_mut() else { return Ok(()) };
-        if rec.open.is_none() {
-            let path = tmp.join(format!("{id}.mp4"));
-            let writer = video::Writer::create(&path, &rec.screen, rec.shape)?;
-            rec.open = Some(Open { id, path, writer, began: Instant::now(), frames: 0 });
-            self.next_id += 1;
+        let (opening, preparing) = match &self.rec {
+            // Making a file ready takes a few pictures' time, so the next one is made well ahead.
+            Some(r) => (r.open.is_none(), r.next.is_none() && r.open.as_ref().is_none_or(|o| o.began.elapsed() >= PIECE / 8)),
+            None => return Ok(()),
+        };
+        if preparing {
+            self.prepare();
         }
-        let shape = rec.shape;
-        let step = SECOND / shape.fps as i64;
+        let Some(rec) = self.rec.as_mut() else { return Ok(()) };
+        if opening {
+            let Some(Next { id, files, making }) = rec.next.take() else { return Err(windows::core::Error::empty()) };
+            let writer = making.join().unwrap_or_else(|_| Err(windows::core::Error::empty()))?;
+            // The sound runs on from one piece to the next, so their times must too.
+            let now = Instant::now();
+            let began = rec.ended.take().filter(|e| now.saturating_duration_since(*e) < Duration::from_millis(250)).unwrap_or(now);
+            for ((_, tape), path) in rec.sounds.iter_mut().zip(&files.sounds) {
+                let first = tape.at(began);
+                let _ = tape.turn(path, first);
+            }
+            rec.open = Some(Open { id, files, writer, began, frames: 0 });
+        }
+        let fps = rec.shape.fps as i64;
+        let step = SECOND / fps;
         let Some(open) = rec.open.as_mut() else { return Ok(()) };
-        let due = open.began + Duration::from_nanos((open.frames + 1) as u64 * 1_000_000_000 / shape.fps as u64);
+        // The next picture's own moment. Waiting for the one after it, as this once did, left
+        // out one in every few.
+        let due = open.began + Duration::from_nanos(open.frames as u64 * 1_000_000_000 / fps as u64);
         rec.screen.look(due.saturating_duration_since(Instant::now()).as_millis() as u32)?;
         let now = Instant::now();
         if now < due {
@@ -404,27 +598,23 @@ impl Recorder {
         }
         if rec.screen.has_picture() {
             // Frames are numbered by the clock, so a slow moment leaves a gap and not a drift.
-            let n = (open.began.elapsed().as_nanos() as i64 * shape.fps as i64 / 1_000_000_000).max(open.frames);
+            // The first is always the piece's beginning.
+            let n = if open.frames == 0 { 0 } else { (open.began.elapsed().as_nanos() as i64 * fps / 1_000_000_000).max(open.frames) };
             open.writer.picture(&rec.screen, n * step, step)?;
             open.frames = n + 1;
         }
-        for (track, rate) in [shape.sound_rate, shape.mic_rate].into_iter().enumerate() {
-            if let Some(l) = &rec.listeners[track] {
-                rec.waiting[track].extend(l.chunks.try_iter());
-            }
-            for c in rec.waiting[track].drain(..) {
-                if Some(c.rate) != rate {
-                    continue;
-                }
-                // Sound from before this piece began belongs to the piece before, or to nothing.
-                let early = open.began.saturating_duration_since(c.when);
-                let skip = ((early.as_nanos() as u64 * c.rate as u64 / 1_000_000_000) as usize * 2).min(c.pcm.len());
-                let at = c.when.saturating_duration_since(open.began).as_nanos() as i64 / 100;
-                open.writer.sound(track, &c.pcm[skip..], c.rate, at)?;
-            }
-        }
+        rec.hear();
         Ok(())
     }
+}
+
+/// Joins pieces into one video that begins `from` into the first of them.
+fn put_together(pieces: &[Piece], from: i64, out: &Path) -> windows::core::Result<i64> {
+    video::start_media()?;
+    let good: Vec<(usize, &Piece)> = pieces.iter().enumerate().filter(|(_, p)| p.files.settled()).collect();
+    let videos: Vec<join::Part> = good.iter().map(|(i, p)| join::Part { path: p.files.video.clone(), from: if *i == 0 { from } else { 0 }, to: i64::MAX }).collect();
+    let sounds: Vec<Vec<PathBuf>> = good.iter().map(|(_, p)| p.files.sounds.clone()).collect();
+    join::join_with_sound(&videos, &sounds, out)
 }
 
 fn run() {
@@ -432,7 +622,9 @@ fn run() {
     // Pieces left by a run that was cut short.
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::create_dir_all(&tmp);
-    let mut r = Recorder { tmp, pieces: VecDeque::new(), next_id: 0, long_from: None, rec: None, state: State::default() };
+    let mut r = Recorder::new(tmp);
+    // Waits as short as a picture need a finer clock than Windows keeps by itself.
+    unsafe { windows::Win32::Media::timeBeginPeriod(1) };
     if let Err(e) = video::start_media() {
         r.state.trouble = Some(tf!("Windows' video parts could not be started: {}", e.message()));
         *lock(&STATE) = Some(r.state);
@@ -442,6 +634,8 @@ fn run() {
     let (mut game, mut front): (Option<String>, bool) = (None, false);
     let mut was: Option<ClipsCfg> = None;
     let mut told = Instant::now();
+    // When a clip was asked for that hasn't been saved yet.
+    let mut asked: Option<Instant> = None;
     loop {
         let want = lock(&WANT).clone();
         if checked.elapsed() >= Duration::from_millis(500) {
@@ -458,48 +652,76 @@ fn run() {
         if let (Some(a), Some(b)) = (&was, &want) {
             if !same(a, b) && r.long_from.is_none() {
                 r.close();
-                r.forget_pieces();
+                r.pieces.clear();
             }
         }
+        r.finish_jobs(false);
         let name = game.clone().unwrap_or_else(|| "Clip".into());
         // The game was closed, or clips switched off: a long recording ends there, and the rest goes.
         if game.is_none() && (r.rec.is_some() || !r.pieces.is_empty()) {
             let cfg = want.clone().or(was.clone()).unwrap_or_default();
             r.close();
             r.end_long(&cfg, r.state.game.clone().as_deref().unwrap_or("Clip"));
-            r.forget_pieces();
+            r.pieces.clear();
         }
         was = want.clone().or(was);
         r.state.game = game.clone().or(r.state.game.take().filter(|_| false));
-        let save = SAVE.swap(false, Ordering::AcqRel);
+        if SAVE.swap(false, Ordering::AcqRel) {
+            asked = Some(asked.unwrap_or_else(Instant::now));
+        }
         let long = LONG.swap(false, Ordering::AcqRel);
         match (&want, game.is_some()) {
             (Some(cfg), true) => {
-                if save {
-                    r.save_clip(cfg, &name);
+                if let Some(since) = asked {
+                    match answer(r.ready(), front, since.elapsed()) {
+                        Answer::Save => {
+                            asked = None;
+                            // In a recording in full, the moment is marked too.
+                            if r.long_from.is_some() {
+                                mark(false);
+                            }
+                            r.save_clip(cfg, &name);
+                        }
+                        Answer::Wait => {}
+                        Answer::Nothing => {
+                            asked = None;
+                            crate::toast::show("Nothing to clip yet: go to your game first");
+                        }
+                    }
                 }
                 if long {
                     if r.long_from.is_some() {
                         r.end_long(cfg, &name);
                     } else {
                         r.close_piece();
-                        r.long_from = Some((r.next_id, Instant::now()));
+                        let first = r.rec.as_ref().and_then(|x| x.next.as_ref()).map_or(r.next_id, |n| n.id);
+                        r.long_from = Some((first, Instant::now()));
                         crate::toast::show("Recording in full");
                     }
                 }
                 if front {
                     if r.rec.is_none() {
-                        if let Err(e) = r.open(cfg) {
+                        if let Err(e) = r.open(cfg, &name) {
                             r.state.trouble = Some(tf!("The screen could not be recorded: {}", e.message()));
                             std::thread::sleep(Duration::from_secs(1));
                         }
                     }
                     if r.rec.is_some() {
                         match r.frame() {
-                            Ok(()) => r.state.trouble = None,
-                            // The screen changed under it (a new size, full screen on or off): open it again.
-                            Err(_) => {
+                            Ok(()) => {
+                                if r.rec.as_ref().and_then(|x| x.open.as_ref()).is_some_and(|o| o.frames > 60) {
+                                    r.broke = 0;
+                                    r.state.trouble = None;
+                                }
+                            }
+                            // The screen changed under it (a new size, full screen on or off): open
+                            // it again. If that goes on, say so rather than look as if it records.
+                            Err(e) => {
                                 r.close();
+                                r.broke += 1;
+                                if r.broke >= 4 {
+                                    r.state.trouble = Some(tf!("The screen could not be recorded: {}", e.message()));
+                                }
                                 std::thread::sleep(Duration::from_millis(300));
                             }
                         }
@@ -514,11 +736,15 @@ fn run() {
                 r.state.ready = (r.ready() as f32 / SECOND as f32).min(if r.long_from.is_some() { f32::MAX } else { cfg.seconds as f32 });
             }
             (Some(_), false) => {
+                if asked.take().is_some() {
+                    crate::toast::show("No game is running to clip");
+                }
                 r.state.doing = Doing::NoGame;
                 r.state.ready = 0.0;
                 std::thread::sleep(Duration::from_millis(300));
             }
             (None, _) => {
+                asked = None;
                 r.state.doing = Doing::Off;
                 r.state.ready = 0.0;
                 std::thread::sleep(Duration::from_millis(300));
@@ -539,29 +765,27 @@ pub fn test_record(secs: f32, out: &Path) -> String {
         video::start_media()?;
         let tmp = out.with_extension("pieces");
         let _ = std::fs::create_dir_all(&tmp);
-        let mut r = Recorder { tmp: tmp.clone(), pieces: VecDeque::new(), next_id: 0, long_from: None, rec: None, state: State::default() };
+        let mut r = Recorder::new(tmp.clone());
         let knob = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok());
         let cfg = ClipsCfg { enabled: true, seconds: (secs * 0.75) as u32, max_height: knob("PADLOOM_CLIP_H").unwrap_or(1080), mic: std::env::var("PADLOOM_CLIP_MIC").is_ok(), fps: knob("PADLOOM_CLIP_FPS").unwrap_or(60), ..Default::default() };
-        r.open(&cfg)?;
+        r.open(&cfg, "test")?;
         let shape = r.rec.as_ref().map(|x| x.shape);
         let began = Instant::now();
         while began.elapsed().as_secs_f32() < secs {
             r.frame()?;
         }
-        r.close_piece();
+        r.close();
         let lengths: Vec<i64> = r.pieces.iter().map(|p| p.length).collect();
         let (first, into) = last_stretch(&lengths, cfg.seconds as i64 * SECOND);
-        let parts: Vec<join::Part> = r.pieces.iter().enumerate().skip(first).map(|(i, p)| join::Part { path: p.path.clone(), from: if i == first { into } else { 0 }, to: i64::MAX }).collect();
+        let parts: Vec<Piece> = r.pieces.iter().skip(first).cloned().collect();
         let t = Instant::now();
-        let length = join::join(&parts, out)?;
+        let length = put_together(&parts, into, out)?;
         let mut said = format!("{shape:?}\npieces {lengths:?}, from piece {first} at {into}\njoined: {} in {:?}, {:?}, {} bytes\n", join::clock(length), t.elapsed(), join::info(out)?, std::fs::metadata(out).map(|m| m.len()).unwrap_or(0));
         let (w, h, rgba) = join::picture(out, length * 3 / 4)?;
         said += &format!("picture {w}x{h} saved: {}", image::RgbaImage::from_raw(w as u32, h as u32, rgba).is_some_and(|i| i.save(out.with_extension("png")).is_ok()));
-        r.rec = None;
-        if std::env::var("PADLOOM_CLIP_KEEP").is_err() {
-            r.forget_pieces();
-            let _ = std::fs::remove_dir_all(tmp);
-        }
+        drop((r, parts));
+        // Only once it is empty.
+        let _ = std::fs::remove_dir(tmp);
         Ok(said)
     };
     run().unwrap_or_else(|e| format!("failed: {e}"))
@@ -587,6 +811,33 @@ mod tests {
         // Less recorded than asked for: all of it.
         assert_eq!(last_stretch(&[4 * s, 2 * s], 30 * s), (0, 0));
         assert_eq!(last_stretch(&[], 30 * s), (0, 0));
+    }
+
+    #[test]
+    fn moments_are_found_again_in_the_clip() {
+        let t = Instant::now();
+        let after = |s: f32| t + Duration::from_secs_f32(s);
+        let piece = |n: u64| Piece { id: n, files: Arc::new(Scrap::new(&std::env::temp_dir().join("Padloom-none"), n, 0)), began: after(4.0 * n as f32), length: 4 * SECOND };
+        let marks = [(after(0.5), true), (after(1.5), true), (after(5.0), false), (after(9.0), true)];
+        // A clip that begins a second into the first piece, of two pieces.
+        let found = marks_in(&[piece(0), piece(1)], SECOND, &marks);
+        let near = |a: i64, b: f32| (a - (b * SECOND as f32) as i64).abs() < 10;
+        assert!(found.len() == 2 && near(found[0].at, 0.5) && found[0].score && near(found[1].at, 4.0) && !found[1].score, "{found:?}");
+    }
+
+    #[test]
+    fn a_clip_asked_for_too_soon_waits_for_something_to_hold() {
+        let now = Duration::ZERO;
+        // The recording has only just begun: one picture is no clip.
+        assert_eq!(answer(SECOND / 60, true, now), Answer::Wait);
+        assert_eq!(answer(0, true, now), Answer::Wait);
+        assert_eq!(answer(LEAST, true, now), Answer::Save);
+        assert_eq!(answer(30 * SECOND, false, now), Answer::Save);
+        // The game was left meanwhile: a second is worth keeping, a picture isn't.
+        assert_eq!(answer(SECOND, false, now), Answer::Save);
+        assert_eq!(answer(SECOND / 60, false, now), Answer::Nothing);
+        // It doesn't wait for ever where the screen can't be recorded.
+        assert_eq!(answer(0, true, Duration::from_secs(9)), Answer::Nothing);
     }
 
     #[test]

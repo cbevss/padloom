@@ -7,6 +7,7 @@ use super::tracker_look::*;
 use super::tracker_page::{best_queue, encounters_path, waiting, PLATFORMS};
 use super::App;
 use crate::model::{Config, Player, TrackerCfg};
+use crate::tracker::Answer;
 use crate::{avatars, tracker};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Order, Rect, Rounding, Sense, Stroke};
 use serde_json::Value;
@@ -58,13 +59,18 @@ pub(super) enum Found {
 }
 
 /// The box that finds a player: the platform at its left, which drops down to the others, the
-/// name, and under it the players looked at lately or the ones stats.cc found.
+/// name, and under it the players looked at lately or, once a few letters are typed, the ones
+/// stats.cc finds by them.
 #[derive(Default)]
 pub(super) struct Finder {
     pub query: String,
     pub platform: usize,
-    /// What stats.cc was last asked for: which platform, and how the name starts.
+    /// What stats.cc was last asked for: which platform, and a part of the name.
     pub asked: Option<(usize, String)>,
+    /// The last of those that was answered, whose players stay up while the next is asked.
+    listed: Option<(usize, String)>,
+    /// When a letter was last typed.
+    typed_at: f64,
     pub open: bool,
     pub platforms: bool,
     /// It was just brought up, and wants what is typed.
@@ -73,7 +79,27 @@ pub(super) struct Finder {
 
 /// How little of a name is worth asking for: a letter or two would match half the game.
 const LEAST: usize = 3;
+/// The most players stats.cc names for one search.
+const MOST: usize = 10;
+/// How long the typing has to stop for before it is asked, in seconds, so a name typed in one
+/// go is one look-up and not one for every letter.
+const PAUSE: f64 = 0.35;
 const TALL: f32 = 42.0;
+
+/// Where the relay finds players by a part of their name. How it is written doesn't matter.
+fn search_path(platform: usize, part: &str) -> String {
+    format!("/search?platform={}&username={}", PLATFORMS[platform.min(2)].0, part.to_lowercase().replace(' ', "%20"))
+}
+
+fn fits(username: &str, part: &str) -> bool {
+    username.to_lowercase().contains(&part.to_lowercase())
+}
+
+/// Whether the `hits` players found by one part of a name hold everyone a longer part would
+/// find, which they do when nobody was left out. Then there is nothing more to ask.
+fn holds(part: &str, hits: usize, longer: &str) -> bool {
+    hits < MOST && fits(longer, part)
+}
 
 /// The box a list drops down in.
 fn sheet() -> egui::Frame {
@@ -199,7 +225,6 @@ impl Finder {
             }
             if wipe.clicked() {
                 self.query.clear();
-                self.asked = None;
                 self.focus = true;
             }
         }
@@ -210,10 +235,23 @@ impl Finder {
         if typed.gained_focus() || typed.clicked() {
             self.open = true;
         }
+        let now = ctx.input(|i| i.time);
+        if typed.changed() {
+            self.typed_at = now;
+            self.open = true;
+        }
         let name = tracker::clean_name(&self.query);
-        let answered = self.asked.as_ref().is_some_and(|(p, n)| *p == self.platform && *n == name);
         let enter = typed.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-        let mut ask = enter && !answered && name.len() >= LEAST;
+        if name.len() < LEAST {
+            (self.asked, self.listed) = (None, None);
+        } else if self.open && !self.settled(&name) {
+            let left = PAUSE - (now - self.typed_at);
+            if enter || left <= 0.0 {
+                self.asked = Some((self.platform, name.clone()));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        }
 
         // What drops down under it.
         let mut found = None;
@@ -223,15 +261,14 @@ impl Finder {
                     dress(ui);
                     ui.set_width(field.width() - 12.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if answered { self.answers(ui, &ctx, config, cfg, what, not, &name, enter) } else { self.lately(ui, config, cfg, what, not, &name, &mut ask) }
+                    if name.len() >= LEAST { self.answers(ui, &ctx, config, cfg, what, not, &name, enter) } else { self.lately(ui, config, cfg, what, not, &name) }
                 })
                 .inner
             });
             mine.push(shown.response.rect);
             found = shown.inner;
         }
-        if ask {
-            self.asked = Some((self.platform, name));
+        if enter && found.is_none() {
             // The keyboard stays with the box: another Enter opens the first one found.
             typed.request_focus();
         }
@@ -243,25 +280,25 @@ impl Finder {
         found
     }
 
-    /// Before stats.cc is asked: the players looked at lately whose names fit what is typed.
-    #[allow(clippy::too_many_arguments)]
-    fn lately(&mut self, ui: &mut egui::Ui, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, name: &str, ask: &mut bool) -> Option<Found> {
+    /// Whether stats.cc has been asked for what is typed, or for a part of it that holds it.
+    fn settled(&self, name: &str) -> bool {
+        self.asked.as_ref().is_some_and(|(platform, part)| {
+            let hits = || tracker::kept(&search_path(*platform, part)).and_then(|v| v.as_array().map(Vec::len));
+            *platform == self.platform && (part.eq_ignore_ascii_case(name) || hits().is_some_and(|n| holds(part, n, name)))
+        })
+    }
+
+    /// Before there are players to list: those looked at lately whose names fit what is typed.
+    fn lately(&mut self, ui: &mut egui::Ui, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, name: &str) -> Option<Found> {
         let mut found = None;
-        if name.len() >= LEAST {
-            let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-            ui.painter().rect_filled(r, Rounding::same(8.0), if response.hovered() { pal().accent_dim } else { pal().card_hi });
-            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, tf!("Search stats.cc for \u{201C}{name}\u{201D}"), FontId::new(13.5, semibold()), ink());
-            ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, "Enter", FontId::proportional(12.0), faint());
-            *ask |= response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-        }
         let me = cfg.me();
-        let fits = |p: &&Player| not.is_none_or(|n| !n.is(p)) && p.username.to_lowercase().contains(&name.to_lowercase());
+        let fitting = |p: &&Player| not.is_none_or(|n| !n.is(p)) && fits(&p.username, name);
         // To compare a third player with, you come first.
-        let list: Vec<Player> = me.iter().filter(|_| what == For::Against).chain(cfg.recent.iter()).filter(fits).cloned().collect();
+        let list: Vec<Player> = me.iter().filter(|_| what == For::Against).chain(cfg.recent.iter()).filter(fitting).cloned().collect();
         if list.is_empty() {
             if name.len() < LEAST {
                 ui.add_space(4.0);
-                egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| note(ui, "Type a name, or the start of it, and press Enter.", muted()));
+                egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| note(ui, "Type at least 3 letters of a name.", muted()));
             }
             return None;
         }
@@ -293,18 +330,28 @@ impl Finder {
         found
     }
 
-    /// The players stats.cc found.
+    /// The players stats.cc finds by what is typed. Until its answer is in, the ones already
+    /// here that still fit stay up.
     #[allow(clippy::too_many_arguments)]
-    fn answers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, cfg: &TrackerCfg, what: For, not: Option<&Player>, name: &str, enter: bool) -> Option<Found> {
+    fn answers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, name: &str, enter: bool) -> Option<Found> {
         let platform = PLATFORMS[self.platform.min(2)].0;
-        let answer = tracker::get(ctx, &format!("/search?platform={platform}&username={}", name.replace(' ', "%20")));
+        let answer = self.asked.as_ref().map_or(Answer::Loading, |(p, part)| tracker::get(ctx, &search_path(*p, part)));
+        if answer.ready().is_some() {
+            self.listed = self.asked.clone();
+        }
+        let done = answer.ready().is_some() && self.settled(name);
+        let from = self.listed.as_ref().filter(|(p, _)| *p == self.platform);
+        let shown = from.and_then(|(p, part)| tracker::kept(&search_path(*p, part)));
+        // Asked for exactly this, all of them count, whatever stats.cc went by.
+        let whole = from.is_some_and(|(_, part)| part.eq_ignore_ascii_case(name));
+        let players: Vec<(Player, &Value)> = shown.as_deref().and_then(Value::as_array).into_iter().flatten().filter_map(|hit| tracker::player_of(&hit["profile"]).map(|p| (p, &hit["profile"]))).filter(|(p, _)| (whole || fits(&p.username, name)) && not.is_none_or(|n| !n.is(p))).collect();
+        if !done && (players.is_empty() || matches!(answer, Answer::Problem(_))) {
+            let state = if matches!(answer, Answer::Problem(_)) { &answer } else { &Answer::Loading };
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 8.0)).show(ui, |ui| waiting(ui, state));
+            return self.lately(ui, config, cfg, what, not, name);
+        }
         let mut found = None;
-        let Some(list) = answer.ready().and_then(Value::as_array) else {
-            egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 8.0)).show(ui, |ui| waiting(ui, &answer));
-            return None;
-        };
         let me = cfg.me();
-        let players: Vec<(Player, &Value)> = list.iter().filter_map(|hit| tracker::player_of(&hit["profile"]).map(|p| (p, &hit["profile"]))).filter(|(p, _)| not.is_none_or(|n| !n.is(p))).collect();
         egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(420.0).show(ui, |ui| {
             for (p, profile) in &players {
                 let own = me.as_ref().is_some_and(|m| m.is(p));
@@ -318,14 +365,18 @@ impl Finder {
                 }
             }
         });
+        if !done {
+            return found;
+        }
+        let exact = players.iter().find(|(p, _)| p.username.eq_ignore_ascii_case(name));
         if enter {
-            found = players.first().map(|(p, _)| Found::This(p.clone()));
+            found = exact.or(players.first()).map(|(p, _)| Found::This(p.clone()));
         }
         // stats.cc may never have seen a player, and then goes and asks Ubisoft for the exact name.
-        if !players.iter().any(|(p, _)| p.username.eq_ignore_ascii_case(name)) {
+        if exact.is_none() {
             egui::Frame::none().inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 6.0, bottom: 6.0 }).show(ui, |ui| {
                 if players.is_empty() {
-                    note(ui, tf!("No player whose name starts with \u{201C}{name}\u{201D} on that platform."), muted());
+                    note(ui, tf!("No player with \u{201C}{name}\u{201D} in their name on that platform."), muted());
                     ui.add_space(4.0);
                 }
                 if quiet(ui, &tf!("Look up exactly \u{201C}{name}\u{201D}")).clicked() {
@@ -668,6 +719,18 @@ mod tests {
 
     fn player(wins: u32, matches: u32, kills: u32, deaths: u32, points: u32) -> Value {
         json!({ "ranked_season_records": { "s": { "rank": "v7-gold-iv", "rank_points": points } }, "season_mode_records": { "s": { "ranked-bomb": { "matches": matches, "wins": wins, "losses": matches - wins, "kills": kills, "deaths": deaths, "assists": 10, "headshots": kills / 2, "abandons": 0 } } } })
+    }
+
+    #[test]
+    fn a_short_list_answers_for_every_longer_name() {
+        // Three found by "kryq" are all there are, so "Kryqp" is among them. Ten may not be all.
+        assert!(holds("kryq", 3, "Kryqp") && holds("evs", 0, "cbevs9") && !holds("kry", MOST, "kryq"));
+        // Letters taken away or changed can find others.
+        assert!(!holds("kryqp", 1, "kryq") && !holds("kryqp", 1, "cbevs"));
+        assert_eq!(search_path(2, "Some Name"), "/search?platform=xbox&username=some%20name");
+        let finder = Finder { asked: Some((0, "Kryq".into())), ..Default::default() };
+        assert!(finder.settled("kryq") && !finder.settled("kryqp"));
+        assert!(!Finder { platform: 1, ..finder }.settled("kryq"));
     }
 
     #[test]

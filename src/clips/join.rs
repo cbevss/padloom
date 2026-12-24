@@ -55,6 +55,44 @@ pub fn info(path: &Path) -> Result<Info> {
     }
 }
 
+/// How many pictures a second a video was made at, as a fraction. What its file states is only
+/// an average, which a few missed pictures bring down; this goes by the time between them.
+pub fn beat(path: &Path) -> Result<(u32, u32)> {
+    unsafe {
+        let r = reader(path, false)?;
+        r.SetStreamSelection(ALL, false)?;
+        r.SetStreamSelection(VIDEO, true)?;
+        let mut times = Vec::new();
+        while times.len() < 240 {
+            let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
+            r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
+            if flags & ENDED != 0 {
+                break;
+            }
+            if sample.is_some() {
+                times.push(at);
+            }
+        }
+        Ok(beat_of(times))
+    }
+}
+
+fn beat_of(mut times: Vec<i64>) -> (u32, u32) {
+    times.sort_unstable();
+    let mut gaps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > SECOND / 500).collect();
+    gaps.sort_unstable();
+    // The shorter gaps are the ones with nothing missing.
+    let Some(gap) = gaps.get(gaps.len() / 4) else { return (60, 1) };
+    let fps = SECOND as f64 / *gap as f64;
+    const KNOWN: [(u32, u32); 11] = [(15, 1), (24_000, 1001), (24, 1), (25, 1), (30_000, 1001), (30, 1), (50, 1), (60_000, 1001), (60, 1), (120, 1), (144, 1)];
+    let of = |k: &(u32, u32)| k.0 as f64 / k.1 as f64;
+    let off = |k: &&(u32, u32)| (of(k) - fps).abs();
+    match KNOWN.iter().min_by(|a, b| off(a).total_cmp(&off(b))) {
+        Some(k) if off(&k) < fps * 0.02 => *k,
+        _ => ((fps.round() as u32).clamp(10, 240), 1),
+    }
+}
+
 /// The picture a video shows at (or just before) `at`: its width, height, and red, green,
 /// blue, alpha for each dot.
 pub fn picture(path: &Path, at: i64) -> Result<(usize, usize, Vec<u8>)> {
@@ -111,6 +149,7 @@ pub struct Part {
 }
 
 impl Part {
+    #[cfg(test)]
     pub fn whole(path: PathBuf) -> Self {
         Self { path, from: 0, to: i64::MAX }
     }
@@ -120,12 +159,24 @@ impl Part {
 /// A part can only begin at a picture the video can start from, so it begins at the last one
 /// at or before `from` (there is one every second). Gives the new video's length.
 pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
+    join_with_sound(parts, &[], out)
+}
+
+/// The same for pieces of a recording, whose sound is in files of plain samples beside each
+/// (see `tape`): it is compressed here, in one go from the first piece to the last.
+pub fn join_with_sound(parts: &[Part], sounds: &[Vec<PathBuf>], out: &Path) -> Result<i64> {
+    let samples = |t: i64| (t as f64 * super::audio::RATE as f64 / SECOND as f64).round() as i64;
+    let tracks = sounds.first().map_or(0, |s| s.len());
+    let mut heard = 0i64;
+    let mut pcm = vec![[0i16; 2]; 4800];
     unsafe {
+        let mut added: Vec<u32> = Vec::new();
         let mut writer: Option<(IMFSinkWriter, Vec<Option<u32>>)> = None;
         // Which streams hold pictures: a part is timed from its first picture.
         let mut pictures: Vec<bool> = Vec::new();
         let mut offset = 0i64;
-        for part in parts {
+        for (number, part) in parts.iter().enumerate() {
+            let tapes: Vec<Option<std::fs::File>> = (0..tracks).map(|t| sounds[number].get(t).and_then(|p| std::fs::File::open(p).ok())).collect();
             let r = reader(&part.path, false)?;
             // Windows reads only the first sound track unless asked for them all.
             r.SetStreamSelection(ALL, true)?;
@@ -139,6 +190,9 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
                     w.SetInputMediaType(stream, &kind, None)?;
                     map.push(Some(stream));
                     i += 1;
+                }
+                for _ in 0..tracks {
+                    added.push(super::save::add_sound(&w)?);
                 }
                 w.BeginWriting()?;
                 writer = Some((w, map));
@@ -161,6 +215,21 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
             let mut open = map.len();
             let mut done = vec![false; map.len()];
             let mut early: Vec<(u32, i64, IMFSample)> = Vec::new();
+            // Sound up to a moment of the new video, from the piece it belongs to.
+            let mut sound = |upto: i64, base: i64, heard: &mut i64| -> Result<()> {
+                while *heard < samples(upto) && !added.is_empty() {
+                    let n = (samples(upto) - *heard).min(4800) as usize;
+                    for (stream, tape) in added.iter().zip(&tapes) {
+                        match tape {
+                            Some(tape) => super::tape::read(tape, samples(base) + *heard - samples(offset), &mut pcm[..n]),
+                            None => pcm[..n].fill([0; 2]),
+                        }
+                        super::save::write_sound(w, *stream, &pcm[..n], *heard * SECOND / super::audio::RATE as i64)?;
+                    }
+                    *heard += n as i64;
+                }
+                Ok(())
+            };
             while open > 0 {
                 let (mut stream, mut flags, mut at, mut sample) = (0u32, 0u32, 0i64, None);
                 r.ReadSample(ANY, 0, Some(&mut stream), Some(&mut flags), Some(&mut at), Some(&mut sample))?;
@@ -210,27 +279,16 @@ pub fn join(parts: &[Part], out: &Path) -> Result<i64> {
                     let _ = sample.DeleteItem(&MFSampleExtension_DecodeTimestamp);
                     end = end.max(new + sample.GetSampleDuration().unwrap_or(0));
                     w.WriteSample(to, &sample)?;
+                    sound(new, base, &mut heard)?;
                 }
             }
+            sound(end, base.unwrap_or(0), &mut heard)?;
             offset = end.max(offset);
         }
         let Some((w, _)) = writer else { return Err(windows::core::Error::empty()) };
         w.Finalize()?;
         Ok(offset)
     }
-}
-
-/// Cuts a stretch out of a video to the exact picture: it begins with the picture that is on
-/// screen at `from` and ends just before `to`. A video can only begin at certain pictures, so
-/// for any other beginning the pictures are made again (the sound is copied as it is), which
-/// takes a few seconds. `told` hears how far along it is, from 0 to 1. Gives the new length.
-pub fn cut_exact(path: &Path, from: i64, to: i64, out: &Path, told: &dyn Fn(f32)) -> Result<i64> {
-    // The video made here states a length longer than what is in it, which players then show as
-    // an empty stretch at the end. Copying it once more writes the length afresh from what it holds.
-    let rough = out.with_extension("making.mp4");
-    let made = make_exact(path, from, to, &rough, None, told).and_then(|_| join(&[Part::whole(rough.clone())], out));
-    let _ = std::fs::remove_file(&rough);
-    made
 }
 
 /// How a video is made smaller: how many bits a second its pictures get, and how tall they
@@ -260,137 +318,20 @@ impl Smaller {
     }
 }
 
-/// Makes a copy of a whole video that is no bigger than `max_bytes`, for places that only take
-/// small files. The pictures are made again with fewer bits, and smaller where that is needed;
-/// the sound is copied. `told` hears how far along it is. Gives the size of the copy in bytes.
-pub fn shrink(path: &Path, out: &Path, max_bytes: u64, told: &dyn Fn(f32)) -> Result<u64> {
-    let about = info(path)?;
-    let rough = out.with_extension("making.mp4");
-    let mut how = Smaller::to_fit(about.length, about.sounds, max_bytes);
-    let mut size = 0;
-    // The encoder aims at a number of bits rather than promising it, so a first go that comes
-    // out too big is made once more with that much less.
-    for go in 0..2 {
-        let made = make_exact(path, 0, i64::MAX / 4, &rough, Some(how), &|at| told((go as f32 + at) / 2.0)).and_then(|_| join(&[Part::whole(rough.clone())], out));
-        let _ = std::fs::remove_file(&rough);
-        made?;
-        size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
-        if size <= max_bytes {
-            break;
-        }
-        how.bits = ((how.bits as f64 * max_bytes as f64 / size as f64 * 0.92) as u32).max(100_000);
-    }
-    told(1.0);
-    Ok(size)
-}
-
-fn make_exact(path: &Path, from: i64, to: i64, out: &Path, smaller: Option<Smaller>, told: &dyn Fn(f32)) -> Result<i64> {
-    unsafe {
-        // Making the pictures smaller is the reader's work, which it does only when asked to.
-        let r = if smaller.is_some() {
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 1)?;
-            let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
-            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?
-        } else {
-            reader(path, false)?
-        };
-        r.SetStreamSelection(ALL, true)?;
-        let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1)?;
-        let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
-        attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
-        let w = MFCreateSinkWriterFromURL(&HSTRING::from(out.as_os_str()), None, &attrs)?;
-        let length = u64::try_from(&r.GetPresentationAttribute(SOURCE, &MF_PD_DURATION)?).unwrap_or(0) as i64;
-        let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let mut map: Vec<u32> = Vec::new();
-        let mut pictures: Vec<bool> = Vec::new();
-        let mut i = 0;
-        while let Ok(kind) = r.GetNativeMediaType(i, 0) {
-            let picture = kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|g| g == MFMediaType_Video);
-            if picture {
-                // The pictures are opened up, to be made again from the one asked for.
-                let plain = MFCreateMediaType()?;
-                plain.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                plain.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-                let full = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                let size = smaller.map_or(full, |s| {
-                    let (w, h) = super::video::fit((full >> 32) as u32, full as u32, s.max_h);
-                    (w as u64) << 32 | h as u64
-                });
-                if size != full {
-                    plain.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
-                }
-                r.SetCurrentMediaType(i, None, &plain)?;
-                let opened = r.GetCurrentMediaType(i)?;
-                let made = MFCreateMediaType()?;
-                made.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                made.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-                made.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                made.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
-                made.SetUINT64(&MF_MT_FRAME_RATE, kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or((60 << 32) | 1))?;
-                made.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
-                // As many bits a second as the video has now and a little over, so it loses little.
-                let now = if length > 0 { (bytes as f64 * 8.0 * SECOND as f64 / length as f64) as u32 } else { 0 };
-                made.SetUINT32(&MF_MT_AVG_BITRATE, smaller.map_or(((now as f64 * 1.15) as u32).clamp(1_500_000, 80_000_000), |s| s.bits))?;
-                let stream = w.AddStream(&made)?;
-                w.SetInputMediaType(stream, &opened, None)?;
-                map.push(stream);
-            } else {
-                let stream = w.AddStream(&kind)?;
-                w.SetInputMediaType(stream, &kind, None)?;
-                map.push(stream);
-            }
-            pictures.push(picture);
-            i += 1;
-        }
-        w.BeginWriting()?;
-        r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(from.max(0)))?;
-        let to = to.min(length.max(1));
-        let mut done = vec![false; map.len()];
-        let mut open = map.len();
-        let mut end = 0i64;
-        while open > 0 {
-            let (mut stream, mut flags, mut at, mut sample) = (0u32, 0u32, 0i64, None);
-            r.ReadSample(ANY, 0, Some(&mut stream), Some(&mut flags), Some(&mut at), Some(&mut sample))?;
-            let s = stream as usize;
-            if s >= map.len() {
-                break;
-            }
-            if flags & ENDED != 0 || at >= to {
-                if done[s] {
-                    break;
-                }
-                done[s] = true;
-                open -= 1;
-                if flags & ENDED == 0 {
-                    r.SetStreamSelection(stream, false)?;
-                }
-                continue;
-            }
-            let Some(sample) = sample else { continue };
-            let lasts = sample.GetSampleDuration().unwrap_or(0);
-            // Before the stretch: a picture that is over by `from`, or sound from before it.
-            if (pictures[s] && at + lasts.max(1) <= from) || (!pictures[s] && at < from) {
-                continue;
-            }
-            let new = (at - from).max(0);
-            sample.SetSampleTime(new)?;
-            end = end.max(new + lasts);
-            w.WriteSample(map[s], &sample)?;
-            if pictures[s] {
-                told(((at - from) as f32 / (to - from).max(1) as f32).clamp(0.0, 1.0));
-            }
-        }
-        w.Finalize()?;
-        Ok(end)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missed_pictures_dont_slow_a_videos_beat() {
+        let at = |fps: f64, skip: fn(i64) -> bool| (0..100).filter(|n| !skip(*n)).map(|n| (n as f64 * SECOND as f64 / fps) as i64).collect::<Vec<_>>();
+        assert_eq!(beat_of(at(60.0, |_| false)), (60, 1));
+        assert_eq!(beat_of(at(60.0, |n| n % 5 == 2)), (60, 1));
+        assert_eq!(beat_of(at(59.94, |_| false)), (60_000, 1001));
+        assert_eq!(beat_of(at(30.0, |n| n % 7 == 2)), (30, 1));
+        assert_eq!(beat_of(at(90.0, |_| false)), (90, 1));
+        assert_eq!(beat_of(vec![0]), (60, 1));
+    }
 
     #[test]
     fn a_small_copy_gets_the_bits_that_fit_and_smaller_pictures_when_they_are_few() {
@@ -415,7 +356,9 @@ pub fn dump(path: &Path) -> Result<String> {
         let r = reader(path, false)?;
         r.SetStreamSelection(ALL, true)?;
         let mut count = 0;
-        while r.GetNativeMediaType(count, 0).is_ok() {
+        let mut kinds = Vec::new();
+        while let Ok(kind) = r.GetNativeMediaType(count, 0) {
+            kinds.push(if kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|g| g == MFMediaType_Video) { "pictures" } else { "sound" });
             count += 1;
         }
         let mut seen: Vec<(u32, i64, i64, i64)> = vec![(0, i64::MAX, i64::MIN, 0); count as usize];
@@ -444,7 +387,7 @@ pub fn dump(path: &Path) -> Result<String> {
                 break;
             }
         }
-        Ok(seen.iter().enumerate().map(|(i, (n, from, to, sum))| format!("stream {i}: {n} samples, {from}..{to}, lasting {sum} in all")).collect::<Vec<_>>().join("\n"))
+        Ok(seen.iter().enumerate().map(|(i, (n, from, to, sum))| format!("{}: {n} samples, {from}..{to}, lasting {sum} in all", kinds[i])).collect::<Vec<_>>().join("\n"))
     }
 }
 

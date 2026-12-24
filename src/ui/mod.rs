@@ -12,6 +12,8 @@ mod kbm_page;
 mod battery_page;
 mod battery_dock;
 mod discord_page;
+mod clip_editor;
+mod clip_icons;
 mod clips_page;
 mod tracker_charts;
 mod tracker_look;
@@ -1894,6 +1896,16 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Dev aid: PADLOOM_SNAPSHOT_POINT=x,y has the pointer there in a picture of the app.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.snapshot.is_none() {
+            return;
+        }
+        if let Some((x, y)) = std::env::var("PADLOOM_SNAPSHOT_POINT").ok().and_then(|p| p.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))) {
+            input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let hwnd = self.hwnd.load(Ordering::Relaxed);
         if hwnd == 0 {

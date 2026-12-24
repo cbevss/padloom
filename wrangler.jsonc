@@ -14,7 +14,11 @@
   // Where reports are kept (worker/reports.js). Cloudflare makes it by itself on the next deploy.
   "durable_objects": { "bindings": [{ "name": "REPORTS", "class_name": "Reports" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Reports"] }],
-  // The public half of the key that may read reports. It can check a signature, not make one, so
-  // it is fine for anyone to see. Empty means nobody can read them.
-  "vars": { "REPORTS_READER": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw7KYa4gq/cuiG5PmlRHMyd0rq59WfmRO+ULRmR1mZg9ocFWgUUwsgEZ0XtPB8QorKEVahb2BQlDLpjXFS+dlbw==" }
+  // REPORTS_TO is where the BEV Discord bot is told of a new report. Empty means it isn't told.
+  // REPORTS_READER is the public half of the key that may read reports. It can check a signature,
+  // not make one, so it is fine for anyone to see. Empty means nobody can read them.
+  "vars": {
+    "REPORTS_TO": "https://bevbotdiscord.com/api/padloom/report",
+    "REPORTS_READER": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw7KYa4gq/cuiG5PmlRHMyd0rq59WfmRO+ULRmR1mZg9ocFWgUUwsgEZ0XtPB8QorKEVahb2BQlDLpjXFS+dlbw=="
+  }
 }

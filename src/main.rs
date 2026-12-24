@@ -346,9 +346,13 @@ fn main() -> eframe::Result<()> {
             println!("{:?} {:?} ready {:.1}s trouble {:?}", s.doing, s.game, s.ready, s.trouble);
         }
         clips::save();
-        std::thread::sleep(Duration::from_secs(2));
+        // One asked for as recording begins is saved once there are a few seconds of it.
+        let asked = std::time::Instant::now();
+        while clips::state().saved.is_none() && asked.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let s = clips::state();
-        println!("saved {:?} trouble {:?}", s.saved.map(|x| x.0), s.trouble);
+        println!("saved after {:.1}s: {:?} trouble {:?}", asked.elapsed().as_secs_f32(), s.saved.map(|x| x.0), s.trouble);
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--clip-shrink") {
@@ -357,8 +361,11 @@ fn main() -> eframe::Result<()> {
         let max = (args.get(i + 3).and_then(|m| m.parse::<f64>().ok()).unwrap_or(10.0) * 1_000_000.0) as u64;
         let _ = clips::video::start_media();
         let (from, out) = (std::path::Path::new(from), std::path::Path::new(out));
-        match clips::join::shrink(from, out, max, &|_| {}) {
-            Ok(size) => println!("{size} bytes; was {:?}, now {:?}", clips::join::info(from).ok(), clips::join::info(out).ok()),
+        let Ok(about) = clips::join::info(from) else { return Ok(()) };
+        let edit = clips::edit::Edit::new(from.to_path_buf(), about.length, (about.w, about.h));
+        let how = clips::save::How { side: 0, max_bytes: Some(max) };
+        match clips::save::save(&edit, out, &how, &|_| {}, &std::sync::atomic::AtomicBool::new(false)) {
+            Ok(size) => println!("{size:?} bytes; was {about:?}, now {:?}", clips::join::info(out).ok()),
             Err(e) => println!("failed: {}", e.message()),
         }
         return Ok(());
@@ -373,47 +380,46 @@ fn main() -> eframe::Result<()> {
         // stretch out of it to the exact picture. Says what came of each.
         let Some(path) = args.get(i + 1).map(std::path::PathBuf::from) else { return Ok(()) };
         let _ = clips::video::start_media();
-        let p = clips::play::Player::open(&path, true, || {});
-        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
-        wait(1500);
-        let _ = p.take_frame();
-        wait(100);
-        println!("opened: length {} first picture {:?} step {}", clips::play::clock(p.length()), p.take_frame().map(|f| (f.w, f.h, f.rgba.len())), p.frame_length());
-        p.seek(p.length() / 2);
-        wait(1200);
-        let mid = p.position();
-        println!("seek to {}: at {}", clips::play::clock(p.length() / 2), clips::play::clock(mid));
-        p.step(1);
-        wait(400);
-        let on = p.position();
-        p.step(-1);
-        wait(800);
-        println!("step on {} then back {} (one picture is {})", on - mid, p.position() - mid, p.frame_length());
-        p.play();
-        for _ in 0..10 {
-            wait(100);
-            let _ = p.take_frame();
-        }
-        println!("after a second of play: playing {} moved {}", p.playing(), clips::play::clock(p.position() - mid));
-        wait(1500);
-        println!("left undrawn for a while: playing {}", p.playing());
-        p.pause();
-        wait(200);
-        let at = p.position();
-        wait(300);
-        println!("paused: playing {} still {}", p.playing(), p.position() == at);
-        let out = path.with_file_name("exact-cut.mp4");
-        let (from, to) = (mid + 3 * p.frame_length(), mid + 3 * p.frame_length() + 10_000_000);
+        let about = clips::join::info(&path);
+        let Ok(about) = about else { return Ok(()) };
+        let mut edit = clips::edit::Edit::new(path.clone(), about.length, (about.w, about.h));
+        // The middle third taken out, to hear and see how the player gets over a cut.
+        let third = about.length / 3;
+        edit.split(clips::edit::Spot { clip: 0, at: third });
+        edit.split(clips::edit::Spot { clip: 0, at: 2 * third });
+        edit.set_keep(0, 1, false);
+        let p = clips::play::Player::open(edit.clone(), 0, || {});
         let t = Instant::now();
-        match clips::join::cut_exact(&path, from, to, &out, &|_| {}) {
-            Ok(length) => println!("exact cut from {}: length {} in {:?}, {:?}", clips::play::clock(from), clips::play::clock(length), t.elapsed(), clips::join::info(&out)),
-            Err(e) => println!("exact cut failed: {e}"),
+        while p.take_frame().is_none() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
         }
-        // The cut's first picture should be the one the clip shows at that moment.
-        if let (Ok(a), Ok(b)) = (clips::join::picture(&path, from), clips::join::picture(&out, 0)) {
-            let diff = a.2.iter().zip(&b.2).map(|(x, y)| (*x as i64 - *y as i64).abs()).sum::<i64>() as f64 / a.2.len().max(1) as f64;
-            println!("first picture of the cut differs from the clip's at that moment by {diff:.2} of 255 a dot ({}x{} and {}x{})", a.0, a.1, b.0, b.1);
+        println!("{about:?}: first picture in {:?} {:?}", t.elapsed(), p.trouble());
+        p.play();
+        let t = Instant::now();
+        let (mut shown, mut last, mut longest, mut times) = (0, Instant::now(), Duration::ZERO, Vec::new());
+        while !p.playing() && t.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(1));
         }
+        let began = Instant::now();
+        while p.playing() && began.elapsed() < Duration::from_secs(20) {
+            if p.take_frame().is_some() {
+                shown += 1;
+                if shown > 1 {
+                    longest = longest.max(last.elapsed());
+                    if last.elapsed() > Duration::from_millis(30) {
+                        times.push((clips::play::clock(p.spot().at), last.elapsed().as_millis()));
+                    }
+                }
+                last = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("played {} in {:?}: {shown} pictures, {:.1} a second, the longest wait {longest:?}, waits over 30 ms {times:?}", clips::play::clock(edit.length()), began.elapsed(), shown as f32 / began.elapsed().as_secs_f32());
+        // Saving the same edit, and how long that takes.
+        let out = path.with_file_name("play-test-saved.mp4");
+        let t = Instant::now();
+        let made = clips::save::save(&edit, &out, &clips::save::How::default(), &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+        println!("saved {made:?} in {:?}: {:?}", t.elapsed(), clips::join::info(&out));
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--clip-test") {

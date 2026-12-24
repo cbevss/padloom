@@ -494,6 +494,12 @@ pub fn local_day(seconds: i64) -> String {
     crate::health::day_of((seconds + clock_offset()).max(0) as u64)
 }
 
+/// The time of day it was where this PC is, as 21:04.
+pub fn local_time(seconds: i64) -> String {
+    let minutes = (seconds + clock_offset()).max(0) / 60;
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
 /// A day such as 2026-12-23 in the chosen language: its weekday, and the day and month.
 pub fn day_words(day: &str) -> (String, String) {
     use windows::core::{HSTRING, PCWSTR};
