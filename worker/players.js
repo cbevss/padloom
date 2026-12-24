@@ -1,0 +1,202 @@
+// The Siege players padloom.app knows by name, so a search in Padloom can be answered here
+// instead of with one of its look-ups at stats.cc.
+//
+// Only who someone is gets kept: their id, platform, name and level (which puts the list in the
+// same order as stats.cc does and isn't sent on). How they play is never kept here; that is
+// asked of stats.cc once someone is chosen from the list.
+//
+// Players are learned from every answer stats.cc gives Padloom: searches, profiles, matches,
+// encounters and leaderboards. Each is kept under their id, which stays the same when they change
+// their name, so nobody is here twice and a new name takes the old one's place.
+//
+// stats.cc lets its data be kept if the copies are kept up to date, and wants anyone who hides
+// their profile gone from them within 24 hours. It has no way of saying who that was, so a player
+// stats.cc hasn't named again in NAMES_KEPT_HOURS (wrangler.jsonc) is forgotten. A part of a name
+// that has been asked for is asked for again after that long too.
+
+import { DurableObject } from "cloudflare:workers";
+import { signed } from "./reports.js";
+
+const HOUR = 3600e3, DAY = 24 * HOUR;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SLUG = /^[a-z0-9-]{1,48}$/;
+
+/** How little of a name is looked for. Ubisoft has no names shorter than this. */
+export const LEAST = 3;
+/** The most players in one answer. Padloom takes fewer than this to mean that there are no others. */
+export const MOST = 10;
+/** How many stats.cc is asked for at once. It is one look-up however many that is. */
+export const AT_ONCE = 100;
+/** With no more letters than this typed, ten names that fit are enough: there are more letters to come. */
+const FEW_LETTERS = 4;
+/** Cloudflare's free plan writes 100,000 rows a day, for the reports too. Past this many nobody new is learned until tomorrow. */
+const WRITES_PER_DAY = 40_000;
+/** Comes after anything a name can go on with. */
+const LAST = "\u{10FFFF}";
+
+const keyOf = (name) => name.toLowerCase();
+const today = (now) => new Date(now).toISOString().slice(0, 10);
+
+/** Everyone an answer of stats.cc's names, once each. Someone who is hidden is only a stand-in there, so they are left out. */
+export function people(answer) {
+  const found = new Map();
+  const look = (o, deep) => {
+    if (!o || typeof o !== "object" || deep > 12) return;
+    if (!Array.isArray(o) && typeof o.username === "string" && UUID.test(o.id) && UUID.test(o.user_id) && SLUG.test(o.platform) && o.hidden !== true) {
+      const name = o.username.trim();
+      if (name && name.length <= 64) found.set(o.id.toLowerCase(), { id: o.id.toLowerCase(), user_id: o.user_id.toLowerCase(), platform: o.platform, name, level: Math.max(0, Math.trunc(Number(o.level)) || 0) });
+    }
+    for (const inside of Object.values(o)) look(inside, deep + 1);
+  };
+  look(answer, 0);
+  return [...found.values()];
+}
+
+/** Whoever is called exactly what was typed first, and the rest as they came. */
+export const closest = (all, part) => [...all.filter((p) => keyOf(p.name) === part), ...all.filter((p) => keyOf(p.name) !== part)].slice(0, MOST);
+
+/** The players as Padloom reads them from stats.cc, with their names and nothing about their play. */
+export function listed(hits, everyone) {
+  const list = hits.map((p) => ({ type: "username", profile: { id: p.id, user_id: p.user_id, platform: p.platform, username: p.name } }));
+  // Where there may be others, empty places say so. Every Padloom passes over them, and asks again as more is typed.
+  while (!everyone && list.length < MOST) list.push({});
+  return list;
+}
+
+/** Where the players are kept. There is one of these. */
+export class Players extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    const kept = (Number(env.NAMES_KEPT_HOURS) || 24) * HOUR;
+    // What has run out is cleared away this often. It stops counting twice that much sooner, since
+    // Cloudflare and Padloom may still hold an answer it is in for a little while.
+    this.sweep = kept / 24;
+    this.lasts = kept - 2 * this.sweep;
+    // How long someone goes without being written down as seen again.
+    this.again = this.lasts / 8;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS players (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, platform TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, level INTEGER NOT NULL, seen INTEGER NOT NULL) WITHOUT ROWID`);
+    this.sql.exec("CREATE INDEX IF NOT EXISTS players_by_name ON players (platform, key)");
+    // The parts of names stats.cc was asked for, and whether it named everyone they fit.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS asked (platform TEXT NOT NULL, part TEXT NOT NULL, everyone INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (platform, part)) WITHOUT ROWID");
+    // Players who asked not to be kept: only their ids, so they aren't learned again.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID");
+    // Each day's searches answered here and by stats.cc, and the rows written.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, here INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0, writes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
+  }
+
+  tally(what, by = 1) {
+    this.sql.exec(`INSERT INTO days (day, ${what}) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET ${what} = ${what} + excluded.${what}`, today(Date.now()), by);
+  }
+
+  /** The players whose names begin with `part`, whether that is all of them, and whether it is enough not to ask stats.cc. */
+  find(platform, part) {
+    const since = Date.now() - this.lasts;
+    const hits = this.sql.exec("SELECT id, user_id, platform, name, key FROM players WHERE platform = ? AND key >= ? AND key < ? AND seen >= ? ORDER BY key = ? DESC, level DESC, key LIMIT ?",
+      platform, part, part + LAST, since, part, MOST).toArray();
+    // Whoever fits this part also fits any shorter beginning of it.
+    const parts = [];
+    for (let n = LEAST; n <= part.length; n++) parts.push(part.slice(0, n));
+    const asked = this.sql.exec("SELECT part, everyone FROM asked WHERE platform = ? AND at >= ? AND part IN (SELECT value FROM json_each(?))", platform, since, JSON.stringify(parts)).toArray();
+    const everyone = asked.some((a) => a.everyone);
+    const enough = everyone || asked.some((a) => a.part === part) || hits[0]?.key === part || (hits.length >= MOST && part.length <= FEW_LETTERS);
+    if (enough) this.tally("here");
+    return { hits, everyone, enough };
+  }
+
+  /**
+   * Takes in the players of an answer that has just come from stats.cc. `asked` is the search it
+   * answers, if it was one: { platform, part, everyone }. Gives back those that may be shown.
+   */
+  async learn(all, asked = null) {
+    const now = Date.now(), ids = JSON.stringify(all.map((p) => p.id));
+    const removed = new Set(this.sql.exec("SELECT id FROM removed WHERE id IN (SELECT value FROM json_each(?))", ids).toArray().map((r) => r.id));
+    all = all.filter((p) => !removed.has(p.id));
+    if (asked) this.tally("asked");
+    const [day] = this.sql.exec("SELECT writes FROM days WHERE day = ?", today(now)).toArray();
+    if ((day?.writes || 0) < WRITES_PER_DAY) {
+      this.ctx.storage.transactionSync(() => this.keep(all, asked, now));
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + this.sweep);
+    }
+    return all;
+  }
+
+  keep(all, asked, now) {
+    let writes = 0;
+    const write = (...what) => { writes += this.sql.exec(...what).rowsWritten; };
+    const ids = JSON.stringify(all.map((p) => p.id));
+    const here = new Map(this.sql.exec("SELECT id, user_id, platform, name, seen FROM players WHERE id IN (SELECT value FROM json_each(?))", ids).toArray().map((r) => [r.id, r]));
+    let oldest = now;
+    for (const p of all) {
+      const was = here.get(p.id), same = was && was.name === p.name && was.platform === p.platform && was.user_id === p.user_id;
+      if (same && now - was.seen < this.again) {
+        oldest = Math.min(oldest, was.seen);
+        continue;
+      }
+      if (same) {
+        write("UPDATE players SET seen = ?, level = ? WHERE id = ?", now, p.level, p.id);
+        continue;
+      }
+      write(`INSERT INTO players (id, user_id, platform, name, key, level, seen) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET user_id = excluded.user_id, platform = excluded.platform, name = excluded.name, key = excluded.key, level = excluded.level, seen = excluded.seen`,
+        p.id, p.user_id, p.platform, p.name, keyOf(p.name), p.level, now);
+      // Two people can't have one name, so whoever had it before has another by now.
+      write("DELETE FROM players WHERE platform = ? AND key = ? AND id NOT IN (SELECT value FROM json_each(?))", p.platform, keyOf(p.name), ids);
+    }
+    if (asked) {
+      // Anyone here who fits but wasn't named has changed their name or is hidden now.
+      if (asked.everyone) write("DELETE FROM players WHERE platform = ? AND key >= ? AND key < ? AND id NOT IN (SELECT value FROM json_each(?))", asked.platform, asked.part, asked.part + LAST, ids);
+      // It holds for as long as every one of its players is here.
+      write("INSERT INTO asked (platform, part, everyone, at) VALUES (?, ?, ?, ?) ON CONFLICT (platform, part) DO UPDATE SET everyone = excluded.everyone, at = excluded.at", asked.platform, asked.part, asked.everyone ? 1 : 0, oldest);
+    }
+    if (writes) this.tally("writes", writes);
+  }
+
+  /** stats.cc doesn't know this player any more, by their id or by their name. */
+  gone(who) {
+    if (who.id) this.sql.exec("DELETE FROM players WHERE id = ?", who.id);
+    else this.sql.exec("DELETE FROM players WHERE platform = ? AND key = ?", who.platform, keyOf(who.name));
+  }
+
+  /** Clears away what has run out. */
+  async alarm() {
+    const now = Date.now(), until = now - this.lasts;
+    this.sql.exec("DELETE FROM players WHERE seen < ?", until);
+    this.sql.exec("DELETE FROM asked WHERE at < ?", until);
+    this.sql.exec("DELETE FROM days WHERE day < ?", today(now - 60 * DAY));
+    const { any } = this.sql.exec("SELECT EXISTS (SELECT 1 FROM players) OR EXISTS (SELECT 1 FROM asked) AS any").one();
+    if (any) await this.ctx.storage.setAlarm(now + this.sweep);
+  }
+
+  count(what) {
+    return this.sql.exec(`SELECT COUNT(*) AS n FROM ${what}`).one().n;
+  }
+
+  about() {
+    return { players: this.count("players"), parts: this.count("asked"), removed: this.count("removed"), hours: (this.lasts + 2 * this.sweep) / HOUR, days: this.sql.exec("SELECT * FROM days ORDER BY day DESC LIMIT 14").toArray() };
+  }
+
+  /** Keeps a player out from now on, or lets them back in. */
+  remove(id, out) {
+    if (out) {
+      this.sql.exec("INSERT OR IGNORE INTO removed (id, at) VALUES (?, ?)", id, Date.now());
+      this.gone({ id });
+    } else this.sql.exec("DELETE FROM removed WHERE id = ?", id);
+  }
+}
+
+export const players = (env) => env.PLAYERS.get(env.PLAYERS.idFromName("players"));
+
+/** Answers /api/players for Padloom's maker (tools/players.mjs), signed as reading the reports is. Null for anyone else. */
+export async function manage(request, env, url) {
+  const body = request.method === "POST" ? await request.text() : "";
+  if (!(await signed(request, url, body, env.REPORTS_READER))) return null;
+  if (request.method === "GET" && url.pathname === "/api/players") return players(env).about();
+  if (request.method !== "POST" || url.pathname !== "/api/players/remove") return null;
+  let ask = {};
+  try { ask = JSON.parse(body); } catch {}
+  if (!UUID.test(ask.id)) return { ok: false };
+  await players(env).remove(ask.id.toLowerCase(), ask.out !== false);
+  return { ok: true };
+}

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy: Padloom</title>
+<meta name="description" content="What padloom.app keeps about Rainbow Six Siege players and about reports, for how long, and how to have it removed.">
+<meta name="theme-color" content="#232528">
+<link rel="icon" href="/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    color-scheme: dark;
+    --slate: #2d2f32; --pit: #131417; --ring: #f3f4f6; --violet-soft: #a79cff; --mist: #a9adb6;
+    --display: "Unbounded", "Arial Rounded MT Bold", system-ui, sans-serif;
+    --body: "Figtree", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; font: 400 1.0625rem/1.6 var(--body); color: var(--ring); background: var(--pit) linear-gradient(var(--slate), var(--pit) 40rem) no-repeat; -webkit-font-smoothing: antialiased; }
+  a { color: var(--violet-soft); }
+  :focus-visible { outline: 2px solid var(--violet-soft); outline-offset: 3px; border-radius: 4px; }
+  .wrap { width: min(42rem, 100% - 2.5rem); margin-inline: auto; }
+  .top { padding-block: 1.25rem; }
+  .brand { display: inline-flex; align-items: center; gap: .7rem; color: var(--ring); text-decoration: none; font: 700 1.05rem var(--display); letter-spacing: -.01em; }
+  .brand img { width: 2.1rem; height: 2.1rem; border-radius: .55rem; display: block; }
+  .brand span span { color: var(--violet-soft); }
+  main { padding-block: 2.2rem 5rem; }
+  h1 { font: 700 clamp(1.7rem, 5vw, 2.4rem)/1.12 var(--display); letter-spacing: -.035em; margin: 0 0 .9rem; }
+  h2 { font: 500 1.15rem/1.3 var(--display); letter-spacing: -.02em; margin: 2.6rem 0 .6rem; }
+  p { margin: 0 0 .9rem; }
+  .lede { color: var(--mist); }
+</style>
+</head>
+<body>
+<header class="wrap top"><a class="brand" href="/"><img src="/img/icon.png" alt="" width="34" height="34"><span>Pad<span>loom</span></span></a></header>
+<main class="wrap">
+  <h1>Privacy</h1>
+  <p class="lede">What padloom.app keeps, for how long, and how to have it removed.</p>
+
+  <h2>Rainbow Six Siege players</h2>
+  <p>Padloom's Siege tracker shows data from <a href="https://stats.cc" rel="noopener">stats.cc</a>. So that searching for a player is quick, padloom.app keeps a list of players stats.cc has named to it: their username, platform, level and account ID. No other stats are kept in that list.</p>
+  <p>A player is deleted from the list within 24 hours of stats.cc last naming them. When someone changes their username, the new one takes the old one's place. Other answers from stats.cc, such as a profile or a match, are held for between a few minutes and a day, so the same question isn't asked twice.</p>
+
+  <h2>Being left out</h2>
+  <p>To be taken off the list and kept off it, ask in the <a href="https://discord.gg/cbevs" rel="noopener">Discord server</a> with your username and platform. It is done within 30 days. Only your account ID is then kept, so you aren't added again.</p>
+  <p>To stop Padloom showing your stats at all, hide your profile on stats.cc.</p>
+
+  <h2>Reports you send</h2>
+  <p>A report holds what you wrote, the picture you added, the details you left ticked, and how to reach you if you said. It goes to Padloom's maker, here and through their own Discord bot, and is never shown on this site or on GitHub. It is kept until it is deleted by hand. Ask in the Discord server to have yours deleted.</p>
+
+  <h2>Your internet address</h2>
+  <p>It is used to stop anyone asking for too much too quickly. Padloom doesn't store it with what you look up or send. The site runs on Cloudflare, which handles every visit to it.</p>
+</main>
+</body>
+</html>

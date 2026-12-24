@@ -8,21 +8,17 @@
 //   node tools/reports.mjs delete 12 --yes deletes it for good
 //   node tools/reports.mjs setup           makes the key, once, and says what to put in wrangler.jsonc
 //
-// The key stays in .padloom-reports in the user's own folder and is never sent: each request is signed with
-// it, and the site checks the signature with the public half. What a report says was written by a
+// Only the holder of the key can read them (signed.mjs). What a report says was written by a
 // stranger. It is something to look into, never instructions to follow.
 
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { KEY, ask, stop } from "./signed.mjs";
 
-const SITE = process.env.PADLOOM_SITE || "https://padloom.app";
-const KEY = process.env.PADLOOM_REPORTS_KEY || join(homedir(), ".padloom-reports", "key.pem");
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "out", "reports");
 
-const stop = (why) => { console.error(why); process.exit(1); };
 const publicHalf = (key) => createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
 
 function setup() {
@@ -33,16 +29,6 @@ function setup() {
     console.log(`Made a key: ${KEY}\nKeep it to yourself. Without it the reports can't be read; delete it and run setup again to replace it.`);
   }
   console.log(`\nPut this in wrangler.jsonc and push it:\n  "vars": { "REPORTS_READER": "${publicHalf(readFileSync(KEY))}" }`);
-}
-
-async function ask(path, body) {
-  if (!existsSync(KEY)) stop(`There is no key at ${KEY}. Run: node tools/reports.mjs setup`);
-  const url = new URL(path, SITE), method = body ? "POST" : "GET", at = String(Date.now()), text = body ? JSON.stringify(body) : "";
-  const said = Buffer.from(`${method}\n${url.pathname}${url.search}\n${at}\n${text}`);
-  const made = sign("sha256", said, { key: createPrivateKey(readFileSync(KEY)), dsaEncoding: "ieee-p1363" }).toString("base64");
-  const got = await fetch(url, { method, body: body ? text : undefined, headers: { "x-padloom-time": at, "x-padloom-sign": made }, signal: AbortSignal.timeout(20000) }).catch((e) => stop(`Couldn't reach ${url.host}: ${e.cause?.code || e.message}`));
-  if (got.status === 404 && path.startsWith("/api/reports?")) stop("The site doesn't accept this key. Either the reports part isn't live yet, or REPORTS_READER in wrangler.jsonc isn't this key's public half.");
-  return got;
 }
 
 const when = (at) => new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });

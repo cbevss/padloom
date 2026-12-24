@@ -6,7 +6,11 @@
 // secret kept in Cloudflare (STATS_CC_KEY): it is added to requests here and never sent to
 // anyone. Only the look-ups Padloom makes are allowed, each answer is kept for a while so the
 // same question isn't asked of stats.cc twice, and one address can only ask so often.
+//
+// Searching for a player by name is answered from the players kept in players.js when it can be,
+// and by stats.cc when it can't. Either way it gives names only.
 
+import { AT_ONCE, LEAST, Players, closest, listed, manage, people, players } from "./players.js";
 import { Reports, page, reports } from "./reports.js";
 
 const UPSTREAM = "https://api.stats.cc/siege/v2";
@@ -49,20 +53,25 @@ function route(path, params) {
   const made = (to, query, keep) => (query === null ? null : { to: to + query, keep });
 
   if (parts.length === 1 && parts[0] === "config") return made("/config", "", DAY);
-  if (parts.length === 1 && parts[0] === "search") return made("/profiles/search", pick({ username: NAME, platform: SLUG }, ["username", "platform"]), 10 * MINUTE);
+  if (parts.length === 1 && parts[0] === "search") {
+    if (pick({ username: NAME, platform: SLUG }, ["username", "platform"]) === null) return null;
+    const platform = params.get("platform"), part = params.get("username").toLowerCase();
+    return { ...made("/profiles/search", "?" + new URLSearchParams({ limit: AT_ONCE, platform, username: part }), 10 * MINUTE), search: { platform, part } };
+  }
   if (parts[0] === "profile") {
-    if (parts.length === 2 && UUID.test(parts[1])) return made(`/profiles/${parts[1].toLowerCase()}`, "", 5 * MINUTE);
+    if (parts.length === 2 && UUID.test(parts[1])) return { ...made(`/profiles/${parts[1].toLowerCase()}`, "", 5 * MINUTE), who: { id: parts[1].toLowerCase() } };
     if (parts.length === 3 && UUID.test(parts[1]) && PROFILE_PARTS[parts[2]]) {
       const part = PROFILE_PARTS[parts[2]];
       return made(`/profiles/${parts[1].toLowerCase()}/${parts[2]}`, pick(part.query), part.keep);
     }
     if (parts.length === 3 && SLUG.test(parts[1]) && !UUID.test(parts[1])) {
       const name = parts[2].replaceAll("%20", " ");
-      if (NAME.test(name)) return made(`/profiles/${parts[1]}/${encodeURIComponent(name)}`, "", 5 * MINUTE);
+      if (NAME.test(name)) return { ...made(`/profiles/${parts[1]}/${encodeURIComponent(name)}`, "", 5 * MINUTE), who: { platform: parts[1], name } };
     }
   }
-  // A match that has ended never changes.
-  if (parts.length === 2 && parts[0] === "match" && UUID.test(parts[1])) return made(`/matches/${parts[1].toLowerCase()}`, "", 7 * DAY);
+  // A match that has ended never changes, but its players may hide their profiles, and then have
+  // to be gone from here within a day.
+  if (parts.length === 2 && parts[0] === "match" && UUID.test(parts[1])) return made(`/matches/${parts[1].toLowerCase()}`, "", DAY);
   if (parts.length === 2 && parts[0] === "leaderboard" && parts[1] === "ranked")
     return made("/leaderboards/ranked", pick({ stat: /^(rp|wins|losses|abandons|kills|deaths)$/, platform: PLATFORM, season: SLUG, page: NUMBER, per_page: NUMBER }, ["stat", "platform"]), 30 * MINUTE);
   if (parts.length === 3 && parts[0] === "leaderboard" && parts[1] === "playlists" && SLUG.test(parts[2]))
@@ -84,7 +93,44 @@ async function siege(request, env, ctx, url) {
   if (!env.STATS_CC_KEY) return json({ kind: "not_set_up" }, 503);
   const found = route(url.pathname.slice("/api/r6".length), url.searchParams);
   if (!found) return json({ kind: "not_found" }, 404);
+  return found.search ? search(request, env, ctx, found) : relay(request, env, ctx, found);
+}
 
+/** Players by a part of their name: their names and nothing else. */
+async function search(request, env, ctx, found) {
+  const { platform, part } = found.search;
+  if (env.SEARCHES) {
+    const { success } = await env.SEARCHES.limit({ key: request.headers.get("cf-connecting-ip") || "unknown" });
+    if (!success) return json({ kind: "rate_limited" }, 429, { "retry-after": "60" });
+  }
+  if (part.length < LEAST) return json([]);
+  // Whatever goes wrong with the players kept here, stats.cc can still be asked.
+  let here = null;
+  try { here = await players(env).find(platform, part); } catch {}
+  if (here?.enough) return json(listed(here.hits, here.everyone), 200, { "x-padloom-kept": "yes" });
+
+  const answer = await relay(request, env, ctx, found);
+  let all = null;
+  if (answer.status === 200) try { all = await answer.clone().json(); } catch {}
+  // With no answer to be had, the few that are known here are better than none.
+  if (!Array.isArray(all)) return here?.hits.length ? json(listed(here.hits, false), 200, { "x-padloom-kept": "yes" }) : answer;
+  const everyone = all.length < AT_ONCE;
+  let hits = people(all);
+  try { hits = await players(env).learn(hits, { platform, part, everyone }); } catch {}
+  return json(listed(closest(hits, part), everyone), 200, { "x-padloom-kept": "no" });
+}
+
+/** Takes in the players an answer names, or forgets the one stats.cc says it doesn't know. */
+async function note(env, found, status, text) {
+  try {
+    if (status === 404 && found.who) return await players(env).gone(found.who);
+    const all = status === 200 && text.includes('"user_id"') ? people(JSON.parse(text)) : [];
+    if (all.length) await players(env).learn(all);
+  } catch {}
+}
+
+/** Asks stats.cc, or gives the answer kept from the last time. */
+async function relay(request, env, ctx, found) {
   const cache = caches.default;
   const kept = new Request("https://relay.padloom.internal/r6" + found.to);
   const hit = await cache.match(kept);
@@ -101,7 +147,7 @@ async function siege(request, env, ctx, url) {
 
   let answer;
   try {
-    answer = await fetch(UPSTREAM + found.to, { headers: { "x-api-key": env.STATS_CC_KEY, accept: "application/json" } });
+    answer = await fetch((env.STATS_CC_API || UPSTREAM) + found.to, { headers: { "x-api-key": env.STATS_CC_KEY, accept: "application/json" } });
   } catch {
     return json({ kind: "unreachable" }, 502);
   }
@@ -118,12 +164,13 @@ async function siege(request, env, ctx, url) {
   // Good answers are kept; "no such player" is kept briefly, since stats.cc may find them a moment later.
   const keep = answer.status === 200 ? found.keep : answer.status === 404 ? 30 : 0;
   if (keep) ctx.waitUntil(cache.put(kept, new Response(text, { status: answer.status, headers: { "cache-control": `max-age=${keep}` } })));
+  if (!found.search) ctx.waitUntil(note(env, found, answer.status, text));
   // Only the answer's body and status are passed on: nothing of the key or stats.cc's own headers.
   return json(text, answer.status >= 500 ? 502 : answer.status, { "x-padloom-kept": "no" });
 }
 
-// Cloudflare finds the store for reports by this name.
-export { Reports };
+// Cloudflare finds the stores by these names.
+export { Players, Reports };
 
 export default {
   async fetch(request, env, ctx) {
@@ -133,6 +180,10 @@ export default {
     // Says only whether the key has been set, never what it is.
     if (url.pathname === "/api/health") return json({ ok: true, key: Boolean(env.STATS_CC_KEY) });
     if (url.pathname.startsWith("/api/r6/")) return siege(request, env, ctx, url);
+    if (url.pathname.startsWith("/api/players")) {
+      const said = await manage(request, env, url);
+      return said ? json(said) : json({ kind: "not_found" }, 404);
+    }
     if (url.pathname.startsWith("/api/report")) return (await reports(request, env, url)) || json({ kind: "not_found" }, 404);
     return json({ kind: "not_found" }, 404);
   },

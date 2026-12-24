@@ -79,7 +79,8 @@ pub(super) struct Finder {
 
 /// How little of a name is worth asking for: a letter or two would match half the game.
 const LEAST: usize = 3;
-/// The most players stats.cc names for one search.
+/// The most players one search is answered with. padloom.app fills an answer up to this with
+/// empty places when there may be others, so fewer means that there are none.
 const MOST: usize = 10;
 /// How long the typing has to stop for before it is asked, in seconds, so a name typed in one
 /// go is one look-up and not one for every letter.
@@ -106,16 +107,16 @@ fn sheet() -> egui::Frame {
     egui::Frame::none().fill(pal().card).stroke(Stroke::new(1.0_f32, line())).rounding(Rounding::same(11.0)).shadow(egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 26.0, spread: 0.0, color: Color32::from_black_alpha(if pal().light { 45 } else { 130 }) })
 }
 
-/// One player in a list. Says whether the row was clicked, and whether its Compare was.
-fn person(ui: &mut egui::Ui, config: Option<&Value>, who: &Player, record: Option<&Value>, banned: bool, says: &str, compare: bool) -> (bool, bool) {
+/// One player in a list: who they are, and nothing of how they play, which is only asked for
+/// once they are chosen. Says whether the row was clicked, and whether its Compare was.
+fn person(ui: &mut egui::Ui, config: Option<&Value>, who: &Player, says: &str, compare: bool) -> (bool, bool) {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.rect_contains_pointer(r) {
         ui.painter().rect_filled(r, Rounding::same(8.0), pal().card_hi);
     }
-    let rank = record.and_then(|v| v["rank"].as_str()).unwrap_or("");
     let picture = Rect::from_center_size(pos2(r.left() + 32.0, r.center().y - 1.0), vec2(44.0, 44.0));
-    portrait(ui, picture, who, (!rank.is_empty()).then(|| rank_tint(config, rank)));
+    portrait(ui, picture, who, None);
 
     let end = ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, ts(says), FontId::proportional(12.5), faint());
     let mut right = end.left() - 10.0;
@@ -134,14 +135,7 @@ fn person(ui: &mut egui::Ui, config: Option<&Value>, who: &Player, record: Optio
     let area = Rect::from_min_max(pos2(picture.right() + 12.0, r.top()), pos2(right, r.bottom()));
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
     c.set_clip_rect(area.intersect(ui.clip_rect()));
-    let under = if banned {
-        rt("Banned for cheating").size(12.0).color(loss())
-    } else if rank.is_empty() {
-        plain(tracker::name(config, "platforms", &who.platform)).size(12.0).color(muted())
-    } else {
-        let points = record.map_or(0.0, |v| tracker::n(&v["rank_points"]));
-        plain(format!("{}   {}", tracker::name(config, "ranks", rank), tf!("{} RP", num(points)))).size(12.0).color(muted())
-    };
+    let under = plain(tracker::name(config, "platforms", &who.platform)).size(12.0).color(muted());
     two_lines(&mut c, bold(plain(who.username.as_str())).size(14.5).color(ink()), under);
     (response.clicked() && !compared, compared)
 }
@@ -316,7 +310,7 @@ impl Finder {
         egui::ScrollArea::vertical().max_height(372.0).min_scrolled_height(372.0).show(ui, |ui| {
             for p in &list {
                 let own = me.as_ref().is_some_and(|m| m.is(p));
-                let (opened, compared) = person(ui, config, p, None, false, if own { "You" } else { says(what) }, what == For::Look && me.is_some());
+                let (opened, compared) = person(ui, config, p, if own { "You" } else { says(what) }, what == For::Look && me.is_some());
                 if compared {
                     found = Some(Found::Compare(p.clone()));
                 } else if opened {
@@ -344,7 +338,7 @@ impl Finder {
         let shown = from.and_then(|(p, part)| tracker::kept(&search_path(*p, part)));
         // Asked for exactly this, all of them count, whatever stats.cc went by.
         let whole = from.is_some_and(|(_, part)| part.eq_ignore_ascii_case(name));
-        let players: Vec<(Player, &Value)> = shown.as_deref().and_then(Value::as_array).into_iter().flatten().filter_map(|hit| tracker::player_of(&hit["profile"]).map(|p| (p, &hit["profile"]))).filter(|(p, _)| (whole || fits(&p.username, name)) && not.is_none_or(|n| !n.is(p))).collect();
+        let players: Vec<Player> = shown.as_deref().and_then(Value::as_array).into_iter().flatten().filter_map(|hit| tracker::player_of(&hit["profile"])).filter(|p| (whole || fits(&p.username, name)) && not.is_none_or(|n| !n.is(p))).collect();
         if !done && (players.is_empty() || matches!(answer, Answer::Problem(_))) {
             let state = if matches!(answer, Answer::Problem(_)) { &answer } else { &Answer::Loading };
             egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 8.0)).show(ui, |ui| waiting(ui, state));
@@ -353,11 +347,9 @@ impl Finder {
         let mut found = None;
         let me = cfg.me();
         egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(420.0).show(ui, |ui| {
-            for (p, profile) in &players {
+            for p in &players {
                 let own = me.as_ref().is_some_and(|m| m.is(p));
-                // Whichever ranked queue the player has more points in.
-                let record = [&profile["ranked_season_record"], &profile["ranked_solo_season_record"]].into_iter().filter(|r| r["rank"].is_string()).max_by(|a, b| tracker::n(&a["rank_points"]).total_cmp(&tracker::n(&b["rank_points"])));
-                let (opened, compared) = person(ui, config, p, record, profile["is_cheating_banned"].as_bool() == Some(true), if own { "You" } else { says(what) }, what == For::Look && me.is_some() && !own);
+                let (opened, compared) = person(ui, config, p, if own { "You" } else { says(what) }, what == For::Look && me.is_some() && !own);
                 if compared {
                     found = Some(Found::Compare(p.clone()));
                 } else if opened {
@@ -368,9 +360,9 @@ impl Finder {
         if !done {
             return found;
         }
-        let exact = players.iter().find(|(p, _)| p.username.eq_ignore_ascii_case(name));
+        let exact = players.iter().find(|p| p.username.eq_ignore_ascii_case(name));
         if enter {
-            found = exact.or(players.first()).map(|(p, _)| Found::This(p.clone()));
+            found = exact.or(players.first()).map(|p| Found::This(p.clone()));
         }
         // stats.cc may never have seen a player, and then goes and asks Ubisoft for the exact name.
         if exact.is_none() {
