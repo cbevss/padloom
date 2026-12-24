@@ -37,6 +37,20 @@ fn beetle(p: &egui::Painter, c: Pos2, colour: Color32) {
 }
 
 impl App {
+    /// What is going on in Padloom, for a bug report: nothing personal, and the person sees it before it is sent.
+    fn around(&self) -> Vec<String> {
+        let (status, cfg) = (self.shared.status.lock().unwrap_or_else(|e| e.into_inner()), self.shared.config.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut out = vec![format!("Page open: {:?}", self.page), format!("Language: {}", crate::lang::now().name())];
+        out.extend(status.pads.iter().map(|p| format!("Controller: {} ({:?})", p.name.chars().filter(|c| !c.is_control()).take(60).collect::<String>(), p.kind)));
+        if status.pads.is_empty() {
+            out.push("Controller: none connected".into());
+        }
+        out.push(format!("Mapping: {}", if cfg.enabled { "on" } else { "off" }));
+        out.push(format!("Virtual controller: {:?}", status.virt));
+        out.extend(status.error.iter().map(|e| format!("Problem shown: {e}")));
+        out
+    }
+
     pub(super) fn title_bar(&mut self, ctx: &egui::Context) {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -91,7 +105,7 @@ impl App {
             let words = (rect.width() > 820.0).then_some(words);
             let spot_w = words.as_ref().map_or(0.0, |w| w.size().x + 8.0) + 16.0 + 18.0;
             let spot = Rect::from_min_size(Pos2::new(spot.left() - 4.0 - spot_w, mid - 15.0), vec2(spot_w, 30.0));
-            let bug = ui.interact(spot, ui.id().with("bug"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tx("Opens a new issue on Padloom's GitHub page"));
+            let bug = ui.interact(spot, ui.id().with("bug"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tx("Opens a private report on padloom.app, with the version and the page you are on filled in"));
             if bug.hovered() {
                 ui.painter().rect_filled(spot, 8.0, pal().card_hi);
             }
@@ -101,7 +115,7 @@ impl App {
             }
             beetle(ui.painter(), Pos2::new(spot.right() - 17.0, mid), ink);
             if bug.clicked() {
-                crate::platform::open_url(&crate::report::bug_url());
+                crate::report::open_bug(self.around());
             }
 
             let mut x = rect.right();

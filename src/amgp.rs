@@ -498,6 +498,7 @@ impl Writer<'_> {
                 Action::Wheel { dir } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
                 Action::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
                 Action::Run { command } => self.slot(d, 0, "execute", &format!("<path>{}</path>", esc(command))),
+                Action::Keyboard => self.warnings.push(format!("{ctx}: AntiMicroX has no on-screen keyboard, skipped")),
                 Action::Discord { what } => self.action_slots(d, &[Action::Macro { steps: what.steps() }], ctx).map_or((), |_| ()),
                 Action::MacroRef { name } => match self.macros.iter().find(|m| &m.name == name).map(|m| m.steps.clone()) {
                     Some(steps) => self.action_slots(d, &[Action::Macro { steps }], ctx).map_or((), |_| ()),
@@ -581,6 +582,9 @@ pub fn export(p: &Profile, controller_name: Option<&str>, macros: &[MacroDef]) -
     w.line(1, "<!--Exported by Padloom-->");
     if let Some(n) = controller_name {
         w.line(1, &format!("<sdlname>{}</sdlname>", esc(n)));
+    }
+    if !p.easy.is_off() {
+        w.warnings.push("AntiMicroX has nothing like one-handed play or press-once buttons, skipped".into());
     }
     w.line(1, "<names/>");
     w.line(1, "<sets>");

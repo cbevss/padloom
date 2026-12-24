@@ -279,39 +279,178 @@ pub(super) fn day_chart(ui: &mut egui::Ui, days: &[(String, tracker::Day)]) {
     ui.label(plain(tf!("{} RP over {} days", signed(change), days.len())).size(12.0).color(muted()));
 }
 
-/// The season's rank points, match by match: a filled line, a mark for each match in the
-/// colour of how it went, and the figures of the one under the pointer.
-pub(super) fn rp_chart(ui: &mut egui::Ui, config: Option<&Value>, list: &[Value]) {
-    // Newest first as it comes; drawn oldest first. A match before the season's rank is
-    // given has no points yet, and isn't drawn.
-    let seen: Vec<&Value> = list.iter().rev().filter(|s| tracker::n(&s["rank_points"]) > 0.0).collect();
+/// The rank points at which a rank starts, for the lines across the chart: every rank, or every
+/// so many when that would be a crowd.
+fn rank_lines(config: Option<&Value>, season: &str, lo: f64, hi: f64) -> Vec<(f64, String)> {
+    let of: Vec<(f64, String)> = config.and_then(|c| c["seasons"][season]["ranks"].as_array()).into_iter().flatten().filter_map(Value::as_str).filter_map(|r| {
+        let from = config?["ranks"][r]["min_points"].as_f64()?;
+        (from >= lo && from <= hi).then(|| (from, tracker::name(config, "ranks", r)))
+    }).collect();
+    let every = of.len().div_ceil(7).max(1);
+    of.into_iter().step_by(every).collect()
+}
+
+/// The season's rank points, match by match over the days, with the ranks they pass through at
+/// the left. The list comes newest first.
+pub(super) fn rp_chart(ui: &mut egui::Ui, config: Option<&Value>, season: &str, list: &[Value], height: f32) {
+    // A match before the season's rank is given has no points yet, and isn't drawn.
+    let seen: Vec<(&Value, f64)> = list.iter().rev().filter(|s| tracker::n(&s["rank_points"]) > 0.0).filter_map(|s| Some((s, tracker::seconds_of(s["created_at"].as_str()?)? as f64))).collect();
     if seen.len() < 2 {
         return note(ui, "Not enough ranked matches this season to draw.", muted());
     }
-    let points: Vec<f64> = seen.iter().map(|s| tracker::n(&s["rank_points"])).collect();
+    let points: Vec<f64> = seen.iter().map(|s| tracker::n(&s.0["rank_points"])).collect();
     let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
-    let (lo, hi) = (lo - (hi - lo).max(20.0) * 0.12, hi + (hi - lo).max(20.0) * 0.12);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
-    let plot = Rect::from_min_max(pos2(rect.left() + 50.0, rect.top() + 8.0), pos2(rect.right() - 8.0, rect.bottom() - 8.0));
+    let (lo, hi) = (lo - (hi - lo).max(60.0) * 0.12, hi + (hi - lo).max(60.0) * 0.12);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter();
-    scale(painter, rect, plot, 3, |share| num(lo + (hi - lo) * share));
-    let path: Vec<egui::Pos2> = points.iter().enumerate().map(|(i, p)| pos2(plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32, plot.bottom() - plot.height() * ((p - lo) / (hi - lo)) as f32)).collect();
+    let ranks: Vec<_> = rank_lines(config, season, lo, hi).into_iter().map(|(at, name)| (at, painter.layout_no_wrap(name, FontId::proportional(12.0), muted()))).collect();
+    let gutter = ranks.iter().map(|r| r.1.size().x).fold(30.0, f32::max) + 14.0;
+    let plot = Rect::from_min_max(pos2(rect.left() + gutter, rect.top() + 6.0), pos2(rect.right() - 8.0, rect.bottom() - 24.0));
+    let up = |v: f64| plot.bottom() - plot.height() * ((v - lo) / (hi - lo)) as f32;
+    if ranks.len() >= 2 {
+        for (at, name) in ranks {
+            painter.hline(plot.x_range(), up(at), Stroke::new(1.0_f32, line().gamma_multiply(0.7)));
+            painter.galley(pos2(plot.left() - 12.0 - name.size().x, up(at) - name.size().y / 2.0), name, muted());
+        }
+    } else {
+        scale(painter, rect, plot, 3, |share| num(lo + (hi - lo) * share));
+    }
+    painter.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0_f32, line()));
+
+    // Across, the time itself: a day off is a long flat line, an evening of matches a climb.
+    let (from, to) = (seen[0].1, seen[seen.len() - 1].1);
+    let span = (to - from).max(1.0);
+    let path: Vec<egui::Pos2> = seen.iter().zip(&points).map(|((_, at), p)| pos2(plot.left() + 6.0 + (plot.width() - 12.0) * ((at - from) / span) as f32, up(*p))).collect();
+    let days = span / 86_400.0;
+    let marks = ((plot.width() / 110.0) as usize).clamp(2, 8);
+    let mut last = String::new();
+    for i in 0..=marks {
+        let share = i as f64 / marks as f64;
+        // Under a week, days repeat; the day of the month says it once.
+        let day = tracker::local_day((from + span * share) as i64);
+        if day == last {
+            continue;
+        }
+        let x = plot.left() + 6.0 + (plot.width() - 12.0) * share as f32;
+        painter.vline(x, plot.y_range(), Stroke::new(1.0_f32, line().gamma_multiply(0.35)));
+        let by = if i == 0 { Align2::LEFT_CENTER } else if i == marks { Align2::RIGHT_CENTER } else { Align2::CENTER_CENTER };
+        painter.text(pos2(x, rect.bottom() - 9.0), by, tracker::day_words(&day).1, FontId::proportional(12.0), faint());
+        last = day;
+    }
     filled(painter, &path, plot.bottom(), accent());
     // With many matches the marks would run into one another, so then only the last is marked.
-    let every = plot.width() / path.len() as f32 >= 9.0;
+    let every = days < 60.0 && path.len() <= 160;
     for (i, dot) in path.iter().enumerate().filter(|(i, _)| every || i + 1 == path.len()) {
-        let delta = tracker::n(&seen[i]["rank_points_delta"]);
-        let size = if i + 1 == path.len() { 5.0 } else { 3.0 };
-        painter.circle_filled(*dot, size + 2.0, pal().card);
+        let delta = gained(seen[i].0).unwrap_or(0.0);
+        let size = if i + 1 == path.len() { 4.5 } else { 2.5 };
+        painter.circle_filled(*dot, size + 1.5, pal().card);
         painter.circle_filled(*dot, size, if delta == 0.0 { muted() } else { way_colour(delta) });
     }
     // The match nearest the pointer.
     if let Some(pointer) = response.hover_pos() {
-        let nearest = path.iter().enumerate().min_by(|a, b| (a.1.x - pointer.x).abs().total_cmp(&(b.1.x - pointer.x).abs())).map_or(0, |(i, _)| i);
+        let nearest = path.iter().enumerate().min_by(|a, b| a.1.distance(pointer).total_cmp(&b.1.distance(pointer))).map_or(0, |(i, _)| i);
         painter.vline(path[nearest].x, plot.y_range(), Stroke::new(1.0_f32, muted().gamma_multiply(0.6)));
         painter.circle_filled(path[nearest], 5.0, ink());
-        let s = seen[nearest];
-        response.on_hover_text_at_pointer(format!("{}   {} RP   {}\n{}", tracker::name(config, "ranks", s["rank"].as_str().unwrap_or("")), num(points[nearest]), signed(tracker::n(&s["rank_points_delta"])), tracker::ago(s["created_at"].as_str().unwrap_or(""))));
+        let s = seen[nearest].0;
+        response.on_hover_text_at_pointer(format!("{}   {} RP   {}\n{}", tracker::name(config, "ranks", s["rank"].as_str().unwrap_or("")), num(points[nearest]), gained(s).map(signed).unwrap_or_default(), tracker::ago(s["created_at"].as_str().unwrap_or(""))));
+    }
+}
+
+/// A ring shared out between won and lost, with how many there were in its middle.
+pub(super) fn won_ring(ui: &mut egui::Ui, size: f32, won: f64, lost: f64, whole: f64) {
+    let (r, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let (c, radius) = (r.center(), size / 2.0 - 2.5);
+    let painter = ui.painter();
+    painter.circle_stroke(c, radius, Stroke::new(3.0_f32, line()));
+    // Won to the left of the top and lost to the right, as far as each reaches.
+    let arc = |share: f64, way: f32| -> Vec<egui::Pos2> { (0..=48).map(|i| -std::f32::consts::FRAC_PI_2 + way * share as f32 * std::f32::consts::TAU * i as f32 / 48.0).map(|a| c + vec2(a.cos(), a.sin()) * radius).collect() };
+    for (part, way, colour) in [(won, -1.0, win()), (lost, 1.0, loss())] {
+        if whole > 0.0 && part > 0.0 {
+            painter.add(egui::Shape::line(arc((part / whole).min(1.0), way), Stroke::new(3.0_f32, colour)));
+        }
+    }
+    painter.text(c, Align2::CENTER_CENTER, num(whole), FontId::new(size * 0.32, display()), ink());
+    response.on_hover_text(format!("{}, {}, {}", tf!("{} matches", num(whole)), tf!("{} won", num(won)), tf!("{} lost", num(lost))));
+}
+
+/// One operator on the chart of them all.
+pub(super) struct Dot<'a> {
+    pub slug: &'a str,
+    pub name: String,
+    pub tint: Color32,
+    pub kd: f64,
+    pub won: f64,
+    pub rounds: f64,
+}
+
+/// Operators by what they do for a player: kills to deaths across, rounds won upwards, each by
+/// its own icon and the larger the more it is played. The dashed lines are the player's average.
+pub(super) fn operator_chart(ui: &mut egui::Ui, dots: &[Dot], average: (f64, f64)) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 360.0), Sense::hover());
+    let plot = Rect::from_min_max(pos2(rect.left() + 58.0, rect.top() + 4.0), pos2(rect.right() - 4.0, rect.bottom() - 42.0));
+    let p = ui.painter();
+    let reach = |of: &dyn Fn(&Dot) -> f64, least: f64, most: f64| dots.iter().map(of).fold((least, most), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let (left, right) = reach(&|d| d.kd, 0.7, 1.4);
+    let (low, high) = reach(&|d| d.won, 40.0, 60.0);
+    let (left, right) = ((left - 0.1).max(0.0), right + (right - left) * 0.08);
+    let (low, high) = ((low - 7.0).max(-6.0), (high + 7.0).min(106.0));
+    let x = |v: f64| plot.left() + plot.width() * ((v - left) / (right - left)) as f32;
+    let y = |v: f64| plot.bottom() - plot.height() * ((v - low) / (high - low)) as f32;
+
+    // Good at both, and good at neither.
+    p.rect_filled(plot, Rounding::same(6.0), pal().inset);
+    let (even, half) = (x(1.0).clamp(plot.left(), plot.right()), y(50.0).clamp(plot.top(), plot.bottom()));
+    p.rect_filled(Rect::from_min_max(pos2(even, plot.top()), pos2(plot.right(), half)), Rounding { ne: 6.0, ..Rounding::ZERO }, win().gamma_multiply(0.07));
+    p.rect_filled(Rect::from_min_max(pos2(plot.left(), half), pos2(even, plot.bottom())), Rounding { sw: 6.0, ..Rounding::ZERO }, loss().gamma_multiply(0.07));
+    let small = FontId::new(13.0, figures());
+    let step = [5.0, 10.0, 20.0].into_iter().find(|s| (high - low) / s <= 8.0).unwrap_or(25.0);
+    let mut at = (low / step).ceil() * step;
+    while at <= high.min(100.0) {
+        p.hline(plot.x_range(), y(at), Stroke::new(1.0_f32, line().gamma_multiply(0.45)));
+        p.text(pos2(plot.left() - 10.0, y(at)), Align2::RIGHT_CENTER, format!("{at:.0}%"), small.clone(), muted());
+        at += step;
+    }
+    let step = [0.1, 0.2, 0.25, 0.5, 1.0].into_iter().find(|s| (right - left) / s <= 9.0).unwrap_or(2.0);
+    let mut at = (left / step).ceil() * step;
+    while at <= right {
+        p.vline(x(at), plot.y_range(), Stroke::new(1.0_f32, line().gamma_multiply(0.45)));
+        p.text(pos2(x(at), plot.bottom() + 12.0), Align2::CENTER_CENTER, format!("{at:.2}").trim_end_matches('0').trim_end_matches('.').to_string(), small.clone(), muted());
+        at += step;
+    }
+    p.vline(even, plot.y_range(), Stroke::new(1.0_f32, muted().gamma_multiply(0.8)));
+    p.hline(plot.x_range(), half, Stroke::new(1.0_f32, muted().gamma_multiply(0.8)));
+    let dash = Stroke::new(1.0_f32, accent());
+    let (ax, ay) = (x(average.0).clamp(plot.left(), plot.right()), y(average.1).clamp(plot.top(), plot.bottom()));
+    p.extend(egui::Shape::dashed_line(&[pos2(ax, plot.top()), pos2(ax, plot.bottom())], dash, 4.0, 4.0));
+    p.extend(egui::Shape::dashed_line(&[pos2(plot.left(), ay), pos2(plot.right(), ay)], dash, 4.0, 4.0));
+    for (corner, by, text, colour) in [(plot.right_top() + vec2(-10.0, 12.0), Align2::RIGHT_CENTER, "Strong", win()), (plot.right_bottom() + vec2(-10.0, -12.0), Align2::RIGHT_CENTER, "Kills, few wins", muted()), (plot.left_top() + vec2(10.0, 12.0), Align2::LEFT_CENTER, "Wins, few kills", muted()), (plot.left_bottom() + vec2(10.0, -12.0), Align2::LEFT_CENTER, "Struggling", loss())] {
+        p.text(corner, by, ts(text), FontId::new(12.0, super::theme::semibold()), colour);
+    }
+    p.text(pos2(plot.center().x, rect.bottom() - 8.0), Align2::CENTER_CENTER, ts("Kills to deaths"), FontId::proportional(12.5), muted());
+    let side = p.layout_no_wrap(ts("Rounds won"), FontId::proportional(12.5), muted());
+    let turned = egui::epaint::TextShape::new(pos2(rect.left(), plot.center().y + side.size().x / 2.0), side, muted()).with_angle(-std::f32::consts::FRAC_PI_2);
+    p.add(turned);
+
+    // The most played are the largest and lie underneath, so none hides another whole.
+    let most = dots.iter().map(|d| d.rounds).fold(1.0, f64::max);
+    let mut order: Vec<&Dot> = dots.iter().collect();
+    order.sort_by(|a, b| b.rounds.total_cmp(&a.rounds));
+    let places: Vec<Rect> = order.iter().map(|d| {
+        let size = 24.0 + 18.0 * (d.rounds / most).sqrt() as f32;
+        let r = Rect::from_center_size(pos2(x(d.kd), y(d.won)), vec2(size, size));
+        r.translate(vec2((plot.left() - r.left()).max(0.0) + (plot.right() - r.right()).min(0.0), (plot.top() - r.top()).max(0.0) + (plot.bottom() - r.bottom()).min(0.0)))
+    }).collect();
+    let under = response.hover_pos().and_then(|at| places.iter().enumerate().filter(|(_, r)| r.expand(3.0).contains(at)).min_by(|a, b| a.1.center().distance(at).total_cmp(&b.1.center().distance(at))).map(|(i, _)| i));
+    for (i, (d, r)) in order.iter().zip(&places).enumerate() {
+        if Some(i) != under {
+            paint_operator(ui, *r, d.slug, d.tint);
+        }
+    }
+    if let Some(i) = under {
+        let (d, r) = (order[i], places[i].expand(4.0));
+        ui.painter().rect(r.expand(3.0), Rounding::same(8.0), pal().card, Stroke::new(1.0_f32, accent()));
+        paint_operator(ui, r, d.slug, d.tint);
+        response.on_hover_text_at_pointer(format!("{}\n{}\nK/D {:.2}", d.name, tf!("{} rounds, {} won", num(d.rounds), format!("{:.0}%", d.won)), d.kd));
     }
 }
 

@@ -1,0 +1,167 @@
+//! Players' profile pictures, from Ubisoft's own picture server.
+//!
+//! stats.cc gives each player's Ubisoft id, and Ubisoft shows anyone the picture that goes with
+//! it. A picture is asked for once while the app is open, a few at a time, and kept in memory.
+
+use eframe::egui::{self, ColorImage, TextureHandle};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Bigger than any picture this size is; more is not read.
+const MOST: u64 = 600 * 1024;
+/// How many are asked for at once, and how many are kept.
+const AT_ONCE: usize = 4;
+const KEPT: usize = 240;
+
+enum Slot {
+    Asking,
+    Have(Arc<image::RgbaImage>, Instant),
+    /// It couldn't be had; tried again after a while.
+    Failed(Instant),
+}
+
+static SLOTS: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
+
+/// Whether this is an id Ubisoft gives: it goes into an address, so nothing else may.
+pub fn is_id(id: &str) -> bool {
+    id.len() == 36 && id.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// A picture's file as dots. Only an ordinary small picture is taken.
+fn read(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(1024), Some(1024), Some(16 << 20));
+    reader.limits(limits);
+    let picture = reader.decode().ok()?.to_rgba8();
+    (picture.width() >= 16 && picture.height() >= 16).then_some(picture)
+}
+
+/// A picture softened until only its colours are left, for behind a player's name: a band across
+/// its middle, `wide` times as wide as it is high.
+fn soften(picture: &image::RgbaImage, wide: f32) -> image::RgbaImage {
+    use image::imageops::{blur, crop_imm, resize, FilterType};
+    let (w, h) = picture.dimensions();
+    let band = ((w as f32 / wide) as u32).clamp(4, h);
+    let small = resize(&crop_imm(picture, 0, (h - band) / 2, w, band).to_image(), 64, 24, FilterType::Triangle);
+    resize(&blur(&small, 2.2), 512, 192, FilterType::CatmullRom)
+}
+
+/// A player's picture softened into a backdrop, once the picture is in.
+pub fn backdrop(ctx: &egui::Context, id: &str, wide: f32) -> Option<TextureHandle> {
+    if !is_id(id) {
+        return None;
+    }
+    let id = id.to_ascii_lowercase();
+    let key = egui::Id::new(("avatar-backdrop", &id));
+    if let Some(made) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return Some(made);
+    }
+    let soft = soften(&*picture(ctx, &id)?, wide);
+    let made = ctx.load_texture("avatar-backdrop", ColorImage::from_rgba_unmultiplied([soft.width() as usize, soft.height() as usize], &soft), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, made.clone()));
+    Some(made)
+}
+
+fn fetch(id: &str) -> Option<image::RgbaImage> {
+    // Dev aid: with saved answers in place of the internet, a saved picture stands for everyone's.
+    if let Some(dir) = std::env::var_os("PADLOOM_TRACKER_FILES") {
+        let dir = std::path::Path::new(&dir);
+        return std::fs::read(dir.join(format!("avatar-{id}.png"))).or_else(|_| std::fs::read(dir.join("avatar.png"))).ok().and_then(|b| read(&b));
+    }
+    use std::io::Read;
+    let answer = crate::tracker::site_agent().ok()?.get(&format!("https://ubisoft-avatars.akamaized.net/{id}/default_146_146.png")).call().ok()?;
+    let mut bytes = Vec::new();
+    answer.into_reader().take(MOST).read_to_end(&mut bytes).ok()?;
+    read(&bytes)
+}
+
+/// A player's picture at a size, by their Ubisoft id. None until it is in, or if there is none;
+/// the window is drawn again when it arrives.
+pub fn get(ctx: &egui::Context, id: &str, size: f32) -> Option<TextureHandle> {
+    if !is_id(id) {
+        return None;
+    }
+    let id = id.to_ascii_lowercase();
+    let px = ((size * ctx.pixels_per_point()).round() as u32).clamp(8, 512);
+    let key = egui::Id::new(("avatar", &id, px));
+    if let Some(made) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return Some(made);
+    }
+    let picture = picture(ctx, &id)?;
+    // Brought down to the dots it fills, so it stays sharp when small.
+    let fitted = image::imageops::resize(&*picture, px, px, image::imageops::FilterType::Triangle);
+    let made = ctx.load_texture(format!("avatar-{px}"), ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &fitted), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, made.clone()));
+    Some(made)
+}
+
+fn picture(ctx: &egui::Context, id: &str) -> Option<Arc<image::RgbaImage>> {
+    let mut guard = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let slots = guard.get_or_insert_with(HashMap::new);
+    match slots.get_mut(id) {
+        Some(Slot::Have(p, used)) => {
+            *used = Instant::now();
+            return Some(p.clone());
+        }
+        Some(Slot::Asking) => return None,
+        Some(Slot::Failed(at)) if at.elapsed() < Duration::from_secs(120) => return None,
+        _ => {}
+    }
+    // Dev aid: a snapshot is one picture, so it waits.
+    if std::env::var_os("PADLOOM_SNAPSHOT_TRACKER").is_some() {
+        let got = fetch(id).map(Arc::new);
+        slots.insert(id.to_string(), got.clone().map_or(Slot::Failed(Instant::now()), |p| Slot::Have(p, Instant::now())));
+        return got;
+    }
+    if slots.values().filter(|s| matches!(s, Slot::Asking)).count() >= AT_ONCE {
+        // Its turn comes when one of those is in.
+        return None;
+    }
+    if slots.len() >= KEPT {
+        let oldest = slots.iter().filter_map(|(k, s)| if let Slot::Have(_, used) = s { Some((*used, k.clone())) } else { None }).min();
+        if let Some((_, k)) = oldest {
+            slots.remove(&k);
+        }
+    }
+    slots.insert(id.to_string(), Slot::Asking);
+    let (id, ctx) = (id.to_string(), ctx.clone());
+    let started = std::thread::Builder::new().name("padloom-picture".into()).spawn({
+        let id = id.clone();
+        move || {
+            let got = fetch(&id);
+            let slot = got.map_or(Slot::Failed(Instant::now()), |p| Slot::Have(Arc::new(p), Instant::now()));
+            SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, slot);
+            ctx.request_repaint();
+        }
+    });
+    if started.is_err() {
+        slots.insert(id, Slot::Failed(Instant::now()));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_id_goes_into_an_address() {
+        assert!(is_id("0c8784d1-2fb7-4b5b-bad1-ea6d51b1800b"));
+        for bad in ["", "0c8784d1", "0c8784d1-2fb7-4b5b-bad1-ea6d51b1800/", "../../../../../../../../../../../../x", "0c8784d12fb74b5bbad1ea6d51b1800b0000"] {
+            assert!(!is_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_read_and_anything_else_is_not() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(146, 146, image::Rgba([200, 150, 40, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert_eq!(read(&png).map(|p| p.dimensions()), Some((146, 146)));
+        assert!(read(b"<html>not a picture</html>").is_none());
+        let mut huge = Vec::new();
+        image::GrayImage::new(3000, 20).write_to(&mut std::io::Cursor::new(&mut huge), image::ImageFormat::Png).unwrap();
+        assert!(read(&huge).is_none());
+    }
+}

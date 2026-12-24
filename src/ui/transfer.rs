@@ -129,8 +129,12 @@ impl App {
 
     fn import_amgp_text(&mut self, cfg: &mut Config, path: &Path, text: &str, names: &[String]) {
         let base = amgp::profile_name_from_path(path);
-        // A DS4Windows profile is XML too; it says so at the top.
-        let read = if crate::ds4win::looks_like(text) { crate::ds4win::import(text, &unique_name(names, &base)) } else { amgp::import(text, &unique_name(names, &base)) };
+        // A Steam Input layout has a format of its own, and a DS4Windows profile is XML too: each
+        // says so at the top.
+        let read = if crate::steamcfg::looks_like(text) {
+            let base = self.steam_name.take().or_else(|| crate::steamcfg::name_for(text, path)).unwrap_or(base);
+            crate::steamcfg::import(text, &unique_name(names, &base))
+        } else if crate::ds4win::looks_like(text) { crate::ds4win::import(text, &unique_name(names, &base)) } else { amgp::import(text, &unique_name(names, &base)) };
         match read {
             Ok(r) => {
                 let name = r.profile.name.clone();

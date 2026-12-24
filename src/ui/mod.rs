@@ -16,6 +16,8 @@ mod clips_page;
 mod tracker_charts;
 mod tracker_look;
 mod tracker_page;
+mod tracker_people;
+mod tracker_profile;
 mod tracker_tables;
 mod kbm_overlay;
 mod game_macros;
@@ -58,7 +60,7 @@ enum PadTab {
     Options,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Controller,
     Kbm,
@@ -136,6 +138,10 @@ pub struct App {
     restore: Option<crate::backup::Backup>,
     /// The game and kind chosen for a starter profile.
     game_pick: Option<String>,
+    /// The Steam Input layouts found on this PC, while their list is open.
+    steam_list: Option<Vec<crate::steamcfg::Layout>>,
+    /// The game whose layout is being brought in, for the profile's name.
+    steam_name: Option<String>,
     game_kind: Option<crate::games::Kind>,
     game_sel: usize,
     overlay_proc: overlay::OverlayProc,
@@ -234,6 +240,14 @@ impl App {
                     app.edit.sets[0].trigger_fx = Some([TriggerFx::Off, TriggerFx::Click]);
                 }
             }
+            if std::env::var("PADLOOM_SNAPSHOT_ONE_HAND").is_ok() {
+                app.edit.easy = crate::model::Easy { hand: Some(Side::Left), steer: true, latch: vec![PadTarget::LeftTrigger, PadTarget::Button(Btn::B)], sticky: false };
+            }
+            if std::env::var("PADLOOM_SNAPSHOT_STEAM").is_ok() {
+                // Made-up ones, not what this PC has.
+                let l = |game: &str, controller: &'static str| crate::steamcfg::Layout { game: game.into(), controller, path: Default::default() };
+                app.steam_list = Some(vec![l("Forza Horizon 5", "PS5"), l("Rocket League", "PS5"), l("Rust", "Xbox One")]);
+            }
             if j.export {
                 app.export_dlg = Some(transfer::ExportDialog::new(&app.edit.name.clone()));
             }
@@ -284,6 +298,8 @@ impl App {
             pad_tab: PadTab::Buttons,
             restore: None,
             game_pick: None,
+            steam_list: None,
+            steam_name: None,
             game_kind: None,
             game_sel: 0,
             overlay_proc: overlay::OverlayProc::default(),
@@ -436,6 +452,42 @@ impl App {
                 self.switch_profile(cfg, &name);
                 let ruled = exe.filter(|e| !cfg.rules.iter().any(|r| r.exe.eq_ignore_ascii_case(e))).map(|exe| cfg.rules.push(AutoRule { exe, profile: name.clone() })).is_some();
                 self.notify(if ruled { tf!("Created {name}, with a rule that switches to it in the game") } else { tf!("Created {name}") }, false);
+            }
+        });
+    }
+
+    /// The controller layouts Steam uses on this PC, under the buttons that make a profile.
+    fn steam_layouts(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        let Some(list) = self.steam_list.clone() else { return };
+        ui.add_space(6.0);
+        egui::Frame::none().fill(pal().inset).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(rt("Your Steam controller layouts").size(14.0).family(semibold()));
+            if list.is_empty() {
+                ui.add(egui::Label::new(rt("None with keys or mouse buttons were found. Steam keeps a layout here once you change a game's controller settings or pick one from the community. A layout saved as a .vdf file comes in with Import.").size(12.0).color(pal().faint)).wrap());
+                return;
+            }
+            ui.add(egui::Label::new(rt("Each becomes a new profile. Turn Steam Input off for the game afterwards, or both will press the keys. Layouts that only pass the controller's own buttons on aren't listed.").size(12.0).color(pal().faint)).wrap());
+            let mut take = None;
+            egui::ScrollArea::vertical().id_salt("steam-layouts").max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
+                for l in &list {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(34.0);
+                        ui.label(egui::RichText::new(&l.game).color(pal().text));
+                        ui.label(egui::RichText::new(l.controller).size(12.0).color(pal().muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(ghost_button("Import")).clicked() {
+                                take = Some(l.clone());
+                            }
+                        });
+                    });
+                }
+            });
+            if let Some(l) = take {
+                self.steam_name = Some(l.game);
+                self.import_path(cfg, &l.path);
+                self.steam_name = None;
+                self.steam_list = None;
             }
         });
     }
@@ -1366,7 +1418,7 @@ impl App {
                 // The buttons run on to a second line where they don't fit, as in languages with longer words.
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text(tx("Profile name")).desired_width((ui.available_width() - 470.0).clamp(110.0, 240.0)));
+                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text(tx("Profile name")).desired_width((ui.available_width() - 570.0).clamp(110.0, 240.0)));
                     let create = |app: &mut App, cfg: &mut Config| {
                         let name = unique_name(&names, &app.new_name);
                         let mut p = Profile::default();
@@ -1383,8 +1435,11 @@ impl App {
                     if ui.add(primary_button("Create profile")).clicked() {
                         create(self, cfg);
                     }
-                    if ui.add(ghost_button("Import")).on_hover_text(tx("Import a .padloom or AntiMicroX .amgp profile")).clicked() {
+                    if ui.add(ghost_button("Import")).on_hover_text(tx("Import a .padloom, AntiMicroX, DS4Windows or Steam Input file")).clicked() {
                         self.import_dialog(cfg);
+                    }
+                    if ui.add(ghost_button("From Steam")).on_hover_text(tx("Bring in a controller layout you use in Steam")).clicked() {
+                        self.steam_list = if self.steam_list.is_some() { None } else { Some(crate::steamcfg::found()) };
                     }
                     if ui.add(ghost_button("Paste code")).on_hover_text(tx("Import a profile from a share code you copied")).clicked() {
                         self.import_code(cfg);
@@ -1396,6 +1451,7 @@ impl App {
                     }
                 });
                 ui.add(egui::Label::new(rt("Export as .padloom to keep everything, as .amgp to open the layout in AntiMicroX, or copy a share code to paste to a friend. Import takes either file; Paste code takes a code.").size(12.0).color(pal().faint)).wrap());
+                self.steam_layouts(ui, cfg);
             });
             ui.add_space(12.0);
 
@@ -1617,9 +1673,9 @@ impl App {
                         });
                     });
                     if crate::lang::now() != crate::lang::Lang::English {
-                        setting_row(ui, "Translations", "They were made by machine and no native speaker has checked them yet. If something reads wrong, say what it should be: it opens a filled-in form on Padloom's GitHub page", |ui| {
+                        setting_row(ui, "Translations", "They were made by machine and no native speaker has checked them yet. If something reads wrong, say what it should be: it opens a private form on padloom.app", |ui| {
                             if ui.add(ghost_button("Suggest a better translation")).clicked() {
-                                platform::open_url(&crate::lang::suggest_url(cfg.language));
+                                crate::report::open_translation(cfg.language);
                             }
                         });
                     }
@@ -1696,7 +1752,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     section_title(ui, "Hardware that isn't recognised");
-                    ui.label(rt("If Padloom doesn't know your keyboard, mouse or controller, send a report. It opens on Padloom's GitHub page in your browser, already filled in with what your devices say they are (maker and model numbers, never serial numbers). You only type what the device is and press Submit. You need a GitHub account.").size(12.0).color(pal().muted));
+                    ui.label(rt("If Padloom doesn't know your keyboard, mouse or controller, send a report. It opens on padloom.app in your browser, already filled in with what your devices say they are (maker and model numbers, never serial numbers). You only type what the device is and press Send. Reports are private, and you don't need an account.").size(12.0).color(pal().muted));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         for (label, kind) in [("Report a keyboard", crate::report::Kind::Keyboard), ("Report a mouse", crate::report::Kind::Mouse), ("Report a controller", crate::report::Kind::Controller)] {

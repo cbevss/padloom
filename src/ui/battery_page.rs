@@ -491,7 +491,7 @@ impl App {
                     card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         section_title(ui, "Connected, no battery shown");
-                        ui.label(rt("Wired devices have none. If one of these is wireless and should show a battery, report it: the report opens on Padloom's GitHub page already filled in, and you only say what the device is.").size(12.0).color(pal().muted));
+                        ui.label(rt("Wired devices have none. If one of these is wireless and should show a battery, report it: the report opens on padloom.app already filled in, and you only say what the device is.").size(12.0).color(pal().muted));
                         ui.add_space(6.0);
                         for e in others {
                             other_row(ui, e);
@@ -547,7 +547,7 @@ fn other_row(ui: &mut egui::Ui, e: &Entry) {
         if e.reading.status == Status::Unsupported {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let text = rt("Not recognised? Report it").size(12.0).color(pal().accent);
-                let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what this device says it is (never a serial number). You only type what the device is, then press Submit. You need a GitHub account.";
+                let tip = "Opens a private report on padloom.app in your browser, already filled in with what this device says it is (never a serial number). You only type what the device is, then press Send.";
                 if ui.add(egui::Label::new(tx(text)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx(tip)).clicked() {
                     crate::report::open_battery(e.name.clone(), e.hardware_id.clone(), e.kind.label().to_string());
                 }

@@ -72,6 +72,7 @@ pub fn action_label(a: &Action) -> String {
         Action::Macro { steps } => tf!("Macro ({} steps)", steps.len()),
         Action::Discord { what } => what.label().to_string(),
         Action::MacroRef { name } => tf!("Macro: {name}"),
+        Action::Keyboard => "On-screen keyboard".to_string(),
         Action::Set { index, mode } => match mode {
             SetMode::Hold => tf!("Hold set {}", index + 1),
             SetMode::Toggle => tf!("Toggle set {}", index + 1),
@@ -349,6 +350,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                     Action::MacroRef { .. } => "Macro",
                     Action::Set { .. } => "Set",
                     Action::Discord { .. } => "Discord",
+                    Action::Keyboard => "Keyboard",
                 };
                 ui.label(rt(kind).size(11.0).color(pal().accent).family(semibold()));
                 match a {
@@ -397,6 +399,9 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
                         ui.label(rt(format!("{} steps", steps.len())).color(pal().muted));
                     }
                     Action::Discord { what } => changed |= segmented(ui, what, &[(DiscordKey::Mute, "Mute"), (DiscordKey::Deafen, "Deafen")]),
+                    Action::Keyboard => {
+                        ui.label(rt("Opens the on-screen keyboard").color(pal().muted));
+                    }
                     Action::Set { index, mode } => {
                         changed |= set_combo(ui, index, aid.with("s"));
                         changed |= segmented(ui, mode, &[(SetMode::Hold, "Hold"), (SetMode::Toggle, "Toggle"), (SetMode::Switch, "Switch")]);
@@ -441,6 +446,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         add(ui, "Mouse wheel", Action::Wheel { dir: WheelDir::Down });
         add(ui, "Move mouse", Action::MouseMove { dx: 0, dy: 0 });
         add(ui, "Type text", Action::Text { text: String::new() });
+        add(ui, "On-screen keyboard", Action::Keyboard);
         add(ui, "Run program", Action::Run { command: String::new() });
         let first = cap.macro_names.first().cloned().unwrap_or_default();
         add(ui, "Saved macro", Action::MacroRef { name: first });

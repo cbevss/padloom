@@ -1,14 +1,19 @@
 // padloom.app: the website's files come from site/, and anything under /api/ is answered here.
 //
+// Reports sent from Padloom (/report, /api/report/ and /api/reports) are in reports.js.
+//
 // /api/r6/ is Padloom's way to the stats.cc API for Rainbow Six Siege. The stats.cc key is a
 // secret kept in Cloudflare (STATS_CC_KEY): it is added to requests here and never sent to
 // anyone. Only the look-ups Padloom makes are allowed, each answer is kept for a while so the
 // same question isn't asked of stats.cc twice, and one address can only ask so often.
 
+import { Reports, page, reports } from "./reports.js";
+
 const UPSTREAM = "https://api.stats.cc/siege/v2";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG = /^[a-z0-9-]{1,48}$/;
-const NAME = /^[\w.\-]{1,32}$/;
+// Xbox names may have spaces in them.
+const NAME = /^[\w.\-](?:[\w.\- ]{0,30}[\w.\-])?$/;
 const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const NUMBER = /^\d{1,3}$/;
 const PLATFORM = /^(pc|console|all)$/;
@@ -16,11 +21,13 @@ const MINUTE = 60, HOUR = 3600, DAY = 86400;
 
 // What each part of a profile may be asked with, and how long its answer is kept.
 const PROFILE_PARTS = {
-  operators: { query: { season: SLUG, playlist: SLUG }, keep: 10 * MINUTE },
+  operators: { query: { season: SLUG, playlist: SLUG, map: SLUG }, keep: 10 * MINUTE },
   maps: { query: { season: SLUG, playlist: SLUG }, keep: 10 * MINUTE },
   matches: { query: { season: SLUG, playlist: SLUG, map: SLUG, before: UUID, limit: NUMBER }, keep: 3 * MINUTE },
-  sessions: { query: {}, keep: 5 * MINUTE },
+  sessions: { query: { playlist: SLUG }, keep: 5 * MINUTE },
   summary: { query: { playlist: SLUG, start_date: DATE, end_date: DATE }, keep: 10 * MINUTE },
+  // Who a player has met over the last months hardly changes from one match to the next.
+  encounters: { query: { season: SLUG, playlist: SLUG, type: /^(team|enemy)$/, limit: NUMBER }, keep: 30 * MINUTE },
 };
 
 /** The stats.cc path for a request, with how long to keep its answer, or null if it isn't one Padloom makes. */
@@ -49,7 +56,10 @@ function route(path, params) {
       const part = PROFILE_PARTS[parts[2]];
       return made(`/profiles/${parts[1].toLowerCase()}/${parts[2]}`, pick(part.query), part.keep);
     }
-    if (parts.length === 3 && SLUG.test(parts[1]) && !UUID.test(parts[1]) && NAME.test(parts[2])) return made(`/profiles/${parts[1]}/${encodeURIComponent(parts[2])}`, "", 5 * MINUTE);
+    if (parts.length === 3 && SLUG.test(parts[1]) && !UUID.test(parts[1])) {
+      const name = parts[2].replaceAll("%20", " ");
+      if (NAME.test(name)) return made(`/profiles/${parts[1]}/${encodeURIComponent(name)}`, "", 5 * MINUTE);
+    }
   }
   // A match that has ended never changes.
   if (parts.length === 2 && parts[0] === "match" && UUID.test(parts[1])) return made(`/matches/${parts[1].toLowerCase()}`, "", 7 * DAY);
@@ -112,13 +122,18 @@ async function siege(request, env, ctx, url) {
   return json(text, answer.status >= 500 ? 502 : answer.status, { "x-padloom-kept": "no" });
 }
 
+// Cloudflare finds the store for reports by this name.
+export { Reports };
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (/^\/report(\.html|\/)?$/i.test(url.pathname)) return page(request, env, url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     // Says only whether the key has been set, never what it is.
     if (url.pathname === "/api/health") return json({ ok: true, key: Boolean(env.STATS_CC_KEY) });
     if (url.pathname.startsWith("/api/r6/")) return siege(request, env, ctx, url);
+    if (url.pathname.startsWith("/api/report")) return (await reports(request, env, url)) || json({ kind: "not_found" }, 404);
     return json({ kind: "not_found" }, 404);
   },
 };

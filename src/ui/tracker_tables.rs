@@ -1,44 +1,21 @@
 //! The Tracker tab's tables: operators, maps, the leaderboard and the search.
 
-use super::theme::{display, figures, ghost_button, lerp_color, pal, primary_button, rt, segmented, ts, tx};
-use super::tracker_charts::{skyline, top_text, Crowd};
+use super::theme::{figures, lerp_color, pal, rt, segmented, ts, tx};
+use super::tracker_charts::{operator_chart, skyline, top_text, Crowd, Dot};
 use super::tracker_look::*;
-use super::tracker_page::{crowd_path, hours, waiting, Tab, PLATFORMS};
+use super::tracker_page::{crowd_path, hours, part_path, waiting};
+use super::tracker_people::portrait;
 use super::App;
 use crate::lang::meant;
+use crate::model::{Config, Player};
 use crate::tracker;
-use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Rounding, Sense, Stroke};
+use eframe::egui::{self, vec2, Align, Align2, FontId, Layout, Rect, Rounding, Sense, Stroke};
 use serde_json::Value;
 
 /// A player's clutches in a row of figures: won, and how many there were.
 fn clutches(v: &Value) -> (f64, f64) {
     let sum = |end: &str| ["1v1", "1v2", "1v3", "1v4", "1v5", "1vx"].iter().map(|k| tracker::n(&v[format!("clutch_{k}_{end}")])).sum::<f64>();
     (sum("wins"), sum("wins") + sum("losses"))
-}
-
-/// One of the boxes above a table that name its leaders: what it leads in, who it is, and the
-/// figure large at the right, over a wash of its own colour.
-#[allow(clippy::too_many_arguments)]
-fn leader(ui: &mut egui::Ui, width: f32, edge: Color32, title: &str, operator: Option<&str>, name: String, figure: String, under: String) {
-    let high = if operator.is_some() { 92.0 } else { 86.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(width, high), Sense::hover());
-    let card = pal().card;
-    gradient(ui.painter(), rect, 12.0, |x, _| lerp_color(card, edge, 0.24 * (1.0 - x / 0.9).max(0.0)));
-    ui.painter().rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, line()));
-    let mut left = rect.left() + 16.0;
-    if let Some(slug) = operator {
-        let icon = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 34.0), vec2(68.0, 68.0));
-        paint_operator(ui, icon, slug, edge);
-        left = icon.right() + 12.0;
-    }
-    let big = ui.painter().text(rect.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, figure, FontId::new(27.0, display()), ink());
-    let area = Rect::from_min_max(pos2(left, rect.top()), pos2(big.left() - 8.0, rect.bottom()));
-    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
-    c.spacing_mut().item_spacing.y = 1.0;
-    c.add_space((high - 60.0) / 2.0);
-    c.add(egui::Label::new(rt(title).size(12.5).color(muted())).truncate());
-    c.add(egui::Label::new(din(plain(name)).size(20.0).color(ink())).truncate());
-    c.add(egui::Label::new(plain(under).size(12.0).color(faint())).truncate());
 }
 
 /// What a leaderboard can be by, in words.
@@ -156,56 +133,126 @@ fn pager(ui: &mut egui::Ui, page: usize, pages: usize) -> Option<usize> {
 }
 
 impl App {
-    pub(super) fn tracker_operators(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, id: &str) {
-        let answer = tracker::get(ctx, &format!("/profile/{id}/operators"));
+    /// The choices over the operators and the maps: which season, and which playlist of it.
+    /// Gives back the season the relay is asked for; none is every season together.
+    fn table_choices(&mut self, ui: &mut egui::Ui, config: Option<&Value>, profile: &Value) -> Option<String> {
+        let played = tracker::seasons_of(config, profile);
+        let current = tracker::current_season(config).filter(|s| played.contains(s)).or_else(|| played.first().cloned());
+        let season = match &self.tracker.here.table_season {
+            Some(s) if s.is_empty() => None,
+            Some(s) if played.contains(s) => Some(s.clone()),
+            _ => current.clone(),
+        };
+        let of = |s: &str| format!("{} {}", season_code(config, s), tracker::name(config, "seasons", s));
+        labelled(ui, "Season", |ui| {
+            egui::ComboBox::from_id_salt("table-season").width(186.0).selected_text(season.as_deref().map_or_else(|| rt("Every season"), |s| plain(of(s)))).show_ui(ui, |ui| {
+                if ui.selectable_label(season.is_none(), rt("Every season")).clicked() {
+                    self.tracker.here.table_season = Some(String::new());
+                }
+                for s in &played {
+                    if ui.selectable_label(season.as_ref() == Some(s), plain(of(s))).clicked() {
+                        self.tracker.here.table_season = Some(s.clone());
+                    }
+                }
+            });
+        });
+        labelled(ui, "Playlist", |ui| {
+            Self::playlist_list(ui, "table-playlist", 150.0, config, profile, &mut self.tracker.here.table_playlist);
+        });
+        season
+    }
+
+    pub(super) fn tracker_operators(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, id: &str) {
+        let mut season = None;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            season = self.table_choices(ui, config, profile);
+            labelled(ui, "Map", |ui| {
+                let mut maps: Vec<(String, String)> = config.and_then(|c| c["maps"].as_object()).into_iter().flatten().filter(|(_, m)| m["is_filterable"].as_bool() == Some(true)).map(|(slug, _)| (tracker::name(config, "maps", slug), slug.clone())).collect();
+                maps.sort();
+                let chosen = &mut self.tracker.here.table_map;
+                egui::ComboBox::from_id_salt("table-map").width(140.0).selected_text(chosen.as_deref().map_or_else(|| rt("Every map"), |m| plain(tracker::name(config, "maps", m)))).show_ui(ui, |ui| {
+                    if ui.selectable_label(chosen.is_none(), rt("Every map")).clicked() {
+                        *chosen = None;
+                    }
+                    for (name, slug) in maps {
+                        if ui.selectable_label(chosen.as_ref() == Some(&slug), plain(name)).clicked() {
+                            *chosen = Some(slug);
+                        }
+                    }
+                });
+            });
+            labelled(ui, "Side", |ui| {
+                segmented(ui, &mut self.tracker.operator_side, &[(0, "Both"), (1, "Attackers"), (2, "Defenders")]);
+            });
+        });
+        ui.add_space(GAP);
+        let here = &self.tracker.here;
+        let answer = tracker::get(ctx, &part_path(id, "operators", season.as_deref(), here.table_playlist.as_deref(), here.table_map.as_deref()));
         if !waiting(ui, &answer) {
             return;
         }
         let Some(list) = answer.ready().and_then(Value::as_array) else { return };
-        let played: Vec<&Value> = list.iter().filter(|o| tracker::n(&o["rounds_played"]) > 0.0).collect();
-        if played.is_empty() {
-            return note(ui, "stats.cc has no operator rounds for this player yet.", muted());
-        }
         let slug = |o: &Value| o["operator"].as_str().unwrap_or("").to_string();
         let side_of = |o: &Value| config.and_then(|c| c["operators"][slug(o).as_str()]["side"].as_str()).unwrap_or("").to_string();
+        let wanted = self.tracker.operator_side;
+        let played: Vec<&Value> = list.iter().filter(|o| tracker::n(&o["rounds_played"]) > 0.0).collect();
+        if played.is_empty() {
+            note(ui, "No rounds that fit these choices.", muted());
+            ui.add_space(GAP);
+            return;
+        }
         let rounds = |o: &Value| tracker::n(&o["rounds_played"]);
         let won = |o: &Value| tracker::share(tracker::n(&o["wins"]), tracker::n(&o["wins"]) + tracker::n(&o["losses"]));
         let kd = |o: &Value| tracker::ratio(tracker::n(&o["kills"]), tracker::n(&o["deaths"]));
         let hs = |o: &Value| tracker::share(tracker::n(&o["headshots"]), tracker::n(&o["kills"]));
         let tint = |o: &Value| tracker::colour(config, "operators", &slug(o)).map_or_else(accent, rgb);
+        let total = |of: &[&Value], k: &str| of.iter().map(|o| tracker::n(&o[k])).sum::<f64>();
 
-        // The leaders, among operators played enough for the figure to mean something.
-        let enough: Vec<&Value> = {
-            let often: Vec<&Value> = played.iter().copied().filter(|o| rounds(o) >= 20.0).collect();
-            if often.is_empty() { played.clone() } else { often }
-        };
-        let third = (ui.available_width() - 2.0 * GAP) / 3.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            if let Some(o) = played.iter().copied().max_by(|a, b| rounds(a).total_cmp(&rounds(b))) {
-                leader(ui, third, tint(o), "Most played", Some(slug(o).as_str()), tracker::name(config, "operators", &slug(o)), num(rounds(o)), tf!("{} rounds, {} won", num(rounds(o)), format!("{:.0}%", won(o))));
-            }
-            if let Some(o) = enough.iter().copied().max_by(|a, b| kd(a).total_cmp(&kd(b))) {
-                leader(ui, third, tint(o), "Best K/D", Some(slug(o).as_str()), tracker::name(config, "operators", &slug(o)), format!("{:.2}", kd(o)), tf!("{} kills, {} deaths", num(tracker::n(&o["kills"])), num(tracker::n(&o["deaths"]))));
-            }
-            if let Some(o) = enough.iter().copied().max_by(|a, b| won(a).total_cmp(&won(b))) {
-                leader(ui, third, tint(o), "Most rounds won", Some(slug(o).as_str()), tracker::name(config, "operators", &slug(o)), format!("{:.0}%", won(o)), tf!("{} rounds, {} won", num(rounds(o)), format!("{:.0}%", won(o))));
+        // All of them at a glance, one side at a time: both together would hide one another.
+        panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut side = if wanted == 0 { self.tracker.chart_side } else { wanted - 1 };
+            let of: Vec<&Value> = played.iter().copied().filter(|o| side_of(o) == ["attacker", "defender"][side]).collect();
+            // A round or two says nothing about an operator; those wait in the table.
+            let most = of.iter().map(|o| rounds(o)).fold(0.0, f64::max);
+            let least = if most >= 12.0 { (most * 0.04).ceil().max(3.0) } else { 1.0 };
+            let dots: Vec<Dot> = of.iter().filter(|o| rounds(o) >= least).map(|o| Dot { slug: o["operator"].as_str().unwrap_or(""), name: tracker::name(config, "operators", &slug(o)), tint: tint(o), kd: kd(o), won: won(o), rounds: rounds(o) }).collect();
+            ui.horizontal(|ui| {
+                if wanted == 0 && segmented(ui, &mut side, &[(0, "Attackers"), (1, "Defenders")]) {
+                    self.tracker.chart_side = side;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(rt("Your average").size(12.5).color(muted()));
+                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 12.0), Sense::hover());
+                    ui.painter().extend(egui::Shape::dashed_line(&[r.left_center(), r.right_center()], Stroke::new(1.0_f32, accent()), 4.0, 4.0));
+                    if least > 1.0 {
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(plain(tf!("Played {} rounds or more", num(least))).size(12.5).color(faint())).truncate());
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            if dots.is_empty() {
+                note(ui, "No rounds on this side.", muted());
+            } else {
+                operator_chart(ui, &dots, (tracker::ratio(total(&of, "kills"), total(&of, "deaths")), tracker::share(total(&of, "wins"), total(&of, "wins") + total(&of, "losses"))));
             }
         });
         ui.add_space(GAP);
 
         // Attack and defence, side by side.
-        columns(ui, &[1.0, 1.0], 700.0, |ui, n| {
+        columns(ui, &[1.0, 1.0], 620.0, |ui, n| {
             let (side, title) = [("attacker", "Attack"), ("defender", "Defence")][n];
             let of: Vec<&Value> = played.iter().copied().filter(|o| side_of(o) == side).collect();
-            let sum = |k: &str| of.iter().map(|o| tracker::n(&o[k])).sum::<f64>();
+            let sum = |k: &str| total(&of, k);
             let (share, kd) = (tracker::share(sum("wins"), sum("wins") + sum("losses")), tracker::ratio(sum("kills"), sum("deaths")));
-            boxed(ui, title, Some(tf!("{} operators", of.len())), |ui| {
-                stats(ui, 5, &[
-                    ("Rounds won", pct(share), tf!("{} rounds", num(sum("rounds_played"))), rate_colour(share)),
-                    ("K/D", format!("{kd:.2}"), tf!("{} kills", num(sum("kills"))), kd_colour(kd)),
-                    ("Headshots", format!("{:.0}%", tracker::share(sum("headshots"), sum("kills"))), tf!("{} kills", num(sum("headshots"))), ink()),
-                    ("First kills", num(sum("opening_kills")), tf!("first to die in {}", num(sum("opening_deaths"))), ink()),
+            boxed(ui, title, Some(tf!("{} rounds", num(sum("rounds_played")))), |ui| {
+                stats(ui, 4, &[
+                    ("Rounds won", format!("{share:.0}%"), String::new(), rate_colour(share)),
+                    ("K/D", format!("{kd:.2}"), String::new(), kd_colour(kd)),
+                    ("Headshots", format!("{:.0}%", tracker::share(sum("headshots"), sum("kills"))), String::new(), ink()),
+                    ("First kills", num(sum("opening_kills")), String::new(), ink()),
                 ]);
                 ui.add_space(8.0);
                 split_bar(ui, ui.available_width(), 6.0, &[(sum("wins"), win()), (sum("losses"), loss())]);
@@ -214,14 +261,7 @@ impl App {
 
         panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                segmented(ui, &mut self.tracker.operator_side, &[(0, "All"), (1, "Attackers"), (2, "Defenders")]);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(egui::Label::new(rt("Every season and playlist together. Click a heading to sort by it.").size(12.5).color(faint())).truncate());
-                });
-            });
-            ui.add_space(8.0);
-            let mut rows: Vec<&Value> = played.iter().copied().filter(|o| match self.tracker.operator_side { 1 => side_of(o) == "attacker", 2 => side_of(o) == "defender", _ => true }).collect();
+            let mut rows: Vec<&Value> = played.iter().copied().filter(|o| match wanted { 1 => side_of(o) == "attacker", 2 => side_of(o) == "defender", _ => true }).collect();
             let by: &dyn Fn(&Value) -> f64 = match self.tracker.operator_sort {
                 1 => &won,
                 2 => &kd,
@@ -233,8 +273,10 @@ impl App {
             rows.sort_by(|a, b| by(b).total_cmp(&by(a)));
             let most = played.iter().map(|o| rounds(o)).fold(1.0, f64::max);
             use Side::{Left, Right};
-            let more = if ui.available_width() >= 860.0 { 1.0 } else { 0.0 };
-            let w = cols(ui.available_width(), &[("Operator", 2.35, Left), ("Rounds", 1.3, Left), ("Rounds won", 1.45, Left), ("K/D", 0.65, Right), ("Headshots", 0.95, Right), ("Kills", 0.7, Right), ("Deaths", 0.75, Right), ("First kills / deaths", 1.35 * more, Right), ("Clutches", 0.9 * more, Right), ("2 / 3 / 4 / 5 kills", 1.35 * more, Right)]);
+            // What there is no room for is left out, the least asked for first.
+            let room = ui.available_width();
+            let (some, all) = (f32::from(u8::from(room >= 750.0)), f32::from(u8::from(room >= 940.0)));
+            let w = cols(room, &[("Operator", 2.0, Left), ("Rounds", 1.3, Left), ("Rounds won", 1.4, Left), ("K/D", 0.65, Right), ("Headshots", 0.95, Right), ("Kills", 0.65, Right), ("Deaths", 0.75, Right), ("First kills / deaths", 1.5 * some, Right), ("Clutches", 0.9 * some, Right), ("2 / 3 / 4 / 5 kills", 1.35 * all, Right)]);
             // Which heading sorts by what; a heading that sorts by nothing is left alone.
             let sorts = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), None, None, None];
             if let Some(Some(sort)) = header(ui, &w, sorts.iter().position(|s| *s == Some(self.tracker.operator_sort)), |i| sorts[i].is_some()).and_then(|i| sorts.get(i)) {
@@ -264,51 +306,91 @@ impl App {
         ui.add_space(GAP);
     }
 
-    pub(super) fn tracker_maps(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, id: &str) {
-        let answer = tracker::get(ctx, &format!("/profile/{id}/maps"));
+    pub(super) fn tracker_maps(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, id: &str) {
+        let mut season = None;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            season = self.table_choices(ui, config, profile);
+            labelled(ui, "Search", |ui| {
+                let wide = (ui.available_width() - 4.0).clamp(120.0, 260.0);
+                ui.add(egui::TextEdit::singleline(&mut self.tracker.here.map_query).hint_text(rt("Find a map").color(faint())).desired_width(wide).margin(egui::Margin::symmetric(10.0, 7.0)).char_limit(24));
+            });
+        });
+        ui.add_space(GAP);
+        let answer = tracker::get(ctx, &part_path(id, "maps", season.as_deref(), self.tracker.here.table_playlist.as_deref(), None));
         if !waiting(ui, &answer) {
             return;
         }
         let Some(list) = answer.ready().and_then(Value::as_array) else { return };
-        let played: Vec<&Value> = list.iter().filter(|m| tracker::n(&m["matches_played"]) > 0.0).collect();
-        if played.is_empty() {
-            return note(ui, "stats.cc has no maps for this player yet.", muted());
-        }
         let name = |m: &Value| tracker::name(config, "maps", m["map"].as_str().unwrap_or(""));
+        let looked = self.tracker.here.map_query.trim().to_lowercase();
+        let played: Vec<&Value> = list.iter().filter(|m| tracker::n(&m["matches_played"]) > 0.0 && name(m).to_lowercase().contains(&looked)).collect();
+        if played.is_empty() {
+            note(ui, "No map that fits these choices.", muted());
+            ui.add_space(GAP);
+            return;
+        }
         let matches = |m: &Value| tracker::n(&m["matches_played"]);
         let won = |m: &Value| tracker::share(tracker::n(&m["wins"]), tracker::n(&m["wins"]) + tracker::n(&m["losses"]));
         let rounds_won = |m: &Value| tracker::share(tracker::n(&m["round_wins"]), tracker::n(&m["round_wins"]) + tracker::n(&m["round_losses"]));
         let kd = |m: &Value| tracker::ratio(tracker::n(&m["kills"]), tracker::n(&m["deaths"]));
         let hs = |m: &Value| tracker::share(tracker::n(&m["headshots"]), tracker::n(&m["kills"]));
-        let time = |m: &Value| tracker::n(&m["playtime"]);
+        let lived = |m: &Value| tracker::share(tracker::n(&m["round_survivals"]), tracker::n(&m["rounds"]));
 
-        let enough: Vec<&Value> = {
-            let often: Vec<&Value> = played.iter().copied().filter(|m| matches(m) >= 5.0).collect();
-            if often.is_empty() { played.clone() } else { often }
-        };
-        let quarter = (ui.available_width() - 3.0 * GAP) / 4.0;
-        let record = |m: &Value| tf!("{} matches, {} won", num(matches(m)), format!("{:.0}%", won(m)));
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            if let Some(m) = played.iter().copied().max_by(|a, b| matches(a).total_cmp(&matches(b))) {
-                leader(ui, quarter, faint(), "Most played", None, name(m), num(matches(m)), hours(time(m)));
+        panel().inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 6.0, bottom: 8.0 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut rows = played.clone();
+            let by: &dyn Fn(&Value) -> f64 = match self.tracker.map_sort {
+                1 => &|m: &Value| tracker::n(&m["wins"]),
+                2 => &won,
+                3 => &rounds_won,
+                4 => &kd,
+                5 => &hs,
+                6 => &lived,
+                _ => &matches,
+            };
+            rows.sort_by(|a, b| by(b).total_cmp(&by(a)));
+            use Side::{Left, Right};
+            let room = ui.available_width();
+            let (some, all) = (f32::from(u8::from(room >= 750.0)), f32::from(u8::from(room >= 940.0)));
+            let w = cols(room, &[("Map", 2.0, Left), ("Matches", 0.9, Right), ("Wins", 0.7, Right), ("Win rate", 0.95, Right), ("Rounds won", 1.25 * some, Right), ("K/D", 0.65, Right), ("First kills / deaths", 1.65, Right), ("Headshots", 1.0, Right), ("Survived", 0.9 * some, Right), ("Clutches", 0.95 * some, Right), ("Time played", 1.1 * all, Right), ("Aces", 0.6 * all, Right)]);
+            let sorts = [None, Some(0), Some(1), Some(2), Some(3), Some(4), None, Some(5), Some(6), None, None, None];
+            if let Some(Some(sort)) = header(ui, &w, sorts.iter().position(|s| *s == Some(self.tracker.map_sort)), |i| sorts[i].is_some()).and_then(|i| sorts.get(i)) {
+                self.tracker.map_sort = *sort;
             }
-            if let Some(m) = enough.iter().copied().max_by(|a, b| won(a).total_cmp(&won(b))) {
-                leader(ui, quarter, win(), "Best map", None, name(m), format!("{:.0}%", won(m)), record(m));
-            }
-            if let Some(m) = enough.iter().copied().min_by(|a, b| won(a).total_cmp(&won(b))) {
-                leader(ui, quarter, loss(), "Hardest map", None, name(m), format!("{:.0}%", won(m)), record(m));
-            }
-            if let Some(m) = enough.iter().copied().max_by(|a, b| kd(a).total_cmp(&kd(b))) {
-                leader(ui, quarter, faint(), "Best K/D", None, name(m), format!("{:.2}", kd(m)), tf!("{} kills, {} deaths", num(tracker::n(&m["kills"])), num(tracker::n(&m["deaths"]))));
+            for m in rows {
+                let g = |k: &str| tracker::n(&m[k]);
+                // Lit by how the player does there: green where more is won than lost.
+                let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 50.0));
+                let (card, tint) = (pal().card, rate_colour(won(m)));
+                if matches(m) >= 3.0 && tint != ink() {
+                    gradient(ui.painter(), area, 0.0, |x, _| lerp_color(card, tint, 0.15 * (1.0 - x / 0.42).max(0.0)));
+                }
+                row(ui, &w, 50.0, None, |r| {
+                    r.cell(|ui| {
+                        ui.add(egui::Label::new(din(plain(name(m))).size(17.0).color(ink())).truncate());
+                    });
+                    r.text(num(matches(m)), ink());
+                    r.text(num(g("wins")), ink());
+                    r.strong(format!("{:.0}%", won(m)), rate_colour(won(m)));
+                    r.text(format!("{:.0}%", rounds_won(m)), ink());
+                    r.strong(format!("{:.2}", kd(m)), kd_colour(kd(m)));
+                    let ahead = g("opening_kills") - g("opening_deaths");
+                    r.text(format!("{} / {}  ({})", num(g("opening_kills")), num(g("opening_deaths")), signed(ahead)), if ahead == 0.0 { ink() } else { way_colour(ahead) });
+                    r.text(format!("{:.0}%", hs(m)), ink());
+                    r.text(format!("{:.0}%", lived(m)), ink());
+                    r.text(format!("{} / {}", num(g("clutch_wins")), num(g("clutches"))), if g("clutch_wins") > 0.0 { ink() } else { muted() });
+                    r.text(hours(g("playtime")), muted());
+                    r.text(num(g("kills_5k")), if g("kills_5k") > 0.0 { gold() } else { muted() });
+                });
             }
         });
         ui.add_space(GAP);
 
-        // Everything together, across every map.
+        // Everything together, across the maps listed.
         let sum = |k: &str| played.iter().map(|m| tracker::n(&m[k])).sum::<f64>();
-        boxed(ui, "Every map together", Some(ts("Every season and playlist together. Click a heading to sort by it.")), |ui| {
-            stats(ui, 8, &[
+        boxed(ui, "These maps together", None, |ui| {
+            stats(ui, 4, &[
                 ("Matches", num(sum("matches_played")), String::new(), ink()),
                 ("Matches won", pct(tracker::share(sum("wins"), sum("wins") + sum("losses"))), String::new(), rate_colour(tracker::share(sum("wins"), sum("wins") + sum("losses")))),
                 ("Rounds won", pct(tracker::share(sum("round_wins"), sum("round_wins") + sum("round_losses"))), String::new(), ink()),
@@ -319,50 +401,11 @@ impl App {
                 ("Aces", num(sum("kills_5k")), String::new(), if sum("kills_5k") > 0.0 { gold() } else { ink() }),
             ]);
         });
-
-        panel().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut rows = played.clone();
-            let by: &dyn Fn(&Value) -> f64 = match self.tracker.map_sort {
-                1 => &won,
-                2 => &rounds_won,
-                3 => &kd,
-                4 => &hs,
-                5 => &time,
-                _ => &matches,
-            };
-            rows.sort_by(|a, b| by(b).total_cmp(&by(a)));
-            let most = played.iter().map(|m| matches(m)).fold(1.0, f64::max);
-            use Side::{Left, Right};
-            let more = if ui.available_width() >= 860.0 { 1.0 } else { 0.0 };
-            let w = cols(ui.available_width(), &[("Map", 1.75, Left), ("Matches", 1.25, Left), ("Won \u{2013} lost", 1.0, Right), ("Matches won", 1.55, Left), ("Rounds won", 1.55, Left), ("K/D", 0.65, Right), ("Headshots", 0.95, Right), ("Time played", 1.15 * more, Right), ("Clutches", 0.9 * more, Right), ("Survived", 0.85 * more, Right), ("Aces", 0.55 * more, Right)]);
-            let sorts = [None, Some(0), None, Some(1), Some(2), Some(3), Some(4), Some(5), None, None, None];
-            if let Some(Some(sort)) = header(ui, &w, sorts.iter().position(|s| *s == Some(self.tracker.map_sort)), |i| sorts[i].is_some()).and_then(|i| sorts.get(i)) {
-                self.tracker.map_sort = *sort;
-            }
-            for m in rows {
-                let g = |k: &str| tracker::n(&m[k]);
-                row(ui, &w, 38.0, None, |r| {
-                    r.name(name(m));
-                    r.cell(|ui| metered(ui, num(matches(m)), matches(m) / most, accent()));
-                    r.text(format!("{} \u{2013} {}", num(g("wins")), num(g("losses"))), muted());
-                    r.cell(|ui| against_half(ui, won(m)));
-                    r.cell(|ui| against_half(ui, rounds_won(m)));
-                    r.strong(format!("{:.2}", kd(m)), kd_colour(kd(m)));
-                    r.text(format!("{:.0}%", hs(m)), ink());
-                    r.text(hours(time(m)), muted());
-                    r.text(format!("{} / {}", num(g("clutch_wins")), num(g("clutches"))), if g("clutch_wins") > 0.0 { ink() } else { muted() });
-                    r.text(format!("{:.0}%", tracker::share(g("round_survivals"), g("rounds"))), ink());
-                    r.text(num(g("kills_5k")), if g("kills_5k") > 0.0 { gold() } else { muted() });
-                });
-            }
-        });
-        ui.add_space(GAP);
     }
 
     /// Everyone ranked, division by division, and the best of them: by game mode, by what they
     /// lead in, and by what they play on.
-    pub(super) fn tracker_board(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, me: Option<&Value>, still: bool) {
+    pub(super) fn tracker_board(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, me: Option<&Value>, still: bool) {
         let families: [(usize, &str, &str); 3] = [(2, "all", "Global"), (0, "pc", "PC"), (1, "console", meant("Console", "Game consoles"))];
         let modes = modes(config);
         let at = modes.iter().position(|m| Some(&m.slug) == self.tracker.board_mode.as_ref()).unwrap_or(0);
@@ -510,6 +553,13 @@ impl App {
                         ui.label(din(plain(num(place))).size(if first { 24.0 } else { 15.5 }).color(if first { ink() } else { muted() }));
                     });
                     r.cell(|ui| {
+                        if let Some(who) = tracker::player_of(p) {
+                            let side = if first { 40.0 } else { 26.0 };
+                            let (picture, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                            // The level has a column of its own here.
+                            portrait(ui, picture, &Player { level: 0, ..who }, first.then(|| rank_tint(config, rank)));
+                            ui.add_space(4.0);
+                        }
                         ui.add(egui::Label::new(bold(plain(name)).size(if first { 16.0 } else { 14.0 }).color(ink())).truncate());
                         if family == "all" {
                             ui.add(egui::Label::new(plain(tracker::name(config, "platforms", p["platform"].as_str().unwrap_or(""))).size(12.0).color(faint())).truncate());
@@ -532,7 +582,7 @@ impl App {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
                 {
-                    look_up = p["platform"].as_str().map(|pl| (pl.to_string(), name.to_string()));
+                    look_up = tracker::player_of(p);
                 }
             }
         });
@@ -547,124 +597,8 @@ impl App {
             }
         }
         ui.add_space(GAP);
-        if let Some((platform, name)) = look_up {
-            self.tracker.viewing = Some((platform, tracker::clean_name(&name)));
-            self.tracker.tab = Tab::Profile;
-        }
-    }
-
-    /// The top of the page: what it is, whose numbers these are, and looking a player up, at
-    /// hand whatever tab is open.
-    pub(super) fn tracker_top(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.heading(rt("Siege Tracker"));
-                // The credit stats.cc asks for, on the same screen as its numbers.
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(rt("Powered by").size(12.5).color(muted()));
-                    ui.hyperlink_to(plain("stats.cc").size(12.5), tracker::SITE);
-                    if tracker::busy() {
-                        ui.add_space(4.0);
-                        ui.add(egui::Spinner::new().size(12.0));
-                    }
-                });
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let name = tracker::clean_name(&self.tracker.query);
-                // stats.cc matches the start of a name; a letter or two would match half the game.
-                let pressed = ui.add_enabled(name.len() >= 3, primary_button("Search")).clicked();
-                // Given from the right, as this side of the row is laid out.
-                let options: Vec<(usize, &str)> = PLATFORMS.iter().enumerate().rev().map(|(i, (_, name))| (i, *name)).collect();
-                segmented(ui, &mut self.tracker.search_platform, &options);
-                let wide = (ui.available_width() - 20.0).clamp(90.0, 300.0);
-                let typed = ui.add(egui::TextEdit::singleline(&mut self.tracker.query).hint_text(rt("Find a player").color(faint())).desired_width(wide).margin(egui::Margin { left: 32.0, right: 10.0, top: 7.0, bottom: 7.0 })).on_hover_text(tx("Search for a player: Ubisoft name, or the start of it"));
-                // A magnifying glass at its start.
-                let at = typed.rect.left_center() + vec2(-17.0, -1.0);
-                ui.painter().circle_stroke(at, 4.6, Stroke::new(1.5_f32, muted()));
-                ui.painter().line_segment([at + vec2(3.4, 3.4), at + vec2(7.0, 7.0)], Stroke::new(1.8_f32, muted()));
-                let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (pressed || enter) && name.len() >= 3 {
-                    self.tracker.searched = Some((PLATFORMS[self.tracker.search_platform.min(2)].0.to_string(), name));
-                }
-            });
-        });
-    }
-
-    /// The players the search found, above whatever else the page shows, until one is opened
-    /// or the list is closed.
-    pub(super) fn tracker_found(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>) {
-        let Some((platform, name)) = self.tracker.searched.clone() else { return };
-        let mut close = false;
-        ui.horizontal(|ui| {
-            roomy(ui);
-            ui.label(din(plain(tf!("Players whose name starts with \u{201C}{name}\u{201D}"))).size(super::theme::SECTION).color(ink()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = ui.add(ghost_button("Close")).clicked();
-                ui.add(egui::Label::new(rt("Open one, then press Claim profile if it is you.").size(12.5).color(faint())).truncate());
-            });
-        });
-        ui.add_space(6.0);
-        if close {
-            self.tracker.searched = None;
-            return;
-        }
-        let found = tracker::get(ctx, &format!("/search?platform={platform}&username={name}"));
-        if !waiting(ui, &found) {
-            ui.add_space(GAP);
-            return;
-        }
-        let Some(list) = found.ready().and_then(Value::as_array) else { return };
-        if list.is_empty() {
-            note(ui, tf!("No player whose name starts with \u{201C}{name}\u{201D} on that platform."), muted());
-            ui.add_space(GAP);
-            return;
-        }
-        let mut look_up = None;
-        panel().inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 6.0, bottom: 8.0 }).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            use Side::{Left, Right};
-            let w = cols(ui.available_width(), &[(meant("Player", "Player name"), 2.4, Left), ("Rank", 1.7, Left), ("RP", 0.8, Right), ("Matches", if ui.available_width() >= 860.0 { 0.85 } else { 0.0 }, Right), ("Won \u{2013} lost", 1.1, Right), ("Win rate", 1.5, Left), ("K/D", 0.7, Right), ("Headshots", 1.0, Right)]);
-            header(ui, &w, None, |_| false);
-            for hit in list {
-                let p = &hit["profile"];
-                let Some(username) = p["username"].as_str() else { continue };
-                // Whichever ranked queue the player has more points in.
-                let solo = tracker::n(&p["ranked_solo_season_record"]["rank_points"]) > tracker::n(&p["ranked_season_record"]["rank_points"]);
-                let (season, rec) = if solo { (&p["ranked_solo_season_record"], &p["ranked_solo_season_mode_record"]) } else { (&p["ranked_season_record"], &p["ranked_season_mode_record"]) };
-                let g = |k: &str| tracker::n(&rec[k]);
-                let rank = season["rank"].as_str().unwrap_or("");
-                if row(ui, &w, 50.0, None, |r| {
-                    r.cell(|ui| {
-                        two_lines(ui, bold(plain(username)).size(15.0).color(ink()), plain(tf!("Level {}", num(tracker::n(&p["level"])))).size(12.0).color(muted()));
-                        if p["is_cheating_banned"].as_bool() == Some(true) {
-                            chip(ui, ts("Banned for cheating"), loss());
-                        }
-                    });
-                    r.cell(|ui| rank_cell(ui, config, rank, 38.0));
-                    r.strong(if rank.is_empty() { "\u{2013}".to_string() } else { num(tracker::n(&season["rank_points"])) }, ink());
-                    if rec.is_object() {
-                        r.text(num(g("matches")), ink());
-                        r.text(format!("{} \u{2013} {}", num(g("wins")), num(g("losses"))), muted());
-                        r.cell(|ui| against_half(ui, g("wr")));
-                        r.strong(format!("{:.2}", g("kd")), kd_colour(g("kd")));
-                        r.text(format!("{:.0}%", g("hs")), ink());
-                    }
-                })
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                {
-                    look_up = Some((p["platform"].as_str().unwrap_or(&platform).to_string(), tracker::clean_name(username)));
-                }
-            }
-        });
-        ui.add_space(GAP);
-        if let Some(who) = look_up {
-            self.tracker.viewing = Some(who);
-            self.tracker.tab = Tab::Profile;
-            self.tracker.open_match = None;
-            self.tracker.searched = None;
+        if let Some(p) = look_up {
+            self.tracker.show(cfg, p);
         }
     }
 }

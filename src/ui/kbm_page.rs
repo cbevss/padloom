@@ -500,10 +500,10 @@ mod tests {
     }
 }
 
-/// "Not recognised? Report it": opens a filled-in report on Padloom's GitHub page.
+/// "Not recognised? Report it": opens a filled-in, private report on padloom.app.
 pub fn report_link(ui: &mut egui::Ui, kind: crate::report::Kind) {
     let text = RichText::new("Not recognised? Report it").size(12.0).color(pal().accent);
-    let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what your devices say they are. You only type what the device is, then press Submit. You need a GitHub account.";
+    let tip = "Opens a private report on padloom.app in your browser, already filled in with what your devices say they are. You only type what the device is, then press Send.";
     if ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
         crate::report::open(kind);
     }

@@ -554,7 +554,7 @@ fn file_dialog(save: bool, owner: isize, default_name: &str, filter: &str, ext: 
 
 /// Opens either profile format.
 pub fn open_profile_dialog(owner: isize) -> Option<std::path::PathBuf> {
-    file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp;*.xml)\0*.padloom;*.amgp;*.xml\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0DS4Windows profile (*.xml)\0*.xml\0All files (*.*)\0*.*\0\0", "padloom")
+    file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp;*.xml;*.vdf)\0*.padloom;*.amgp;*.xml;*.vdf\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0DS4Windows profile (*.xml)\0*.xml\0Steam Input layout (*.vdf)\0*.vdf\0All files (*.*)\0*.*\0\0", "padloom")
 }
 
 pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {
@@ -715,6 +715,20 @@ fn read_reg_string(root: HKEY, path: &str) -> Option<String> {
         }
         let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+/// "Windows 11 (build 26100)", as far as Windows says.
+pub fn windows_name() -> String {
+    let value = |name: &str| unsafe {
+        let (path, name) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide(name));
+        let mut buf = [0u16; 64];
+        let mut size = (buf.len() * 2) as u32;
+        (RegGetValueW(HKEY_LOCAL_MACHINE, path.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size) == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]))
+    };
+    match value("CurrentBuild").and_then(|b| b.parse::<u32>().ok()) {
+        Some(build) => format!("Windows {} (build {build})", if build >= 22000 { "11" } else { "10" }),
+        None => "Windows".to_string(),
     }
 }
 

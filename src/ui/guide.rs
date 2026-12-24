@@ -48,8 +48,10 @@ pub fn virtual_guide(ui: &mut egui::Ui, kind: Option<ControllerKind>, p: &Progre
         Some(ControllerKind::Xbox) => "Xbox controller",
         None => "controller",
     };
+    let name = crate::lang::tr(name);
     let playstation = matches!(kind, Some(ControllerKind::PlayStation | ControllerKind::PlayStation4));
     let shows_as = if playstation && p.ps4_output { "a PS4 controller" } else { "an Xbox 360 controller" };
+    let shows_as = crate::lang::tr(shows_as);
     let header = match kind {
         Some(_) => tf!("Setup guide for your {name}"),
         None => "Setup guide".to_string(),
@@ -88,6 +90,7 @@ pub fn virtual_guide(ui: &mut egui::Ui, kind: Option<ControllerKind>, p: &Progre
                 Some(_) => "Unplug it and plug it back in. On Bluetooth, hold the PS button for 10 seconds to turn it off, then press it again.",
                 None => "Unplug it and plug it back in, or turn it off and on if it's wireless.",
             };
+            let replug = crate::lang::tr(replug);
             step(ui, next(), p.hidden, &tf!("Reconnect your {name} once"), &tf!("HidHide only hides a controller after it reconnects. {replug}"));
             match kind {
                 Some(ControllerKind::PlayStation | ControllerKind::PlayStation4) => {

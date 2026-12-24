@@ -97,6 +97,17 @@ impl App {
             });
         });
         ui.add_space(12.0);
+        profile_changed |= self.easy_card(ui);
+        ui.add_space(12.0);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, "On-screen keyboard");
+            ui.add(egui::Label::new(rt("Type with the controller: in a chat box, a launcher or a login. It has the keys of your own keyboard layout, and nothing else sees the controller while it is up. Click the box you want to type in first.").size(12.0).color(pal().faint)).wrap());
+            setting_row(ui, "Opens with", "In every profile. You can also put it on a button of one profile: add the action \"On-screen keyboard\" to it", |ui| {
+                Self::hotkey_chip(ui, egui::Id::new("osk-key"), &mut cfg.keyboard_key);
+            });
+        });
+        ui.add_space(12.0);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, "PlayStation vibration and triggers");
@@ -122,6 +133,82 @@ impl App {
             toggle_row(ui, "Pulse the light bar when the battery is low", "Red, while a controller's battery is at or under the level set on the Battery page. Over USB, with battery levels on", &mut cfg.haptics.low_pulse);
         });
         profile_changed
+    }
+
+    /// One-handed play, and buttons that need no holding, in the profile being edited. Returns
+    /// whether anything changed.
+    fn easy_card(&mut self, ui: &mut egui::Ui) -> bool {
+        use crate::model::Side;
+        let kind = self.kind;
+        let name = self.edit.name.clone();
+        let easy = &mut self.edit.easy;
+        let before = easy.clone();
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, "One hand, and less holding");
+            ui.add(egui::Label::new(rt(tf!("For the {name} profile, whatever it binds: keys, the virtual controller and the on-screen keyboard all follow.")).size(12.0).color(pal().faint)).wrap());
+            setting_row(ui, "Play with", "One hand reaches everything: a click of its stick swaps the inputs it holds for the other side's", |ui| {
+                if segmented(ui, &mut easy.hand, &[(Some(Side::Right), "Right hand"), (Some(Side::Left), "Left hand"), (None, "Both hands")]) && before.hand.is_none() {
+                    // The two things nearly every game needs with one hand: to turn while
+                    // walking, and to aim while pressing something else.
+                    easy.steer = true;
+                    if easy.latch.is_empty() {
+                        easy.latch.push(PadTarget::LeftTrigger);
+                    }
+                }
+            });
+            if let Some(hand) = easy.hand {
+                let b = |b: Btn| crate::lang::tr(kind.label(b)).to_string();
+                let word = |t: &str| crate::lang::tr(t).to_string();
+                let trigger = |s: Side| word(kind.trigger_label(s));
+                let face = [Btn::Y, Btn::B, Btn::A, Btn::X].map(b).join(" ");
+                // What each input at the left stands for once the sides are swapped; the other
+                // way round for the right hand.
+                let pairs = [(word("Left stick"), word("Right stick")), (word("D-pad"), face), (b(Btn::LB), b(Btn::RB)), (trigger(Side::Left), trigger(Side::Right)), (b(Btn::Back), b(Btn::Start))];
+                egui::Frame::none().fill(pal().inset).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::symmetric(12.0, 9.0)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let how = if hand == Side::Left { "Click the left stick to swap sides, and again to swap back. For a click of the stick itself, hold it in for a moment. Swapped:" } else { "Click the right stick to swap sides, and again to swap back. For a click of the stick itself, hold it in for a moment. Swapped:" };
+                    ui.add(egui::Label::new(rt(how).size(12.5).color(pal().muted)).wrap());
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(18.0, 4.0);
+                        for (left, right) in pairs {
+                            let (from, to) = if hand == Side::Left { (left, right) } else { (right, left) };
+                            let mut job = egui::text::LayoutJob::default();
+                            let mut put = |t: &str, color| job.append(t, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color, ..Default::default() });
+                            put(&from, pal().muted);
+                            put("  \u{2192}  ", pal().accent);
+                            put(&to, pal().text);
+                            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                        }
+                    });
+                });
+                toggle_row(ui, "Walk and turn with the one stick", "Forward and back moves you, to the sides turns you. Swapped, the stick looks around freely", &mut easy.steer);
+            }
+            setting_row(ui, "Press once instead of holding", "Pick the buttons that should stay down by themselves until you press them again: aiming, crouching or sprinting, say", |_| {});
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for t in PadTarget::all() {
+                    // The click that swaps the sides has a job already.
+                    if easy.hand.is_some_and(|h| t == PadTarget::Button(crate::easy::swap_button(h))) {
+                        continue;
+                    }
+                    let on = easy.latch.contains(&t);
+                    let text = rt(t.label(kind)).size(13.0).color(if on { pal().text } else { pal().muted });
+                    if ui.add(egui::Button::new(text).fill(if on { pal().accent_dim } else { pal().inset }).stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border })).rounding(Rounding::same(7.0)).min_size(vec2(44.0, 30.0))).clicked() {
+                        if on {
+                            easy.latch.retain(|x| *x != t);
+                        } else {
+                            easy.latch.push(t);
+                        }
+                    }
+                }
+            });
+            if !easy.latch.is_empty() {
+                toggle_row(ui, "Let go after the next button", "Like sticky keys: the button comes up by itself once you have pressed another one with it", &mut easy.sticky);
+            }
+        });
+        self.edit.easy != before
     }
 
     /// Motion aiming and the light bar's colour, for the configuration being edited. Returns

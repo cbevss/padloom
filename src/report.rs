@@ -1,12 +1,75 @@
-//! "My keyboard, mouse or controller isn't recognised": opens a new issue on Padloom's GitHub
-//! page in the browser, already filled in with what the device says about itself, so all that is
-//! left to type is what the device is. Nothing is sent until the person presses Submit there.
+//! Reports: something went wrong, a device isn't recognised, a battery can't be read, or a
+//! translation is off. Each opens a form on padloom.app in the browser, already filled in with
+//! what helps to look into it. Reports are private, and the form only opens from here: Padloom
+//! asks the site for a ticket first, and the page is shut without one.
+//!
+//! Nothing about the PC is sent until the person presses Send there. What Padloom filled in is
+//! put after the `#` in the link, the part browsers keep to themselves, and the page shows it.
 
 use std::collections::BTreeMap;
 
-const ISSUES: &str = "https://github.com/cbevss/padloom/issues/new";
+const SITE: &str = "https://padloom.app";
 /// Longer links than this don't always survive the trip to the browser.
 const MAX_URL: usize = 1900;
+
+/// What a report starts with.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Filled {
+    /// "bug", "keyboard", "mouse", "controller", "battery" or "translation".
+    kind: &'static str,
+    /// What to call the device: "mouse", "headset".
+    word: String,
+    /// The device's own name, when it says what it is.
+    name: String,
+    details: String,
+}
+
+/// Bytes as text that can go in a link as it is.
+fn packed(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..=c.len() {
+            out.push(SET[(n >> (18 - 6 * k)) as usize & 63] as char);
+        }
+    }
+    out
+}
+
+/// The link that opens the form. Without a ticket the page says to try again in a minute.
+fn link(site: &str, ticket: Option<&str>, f: &Filled) -> String {
+    let Some(ticket) = ticket else { return format!("{site}/report?why=busy") };
+    let filled = serde_json::json!({ "kind": f.kind, "word": f.word, "name": f.name, "details": f.details }).to_string();
+    format!("{site}/report?t={ticket}#{}", packed(filled.as_bytes()))
+}
+
+/// The same with as many rows of details as fit in a link. `make` writes the report with a
+/// given number of them.
+fn fitted(site: &str, ticket: Option<&str>, rows: usize, make: impl Fn(usize) -> Filled) -> String {
+    (0..=rows).rev().map(|n| link(site, ticket, &make(n))).find(|l| l.len() <= MAX_URL).unwrap_or_else(|| link(site, ticket, &Filled { details: String::new(), ..make(0) }))
+}
+
+/// Where the form is. Dev aid: PADLOOM_REPORT_SITE names another place, such as one on this PC.
+fn site() -> String {
+    std::env::var("PADLOOM_REPORT_SITE").unwrap_or_else(|_| SITE.to_string())
+}
+
+/// Asks the site for a ticket. It is told which Padloom is asking and nothing else.
+fn ticket(site: &str) -> Option<String> {
+    let got: serde_json::Value = crate::tracker::site_agent().ok()?.post(&format!("{site}/api/report/ticket")).call().ok()?.into_json().ok()?;
+    got["ticket"].as_str().filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string)
+}
+
+/// Opens a report in the browser. Reading devices and asking for the ticket take a moment, so
+/// it happens off to the side.
+fn send(rows_and_make: impl FnOnce() -> (usize, Box<dyn Fn(usize) -> Filled>) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("padloom-report".into()).spawn(move || {
+        let (rows, make) = rows_and_make();
+        let site = site();
+        crate::platform::open_url(&fitted(&site, ticket(&site).as_deref(), rows, make));
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -90,9 +153,9 @@ fn recognised() -> Vec<String> {
     out
 }
 
-/// The text of the report. `rows` is how many devices to list.
-fn body(kind: Kind, devices: &[Device], recognised: &[String], rows: usize) -> String {
-    let mut s = format!("**What is the {}?** Brand and model, as on the box:\n\n\n\n---\nFilled in by Padloom {}. Please leave the rest as it is.\n\n", kind.word(), crate::updater::current_version());
+/// What a report about an unknown device says. `rows` is how many devices to list.
+fn unknown(kind: Kind, devices: &[Device], recognised: &[String], rows: usize) -> Filled {
+    let mut s = format!("Padloom {}\n", crate::updater::current_version());
     for r in recognised {
         s += &format!("Padloom sees {r}\n");
     }
@@ -102,55 +165,22 @@ fn body(kind: Kind, devices: &[Device], recognised: &[String], rows: usize) -> S
     list.sort_by_key(|d| !d.kinds.contains(&kind.word()));
     for d in list.iter().take(rows) {
         let names = if d.names.is_empty() { "(no name)".to_string() } else { format!("\"{}\"", d.names.join("\" \"")) };
-        s += &format!("- {:04X}:{:04X} {} {names}\n", d.vid, d.pid, d.kinds.join("+"));
+        s += &format!("{:04X}:{:04X} {} {names}\n", d.vid, d.pid, d.kinds.join("+"));
     }
     if list.len() > rows {
-        s += &format!("- and {} more\n", list.len() - rows);
+        s += &format!("and {} more\n", list.len() - rows);
     }
     if list.is_empty() {
-        s += "- nothing found\n";
+        s += "nothing found\n";
     }
-    s
+    Filled { kind: kind.word(), word: kind.word().to_string(), name: String::new(), details: s.trim_end().to_string() }
 }
 
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() * 2);
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out += &format!("%{b:02X}");
-        }
-    }
-    out
-}
-
-/// The link that opens the filled-in report, listing as many devices as fit in a link.
-pub fn url(kind: Kind, devices: &[Device], recognised: &[String]) -> String {
-    let title = encode(&format!("{} not recognised: ", match kind {
-        Kind::Keyboard => "Keyboard",
-        Kind::Mouse => "Mouse",
-        Kind::Controller => "Controller",
-    }));
-    let make = |rows: usize| format!("{ISSUES}?title={title}&body={}", encode(&body(kind, devices, recognised, rows)));
-    let mut rows = devices.len();
-    let mut link = make(rows);
-    while link.len() > MAX_URL && rows > 0 {
-        rows -= 1;
-        link = make(rows);
-    }
-    link
-}
-
-/// Opens the report in the browser. Reading the devices takes a moment, so it happens off to
-/// the side.
+/// Reports a keyboard, mouse or controller Padloom doesn't know.
 pub fn open(kind: Kind) {
-    let _ = std::thread::Builder::new().name("padloom-report".into()).spawn(move || {
-        let link = url(kind, &devices(), &recognised());
-        let (verb, link) = (crate::platform::wide("open"), crate::platform::wide(&link));
-        unsafe {
-            windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), link.as_ptr(), std::ptr::null(), std::ptr::null(), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
-        }
+    send(move || {
+        let (devices, seen) = (devices(), recognised());
+        (devices.len(), Box::new(move |rows| unknown(kind, &devices, &seen, rows)))
     });
 }
 
@@ -167,44 +197,25 @@ pub struct NoBattery {
     pub parts: Vec<(u16, u16, usize, usize, usize)>,
 }
 
-fn battery_body(d: &NoBattery, rows: usize) -> String {
+/// What a report about a battery that isn't shown says. `rows` is how many connections to list.
+fn unread(d: &NoBattery, rows: usize) -> Filled {
     let clean: String = d.name.chars().filter(|c| !c.is_control()).take(60).collect();
-    // Padloom only asks for what it doesn't have: the name, when the device gave none worth having.
-    let ask = if named(&clean) { "**How does it connect?** Dongle, Bluetooth or cable:".to_string() } else { format!("**What is the {}?** Brand and model, as on the box, and how it connects (dongle, Bluetooth, cable):", d.kind) };
-    let mut s = format!(
-        "{}\n\n\n\n---\nFilled in by Padloom {}. Please leave the rest as it is.\n\nPadloom can't read the battery of {} \"{}\"\n\nConnections (usage page:usage in/out/feature):\n",
-        ask,
-        crate::updater::current_version(),
-        d.hardware_id,
-        clean.trim()
-    );
+    let clean = clean.trim();
+    let mut s = format!("Padloom {}\nCan't read the battery of {} \"{clean}\"\n\nConnections (usage page:usage in/out/feature):\n", crate::updater::current_version(), d.hardware_id);
     for (page, usage, input, output, feature) in d.parts.iter().take(rows) {
-        s += &format!("- {page:04X}:{usage:04X} {input}/{output}/{feature}\n");
+        s += &format!("{page:04X}:{usage:04X} {input}/{output}/{feature}\n");
     }
     if d.parts.len() > rows {
-        s += &format!("- and {} more\n", d.parts.len() - rows);
+        s += &format!("and {} more\n", d.parts.len() - rows);
     }
-    s
+    // A name that says what the device is saves the person typing it.
+    Filled { kind: "battery", word: d.kind.clone(), name: if named(clean) { clean.to_string() } else { String::new() }, details: s.trim_end().to_string() }
 }
 
 /// Whether a device's own name says what it is. "HID device", "USB Receiver" and the like don't.
 fn named(name: &str) -> bool {
     let n = name.trim().to_lowercase();
     !n.is_empty() && !["hid device", "usb device", "receiver", "dongle", "usb input", "wireless device", "2.4g"].iter().any(|w| n.contains(w)) && !n.ends_with(" device")
-}
-
-/// The link that opens a filled-in "battery not shown" report.
-pub fn battery_url(d: &NoBattery) -> String {
-    let clean: String = d.name.chars().filter(|c| !c.is_control()).take(60).collect();
-    let title = encode(&format!("Battery not shown: {}", if named(&clean) { clean.trim() } else { "" }));
-    let make = |rows: usize| format!("{ISSUES}?title={title}&body={}", encode(&battery_body(d, rows)));
-    let mut rows = d.parts.len();
-    let mut link = make(rows);
-    while link.len() > MAX_URL && rows > 0 {
-        rows -= 1;
-        link = make(rows);
-    }
-    link
 }
 
 /// What a battery report for this device would hold. `hardware_id` may list several IDs.
@@ -215,28 +226,38 @@ pub fn no_battery(name: &str, hardware_id: &str, kind: &str) -> NoBattery {
     NoBattery { name: name.to_string(), hardware_id: hardware_id.to_string(), kind: if kind.is_empty() { "device".to_string() } else { kind.to_lowercase() }, parts }
 }
 
-/// Opens the battery report for one device in the browser.
+/// Reports a device whose battery isn't shown.
 pub fn open_battery(name: String, hardware_id: String, kind: String) {
-    let _ = std::thread::Builder::new().name("padloom-report".into()).spawn(move || {
-        let link = battery_url(&no_battery(&name, &hardware_id, &kind));
-        let (verb, link) = (crate::platform::wide("open"), crate::platform::wide(&link));
-        unsafe {
-            windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), link.as_ptr(), std::ptr::null(), std::ptr::null(), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
-        }
+    send(move || {
+        let d = no_battery(&name, &hardware_id, &kind);
+        (d.parts.len(), Box::new(move |rows| unread(&d, rows)))
     });
 }
 
-/// The address of a new issue for a bug, with the questions that help to answer it and which
-/// Padloom it is. Nothing is sent until the person presses Submit there.
-pub fn bug_url() -> String {
-    let body = format!("What happened:\n\n\nWhat I expected:\n\n\nHow to make it happen again:\n\n\nPadloom {}", env!("CARGO_PKG_VERSION"));
-    format!("{ISSUES}?title={}&body={}", encode("Bug: "), encode(&body))
+/// Reports something going wrong. `around` is what was going on in Padloom, a line for each.
+pub fn open_bug(around: Vec<String>) {
+    send(move || (around.len(), Box::new(move |rows| bug(&around, rows))));
 }
 
-/// For `--hardware-report`: the report as text, without opening anything.
+fn bug(around: &[String], rows: usize) -> Filled {
+    let lines: Vec<String> = [format!("Padloom {}", crate::updater::current_version()), crate::platform::windows_name()].into_iter().chain(around.iter().take(rows).cloned()).collect();
+    Filled { kind: "bug", details: lines.join("\n"), ..Default::default() }
+}
+
+/// Suggests a better translation in the language being shown.
+pub fn open_translation(lang: crate::lang::Lang) {
+    use crate::lang::Lang;
+    let lang = if lang == Lang::System { Lang::of_windows() } else { lang };
+    let details = format!("Language: {} ({})\nPadloom {}", lang.name(), lang.code(), crate::updater::current_version());
+    send(move || (0, Box::new(move |_| Filled { kind: "translation", details: details.clone(), ..Default::default() })));
+}
+
+/// For `--hardware-report`: the report as text and its link, without opening anything.
 pub fn preview(kind: Kind) -> String {
     let (devices, seen) = (devices(), recognised());
-    format!("{}\n({} devices, link is {} characters)", body(kind, &devices, &seen, devices.len()), devices.len(), url(kind, &devices, &seen).len())
+    let site = site();
+    let link = fitted(&site, ticket(&site).as_deref(), devices.len(), |rows| unknown(kind, &devices, &seen, rows));
+    format!("{}\n({} devices, link is {} characters)\n{link}", unknown(kind, &devices, &seen, devices.len()).details, devices.len(), link.len())
 }
 
 #[cfg(test)]
@@ -255,11 +276,45 @@ mod tests {
         ]
     }
 
+    /// What a link carries after its `#`.
+    fn carried(link: &str) -> serde_json::Value {
+        let text = link.split_once('#').unwrap().1;
+        let mut bits = (0u32, 0);
+        let mut bytes = Vec::new();
+        for c in text.bytes() {
+            let v = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".iter().position(|x| *x == c).expect("a letter that is safe in a link") as u32;
+            bits = (bits.0 << 6 | v, bits.1 + 6);
+            if bits.1 >= 8 {
+                bits.1 -= 8;
+                bytes.push((bits.0 >> bits.1) as u8);
+                bits.0 &= (1 << bits.1) - 1;
+            }
+        }
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    const TICKET: &str = "0123456789abcdef0123456789abcdef";
+
     #[test]
-    fn a_bug_report_opens_a_new_issue_with_the_version() {
-        let link = bug_url();
-        assert!(link.starts_with("https://github.com/cbevss/padloom/issues/new?title=Bug%3A%20&body=What%20happened"), "{link}");
-        assert!(link.ends_with(env!("CARGO_PKG_VERSION")) && link.len() < MAX_URL);
+    fn a_bug_report_opens_the_form_with_what_was_going_on() {
+        let around = ["Page: Tracker".to_string(), "Controller: Größe 5".to_string()];
+        let l = fitted(SITE, Some(TICKET), 2, |n| bug(&around, n));
+        // Only the ticket is in the part of the link that is sent; the rest follows the #.
+        assert!(l.starts_with(&format!("https://padloom.app/report?t={TICKET}#")), "{l}");
+        let c = carried(&l);
+        assert_eq!(c["kind"], "bug");
+        let details = c["details"].as_str().unwrap();
+        assert!(details.starts_with(&format!("Padloom {}\nWindows", env!("CARGO_PKG_VERSION"))) && details.ends_with("\nPage: Tracker\nController: Größe 5"), "{details}");
+    }
+
+    #[test]
+    fn without_a_ticket_nothing_about_the_pc_is_in_the_link() {
+        assert_eq!(link(SITE, None, &bug(&["Page: Tracker".into()], 1)), "https://padloom.app/report?why=busy");
+    }
+
+    #[test]
+    fn packing_agrees_with_what_browsers_read() {
+        assert_eq!([packed(b""), packed(b"f"), packed(b"fo"), packed(b"foo"), packed(b"foob"), packed(&[0xFB, 0xFF, 0xFE])], ["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "-__-"]);
     }
 
     #[test]
@@ -276,49 +331,41 @@ mod tests {
     #[test]
     fn a_battery_report_says_how_the_device_connects() {
         let d = NoBattery { name: "Gaming Headset\u{7}".into(), hardware_id: "1234:0001".into(), kind: "headset".into(), parts: vec![(0x000C, 1, 5, 0, 0), (0xFF00, 1, 64, 64, 0)] };
-        let text = battery_body(&d, 10);
-        // The device gave its name, so only the connection is asked for, and the title has the name.
-        assert!(text.starts_with("**How does it connect?**") && !text.contains("Brand and model"));
-        assert!(battery_url(&d).contains("title=Battery%20not%20shown%3A%20Gaming%20Headset&body="));
+        let f = unread(&d, 10);
+        // The device gave its name, so the form starts with it.
+        assert_eq!((f.kind, f.word.as_str(), f.name.as_str()), ("battery", "headset", "Gaming Headset"));
+        assert!(f.details.contains("Can't read the battery of 1234:0001 \"Gaming Headset\""));
+        assert!(f.details.ends_with("000C:0001 5/0/0\nFF00:0001 64/64/0"));
         // A name that says nothing is still asked for.
-        let vague = NoBattery { name: "HID device".into(), ..d.clone() };
-        assert!(battery_body(&vague, 10).starts_with("**What is the headset?** Brand and model") && battery_url(&vague).contains("title=Battery%20not%20shown%3A%20&body="));
+        assert_eq!(unread(&NoBattery { name: "HID device".into(), ..d.clone() }, 10).name, "");
         assert!(!named("USB Receiver") && !named("GIGABYTE Device") && !named("") && named("Wooting 60HE+"));
-        assert!(text.contains("can't read the battery of 1234:0001 \"Gaming Headset\""));
-        assert!(text.contains("- 000C:0001 5/0/0\n- FF00:0001 64/64/0\n"));
-        assert!(battery_body(&d, 1).contains("- and 1 more"));
-        // The link is safe to open and stays short however many connections there are.
+        assert!(unread(&d, 1).details.ends_with("and 1 more"));
+        // The link stays short however many connections there are.
         let many = NoBattery { parts: (0..400).map(|i| (0xFF00, i, 64, 64, 64)).collect(), ..d.clone() };
-        let link = battery_url(&many);
-        assert!(link.starts_with("https://github.com/cbevss/padloom/issues/new?title=Battery%20not%20shown") && link.len() <= MAX_URL);
-        assert!(!link.contains(' ') && !link.contains('"') && !link.contains('\n'));
+        let l = fitted(SITE, Some(TICKET), 400, |n| unread(&many, n));
+        assert!(l.len() <= MAX_URL && l.len() > MAX_URL - 60 && carried(&l)["details"].as_str().unwrap().contains(" more"), "{}", l.len());
     }
 
     #[test]
     fn the_report_only_needs_the_device_named() {
         let d = gather(seen());
-        let text = body(Kind::Keyboard, &d, &["keyboard: USB Keyboard (not known)".into()], 10);
-        assert!(text.starts_with("**What is the keyboard?**"));
-        assert!(text.contains("Padloom sees keyboard: USB Keyboard (not known)"));
+        let f = unknown(Kind::Keyboard, &d, &["keyboard: USB Keyboard (not known)".into()], 10);
+        assert_eq!((f.kind, f.name.as_str()), ("keyboard", ""));
+        assert!(f.details.contains("Padloom sees keyboard: USB Keyboard (not known)"));
         // Keyboards first, and each line has the IDs a model is told by.
-        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
-        assert_eq!(lines, ["- 046D:C547 keyboard+mouse \"USB Receiver\"", "- 31E3:1312 keyboard \"Wooting 60HE+\"", "- 054C:0CE6 controller \"DualSense Wireless Controller\""]);
-        assert!(body(Kind::Controller, &d, &[], 1).contains("- 054C:0CE6") && body(Kind::Controller, &d, &[], 1).contains("- and 2 more"));
-        assert!(body(Kind::Mouse, &[], &[], 5).contains("- nothing found"));
+        let lines: Vec<&str> = f.details.split_once("Connected:\n").unwrap().1.lines().collect();
+        assert_eq!(lines, ["046D:C547 keyboard+mouse \"USB Receiver\"", "31E3:1312 keyboard \"Wooting 60HE+\"", "054C:0CE6 controller \"DualSense Wireless Controller\""]);
+        let one = unknown(Kind::Controller, &d, &[], 1).details;
+        assert!(one.contains("054C:0CE6") && one.ends_with("and 2 more"));
+        assert!(unknown(Kind::Mouse, &[], &[], 5).details.ends_with("nothing found"));
     }
 
     #[test]
     fn the_link_is_safe_and_never_too_long() {
-        let d = gather(seen());
-        let link = url(Kind::Mouse, &d, &["mouse: none found".into()]);
-        assert!(link.starts_with("https://github.com/cbevss/padloom/issues/new?title=Mouse%20not%20recognised%3A%20&body="));
-        // Nothing in it can be taken for another part of the link.
-        let query = link.split_once('?').unwrap().1;
-        assert!(query.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~%=&".contains(c)) && query.matches('&').count() == 1);
-        assert!(link.contains("31E3%3A1312"));
         // A desk full of devices: the list is cut short, the link still works.
-        let many = gather((0..200u16).map(|i| (0x1000 + i, i, 1, 6, format!("Keyboard number {i} with a very long name indeed"))));
-        let link = url(Kind::Keyboard, &many, &[]);
-        assert!(link.len() <= MAX_URL && link.contains("more"));
+        let many = gather((0..200u16).map(|i| (0x1000 + i, i, 1, 6, format!("Keyboard \"number\" {i} with a very long name & more"))));
+        let l = fitted(SITE, Some(TICKET), many.len(), |n| unknown(Kind::Keyboard, &many, &[], n));
+        assert!(l.len() <= MAX_URL && carried(&l)["details"].as_str().unwrap().contains(" more"));
+        assert!(l.chars().all(|c| c.is_ascii_alphanumeric() || "-_:/.?=#".contains(c)), "{l}");
     }
 }

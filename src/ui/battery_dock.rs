@@ -774,7 +774,7 @@ impl eframe::App for DockApp {
                         self.show_others = !self.show_others;
                     }
                     for (i, r) in parts.reports {
-                        let tip = "Opens a report on Padloom's GitHub page in your browser, already filled in with what this device says it is. You only type what the device is, then press Submit.";
+                        let tip = "Opens a private report on padloom.app in your browser, already filled in with what this device says it is (never a serial number). You only type what the device is, then press Send.";
                         if hand(ui.interact(r, ui.id().with(("panel-report", i)), egui::Sense::click())).on_hover_text(tx(tip)).clicked() {
                             let o = &self.data.others[i];
                             crate::report::open_battery(o.name.clone(), o.hardware_id.clone(), o.kind.clone());

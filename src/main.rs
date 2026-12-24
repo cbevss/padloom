@@ -10,6 +10,7 @@ mod discord;
 mod drivers;
 mod emulation;
 mod execution;
+mod easy;
 mod engine;
 mod haptics;
 mod hidhide;
@@ -21,10 +22,12 @@ mod scripts;
 mod health;
 mod stream;
 mod ds4win;
+mod steamcfg;
 mod operator_art;
 mod keys;
 mod lighting;
 mod livescore;
+mod avatars;
 mod backup;
 mod gallery;
 mod games;
@@ -38,6 +41,7 @@ mod mice;
 mod mapping;
 mod model;
 mod mutelight;
+mod osk;
 mod output;
 mod pictures;
 mod platform;
@@ -304,6 +308,16 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // The on-screen keyboard as a picture: --keyboard-picture FILE [shift] [xbox].
+    if let Some(i) = args.iter().position(|a| a == "--keyboard-picture") {
+        let has = |w: &str| args.iter().any(|a| a == w);
+        lang::set(storage::load_config().language);
+        let (w, h, mut dots) = osk::sample(has("shift"), if has("xbox") { model::ControllerKind::Xbox } else { model::ControllerKind::PlayStation });
+        dots.chunks_exact_mut(4).for_each(|d| d.swap(0, 2));
+        image::save_buffer(args.get(i + 1).expect("a file"), &dots, w as u32, h as u32, image::ColorType::Rgba8).expect("save the picture");
+        return Ok(());
+    }
+
     if let Some(i) = args.iter().position(|a| a == "--note-test") {
         // Dev aid: draws an on-screen note to a PNG; with PADLOOM_NOTE_SHOW also shows it for real.
         let text = args.get(i + 2).cloned().unwrap_or_else(|| "Clip saved".into());

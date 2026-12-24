@@ -254,6 +254,8 @@ pub enum Action {
     Set { index: u8, mode: SetMode },
     /// Presses one of Discord's shortcuts once: mute or deafen.
     Discord { what: DiscordKey },
+    /// Opens the on-screen keyboard, or shuts it.
+    Keyboard,
 }
 
 /// What a Discord action does.
@@ -1051,11 +1053,36 @@ pub struct Profile {
     pub kbm_set_count: u8,
     /// Wheel notches per second while a wheel action is held.
     pub wheel_rate: f32,
+    /// One-handed play, and pressing once in place of holding.
+    #[serde(default, skip_serializing_if = "Easy::is_off")]
+    pub easy: Easy,
+}
+
+/// Changes to what the controller's inputs stand for, in one profile, that make it easier to
+/// play: everything within reach of one hand, and buttons that stay down by themselves.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Easy {
+    /// The hand that plays, if only one does. Clicking its stick swaps its inputs for the other
+    /// side's, and clicking it again swaps them back.
+    pub hand: Option<Side>,
+    /// That hand's stick walks and turns at once: forward and back moves, to the sides turns.
+    pub steer: bool,
+    /// Inputs that are pressed once to go down and once more to come up.
+    pub latch: Vec<PadTarget>,
+    /// Those also come up by themselves after the next button.
+    pub sticky: bool,
+}
+
+impl Easy {
+    pub fn is_off(&self) -> bool {
+        self.hand.is_none() && self.latch.is_empty()
+    }
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), set_count: 1, kbm_set_count: 1, wheel_rate: 12.0 }
+        Self { name: "Default".into(), sets: (0..SET_COUNT).map(|_| Set::default()).collect(), set_count: 1, kbm_set_count: 1, wheel_rate: 12.0, easy: Easy::default() }
     }
 }
 
@@ -1165,6 +1192,7 @@ impl Profile {
         set.buttons.insert(Btn::RB, key(0xA7));
         set.buttons.insert(Btn::Back, key(0x1B));
         set.buttons.insert(Btn::Start, key(0x5B));
+        set.buttons.insert(Btn::LStick, Binding { actions: vec![Action::Keyboard], ..Default::default() });
         set.buttons.insert(Btn::DUp, key(0x26));
         set.buttons.insert(Btn::DDown, key(0x28));
         set.buttons.insert(Btn::DLeft, key(0x25));
@@ -1328,6 +1356,8 @@ pub struct Config {
     pub accent: AccentColour,
     /// Colour pressed inputs light up in on the Controller tab.
     pub input_glow: InputGlow,
+    /// What opens the on-screen keyboard, in any profile.
+    pub keyboard_key: Option<crate::scripts::Hotkey>,
     /// Skip Padloom's own stick dead zones (and the controller library's filter): sticks are read raw.
     pub raw_sticks: bool,
     /// Rebinds, macros hotkeys and scripts only work while a game is the window in front.
@@ -1693,7 +1723,31 @@ pub enum ClipQuality {
     High,
 }
 
-/// The Siege tracker: which player is you. Nothing else about it is kept.
+/// One Siege player: enough to look them up again, and to show who they are before stats.cc answers.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Player {
+    /// "pc", "playstation" or "xbox".
+    pub platform: String,
+    pub username: String,
+    /// stats.cc's id for them, which stays when the name changes; empty until it is known.
+    pub id: String,
+    /// Their Ubisoft account, which their picture goes with.
+    pub user_id: String,
+    pub level: u32,
+}
+
+impl Player {
+    /// Whether two are the same player, however each was found.
+    pub fn is(&self, other: &Player) -> bool {
+        if !self.id.is_empty() && !other.id.is_empty() {
+            return self.id == other.id;
+        }
+        self.platform == other.platform && self.username.eq_ignore_ascii_case(&other.username)
+    }
+}
+
+/// The Siege tracker: which player is you, and who was looked at lately.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct TrackerCfg {
@@ -1701,13 +1755,61 @@ pub struct TrackerCfg {
     pub username: String,
     /// "pc", "playstation" or "xbox".
     pub platform: String,
+    /// The rest of what is known of you, as in [`Player`]; filled in once stats.cc has answered.
+    pub id: String,
+    pub user_id: String,
+    pub level: u32,
+    /// The players opened last, newest first.
+    pub recent: Vec<Player>,
     /// A card on screen after each match, while Siege is running.
     pub card: bool,
 }
 
+impl TrackerCfg {
+    /// How many looked-at players are remembered.
+    const RECENT: usize = 8;
+
+    /// The player claimed as you. There is one at most.
+    pub fn me(&self) -> Option<Player> {
+        (!self.username.is_empty()).then(|| Player { platform: self.platform.clone(), username: self.username.clone(), id: self.id.clone(), user_id: self.user_id.clone(), level: self.level })
+    }
+
+    /// Claims a player as you, when nobody is claimed yet or it is the same one, better known.
+    /// Another has to be let go first.
+    pub fn claim(&mut self, p: &Player) -> bool {
+        if self.me().is_some_and(|me| !me.is(p)) || p.username.is_empty() {
+            return false;
+        }
+        (self.platform, self.username, self.id, self.user_id, self.level) = (p.platform.clone(), p.username.clone(), p.id.clone(), p.user_id.clone(), p.level);
+        self.recent.retain(|r| !r.is(p));
+        true
+    }
+
+    /// What stats.cc says of the claimed player now, whose name may have changed since.
+    pub fn know(&mut self, p: &Player) {
+        if !self.username.is_empty() {
+            (self.platform, self.username, self.id, self.user_id, self.level) = (p.platform.clone(), p.username.clone(), p.id.clone(), p.user_id.clone(), p.level);
+        }
+    }
+
+    pub fn unclaim(&mut self) {
+        (self.username, self.id, self.user_id, self.level) = (String::new(), String::new(), String::new(), 0);
+    }
+
+    /// Remembers a player who was opened, at the front of the list.
+    pub fn looked_at(&mut self, p: &Player) {
+        if p.username.is_empty() || self.me().is_some_and(|me| me.is(p)) || self.recent.first() == Some(p) {
+            return;
+        }
+        self.recent.retain(|r| !r.is(p));
+        self.recent.insert(0, p.clone());
+        self.recent.truncate(Self::RECENT);
+    }
+}
+
 impl Default for TrackerCfg {
     fn default() -> Self {
-        TrackerCfg { username: String::new(), platform: String::new(), card: true }
+        TrackerCfg { username: String::new(), platform: String::new(), id: String::new(), user_id: String::new(), level: 0, recent: Vec::new(), card: true }
     }
 }
 
@@ -1973,6 +2075,7 @@ impl Default for Config {
             active_profile: "Default".into(),
             welcomed: false,
             pad_row: RowCfg::default(),
+            keyboard_key: None,
             kbm_row: RowCfg::default(),
             set_cycle: None,
             enabled: true,

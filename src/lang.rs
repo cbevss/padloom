@@ -43,7 +43,7 @@ impl Lang {
     }
 
     /// The short name its file of translations goes by.
-    fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             Lang::System | Lang::English => "en",
             Lang::Spanish => "es",
@@ -62,7 +62,7 @@ impl Lang {
     }
 
     /// The language Windows shows its own menus in, if Padloom has it.
-    fn of_windows() -> Lang {
+    pub fn of_windows() -> Lang {
         // The low ten bits of Windows' language number say which language, whatever the country.
         match unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF {
             0x0A => Lang::Spanish,
@@ -249,24 +249,8 @@ macro_rules! tf {
     };
 }
 
-/// The link that opens a new issue on Padloom's GitHub page for a better translation, with the
-/// language and version already written in. Nothing is sent until the person submits it there.
-pub fn suggest_url(lang: Lang) -> String {
-    let lang = if lang == Lang::System { Lang::of_windows() } else { lang };
-    let title = format!("Translation: {}", lang.name());
-    let body = format!("Language: {} ({})\nPadloom version: {}\n\nWhere in the app (which tab, and what it says now):\n\n\nWhat it should say:\n\n", lang.name(), lang.code(), env!("CARGO_PKG_VERSION"));
-    format!("https://github.com/cbevss/padloom/issues/new?title={}&body={}", crate::gallery::escape(&title), crate::gallery::escape(&body))
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_translation_suggestion_names_its_language() {
-        let url = super::suggest_url(super::Lang::German);
-        assert!(url.starts_with("https://github.com/cbevss/padloom/issues/new?title=Translation%3A%20Deutsch&body=Language%3A%20Deutsch%20%28de%29"), "{url}");
-        assert!(!url.contains(' ') && !url.contains('\n'));
-    }
-
     use super::*;
 
     #[test]

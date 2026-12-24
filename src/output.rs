@@ -85,7 +85,29 @@ fn wheel_input(dir: WheelDir, notches: i32) -> INPUT {
     }
 }
 
-fn type_text(text: &str) {
+/// Presses and lets go of the key at a place on the keyboard, with Shift held round it if asked.
+/// By place rather than by key, so it types what the layout of the window in front says.
+pub fn tap_scan(scan: u16, extended: bool, shift: bool) {
+    let ext = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    let at = |scan: u16, flags: u32| key_input(0, scan, KEYEVENTF_SCANCODE | flags);
+    let mut v = Vec::with_capacity(4);
+    if shift {
+        v.push(at(0x2A, 0));
+    }
+    v.extend([at(scan, ext), at(scan, ext | KEYEVENTF_KEYUP)]);
+    if shift {
+        v.push(at(0x2A, KEYEVENTF_KEYUP));
+    }
+    send(&v);
+}
+
+/// Ctrl+V, with V at the place given.
+pub fn paste(v: u16) {
+    let at = |scan: u16, up: bool| key_input(0, scan, KEYEVENTF_SCANCODE | if up { KEYEVENTF_KEYUP } else { 0 });
+    send(&[at(0x1D, false), at(v, false), at(v, true), at(0x1D, true)]);
+}
+
+pub fn type_text(text: &str) {
     let mut v = Vec::with_capacity(text.len() * 2);
     for unit in text.encode_utf16() {
         v.push(key_input(0, unit, KEYEVENTF_UNICODE));
@@ -146,6 +168,10 @@ impl Sink for WinSink {
             .raw_arg(format!("/C start \"\" {command}"))
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
+    }
+
+    fn keyboard(&mut self) {
+        crate::osk::toggle();
     }
 
     fn run_macro(&mut self, steps: &[MacroStep]) {

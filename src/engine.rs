@@ -629,6 +629,7 @@ fn run(shared: Arc<Shared>) {
     let mut hot_prev: HashMap<String, bool> = HashMap::new();
     // Whether the set cycle key was down on the last look.
     let mut rows: [RowState; 2] = Default::default();
+    let mut board_was: Option<bool> = None;
     // Rebinds and turbo switched by their own keys, and the controller as last seen (for a
     // switch key that is a controller button).
     let mut switches = crate::switches::Switches::default();
@@ -730,6 +731,9 @@ fn run(shared: Arc<Shared>) {
 
         // "Only in games": rebinding pauses whenever something other than a game is in front.
         let active = config.enabled && (!config.only_in_game || fg_game);
+        if !config.enabled {
+            crate::osk::shut();
+        }
         crate::scripts::set_allowed(active);
         if active != hot_enabled {
             hot_enabled = active;
@@ -915,10 +919,27 @@ fn run(shared: Arc<Shared>) {
                 first_kind = crate::scripts::kind_name(kind, edge);
             }
             first_snap.get_or_insert(snap);
+            // While the on-screen keyboard is up it has the first controller, and everything else
+            // sees that controller at rest.
+            // Played with one hand, or with buttons that stay down by themselves, everything from
+            // here on is shown the inputs that come of it.
+            let mut used = snap;
+            match profile.as_ref().filter(|_| active && !pad_paused) {
+                Some(p) => {
+                    let swapped;
+                    (used, swapped) = rt.easy.apply(&p.easy, &snap, now);
+                    if swapped && statuses.is_empty() {
+                        crate::toast::show(crate::lang::tr(if (p.easy.hand == Some(crate::model::Side::Left)) == rt.easy.swapped { "Right side of the controller" } else { "Left side of the controller" }));
+                    }
+                }
+                None => rt.easy = Default::default(),
+            }
+            let typing = config.enabled && statuses.is_empty() && crate::osk::feed(&used, kind, config.accent.rgb(false), now);
+            let snap_seen = if typing { PadSnapshot::default() } else { used };
             let mut mapped = false;
             if active && !pad_paused {
                 if let Some(p) = &profile {
-                    rt.tick(&snap, p, now, dt, &mut mux);
+                    rt.tick(&snap_seen, p, now, dt, &mut mux);
                     mapped = true;
                 }
             }
@@ -947,7 +968,7 @@ fn run(shared: Arc<Shared>) {
             if config.virtual_pad {
                 // With mapping off the virtual controller just mirrors the real one.
                 let ps4 = config.virtual_ps4 && matches!(kind, ControllerKind::PlayStation | ControllerKind::PlayStation4);
-                virt.send(id, ps4, if mapped { &rt.virt } else { &snap });
+                virt.send(id, ps4, if mapped { &rt.virt } else { &snap_seen });
             }
             if let (Some(SONY), Some(product)) = (vendor, product) {
                 let game = virt.feedback.get(&id).map(|f| f.motors()).unwrap_or_default();
@@ -964,7 +985,7 @@ fn run(shared: Arc<Shared>) {
                 haptic_pads.push((product, haptics::Output::new(&feel, game, extra)));
             }
             if statuses.is_empty() {
-                first_sent = config.virtual_pad.then(|| if mapped { rt.virt } else { snap });
+                first_sent = config.virtual_pad.then(|| if mapped { rt.virt } else { snap_seen });
             }
             statuses.push(PadStatus { name, snap, set: rt.current_set(), kind, edge, extra_pressed, raw_pressed });
         }
@@ -979,12 +1000,21 @@ fn run(shared: Arc<Shared>) {
         // Each row of sets (the controller's, the keyboard and mouse's) has its own next-set key,
         // pause key, games and tab-out rules.
         {
-            let wanted = [&config.pad_row, &config.kbm_row].iter().any(|r| r.cycle.is_some() || r.pause.is_some());
+            let wanted = [&config.pad_row, &config.kbm_row].iter().any(|r| r.cycle.is_some() || r.pause.is_some()) || config.keyboard_key.is_some();
             if wanted {
                 crate::kbm::observe();
             }
             let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
             let inp = crate::scripts::Inputs { key: &key, pad: first_snap };
+            // The on-screen keyboard's own button works outside games too: that is where typing is.
+            match &config.keyboard_key {
+                Some(hk) => {
+                    if crate::scripts::just_pressed(hk, &inp, fg_padloom || !config.enabled, &mut board_was) && !crate::osk::takes(&hk.input) {
+                        crate::osk::toggle();
+                    }
+                }
+                None => board_was = None,
+            }
             for (i, row) in [&config.pad_row, &config.kbm_row].into_iter().enumerate() {
                 let is_kbm = i == 1;
                 let st = &mut rows[i];

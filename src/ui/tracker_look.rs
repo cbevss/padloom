@@ -1,7 +1,7 @@
 //! How the Tracker tab looks: the app's own colours and lettering, with figures set large, and
 //! the colour of a player's rank as the one light on the page.
 
-use super::theme::{self, card, display, figures, lerp_color, pal, rt, semibold};
+use super::theme::{self, card, display, figures, lerp_color, pal, rt, semibold, ts};
 use crate::tracker;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke};
 use serde_json::Value;
@@ -417,10 +417,8 @@ pub(super) fn quiet(ui: &mut egui::Ui, text: &str) -> egui::Response {
 pub(super) enum Glyph {
     Home,
     Person,
-    Pad,
-    Shield,
-    Pin,
     Bars,
+    Versus,
 }
 
 impl Glyph {
@@ -439,20 +437,10 @@ impl Glyph {
                 p.circle_filled(at(8.0, 4.8), 3.2, colour);
                 p.rect_filled(Rect::from_min_max(at(2.0, 9.5), at(14.0, 15.0)), Rounding { nw: 6.0, ne: 6.0, sw: 1.0, se: 1.0 }, colour);
             }
-            Glyph::Pad => {
-                p.rect_filled(Rect::from_min_max(at(0.5, 4.0), at(15.5, 13.0)), Rounding::same(4.5), colour);
-                p.rect_filled(Rect::from_min_max(at(3.0, 7.9), at(7.0, 9.1)), Rounding::ZERO, hole);
-                p.rect_filled(Rect::from_min_max(at(4.4, 6.5), at(5.6, 10.5)), Rounding::ZERO, hole);
-                p.circle_filled(at(10.3, 9.6), 1.1, hole);
-                p.circle_filled(at(12.6, 7.4), 1.1, hole);
-            }
-            Glyph::Shield => {
-                p.add(solid(vec![at(8.0, 1.0), at(14.0, 3.2), at(14.0, 8.5), at(11.5, 12.8), at(8.0, 15.0), at(4.5, 12.8), at(2.0, 8.5), at(2.0, 3.2)]));
-            }
-            Glyph::Pin => {
-                p.circle_filled(at(8.0, 6.0), 5.0, colour);
-                p.add(solid(vec![at(3.9, 8.8), at(12.1, 8.8), at(8.0, 15.5)]));
-                p.circle_filled(at(8.0, 6.0), 1.9, hole);
+            // Two arrowheads, each pointing at the other's side.
+            Glyph::Versus => {
+                p.add(solid(vec![at(1.0, 2.5), at(7.0, 8.0), at(1.0, 13.5)]));
+                p.add(solid(vec![at(15.0, 2.5), at(15.0, 13.5), at(9.0, 8.0)]));
             }
             Glyph::Bars => {
                 for (x, top) in [(1.5, 8.0), (6.25, 2.0), (11.0, 5.5)] {
@@ -463,13 +451,13 @@ impl Glyph {
     }
 }
 
-/// The page's sub-tabs: names in a row over a hairline, the open one underlined. The line
-/// slides from one to the next.
-pub(super) fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str, Glyph)]) {
+/// The page's tabs: names already in the chosen language, in a row over a hairline, the open one
+/// underlined. The line slides from one to the next.
+pub(super) fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, String, Glyph)]) {
     const HIGH: f32 = 36.0;
     // Closer together where the names would not all fit.
     let size = 16.0;
-    let laid: Vec<_> = options.iter().map(|(_, name, _)| ui.painter().layout_no_wrap(theme::ts(name), FontId::new(size, display()), Color32::PLACEHOLDER)).collect();
+    let laid: Vec<_> = options.iter().map(|(_, name, _)| ui.painter().layout_no_wrap(name.clone(), FontId::new(size, display()), Color32::PLACEHOLDER)).collect();
     let words: f32 = laid.iter().map(|g| g.size().x + 23.0).sum();
     let gap = ((ui.available_width() - words) / options.len() as f32).clamp(6.0, 28.0);
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::hover());
@@ -497,6 +485,87 @@ pub(super) fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, option
         let left = ui.ctx().animate_value_with_time(id.with("left"), r.left(), 0.14);
         let right = ui.ctx().animate_value_with_time(id.with("right"), r.right(), 0.14);
         ui.painter().rect_filled(Rect::from_min_max(pos2(left, all.bottom() - 3.0), pos2(right, all.bottom())), Rounding { nw: 1.5, ne: 1.5, sw: 0.0, se: 0.0 }, accent());
+    }
+}
+
+/// The tabs of a player's page, along the foot of the banner: words, the open one in the
+/// accent's colour with a line under it.
+pub(super) fn subtabs<T: PartialEq + Copy>(ui: &mut egui::Ui, area: Rect, value: &mut T, options: &[(T, &str)]) {
+    let laid: Vec<_> = options.iter().map(|(_, name)| ui.painter().layout_no_wrap(theme::ts(name), FontId::new(15.5, display()), Color32::PLACEHOLDER)).collect();
+    let words: f32 = laid.iter().map(|g| g.size().x).sum();
+    let gap = ((area.width() - words) / options.len() as f32).clamp(12.0, 44.0);
+    let mut x = area.left();
+    let mut under = None;
+    for ((option, _), galley) in options.iter().zip(laid) {
+        let r = Rect::from_min_size(pos2(x, area.top()), vec2(galley.size().x + gap, area.height()));
+        let response = ui.interact(r, ui.id().with(("tracker-part", x as i32)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = *value == *option;
+        let colour = if on { legible(accent()) } else if response.hovered() { ink() } else { lerp_color(muted(), ink(), 0.55) };
+        ui.painter().galley(r.center() - galley.size() / 2.0, galley, colour);
+        if on {
+            under = Some(r);
+        }
+        if response.clicked() {
+            *value = *option;
+        }
+        x = r.right();
+    }
+    if let Some(r) = under {
+        let id = ui.id().with("tracker-part-line");
+        let left = ui.ctx().animate_value_with_time(id.with("left"), r.left(), 0.14);
+        let right = ui.ctx().animate_value_with_time(id.with("right"), r.right(), 0.14);
+        ui.painter().rect_filled(Rect::from_min_max(pos2(left, area.bottom() - 2.5), pos2(right, area.bottom())), Rounding { nw: 1.5, ne: 1.5, sw: 0.0, se: 0.0 }, accent());
+    }
+}
+
+/// A choice under what it is, for a row of them over a table.
+pub(super) fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        roomy(ui);
+        ui.label(rt(label).size(12.5).color(muted()));
+        add(ui);
+    });
+}
+
+/// Figures in a line of joined boxes, the first of which is for choosing what they are about.
+/// A figure that is good or bad lights the foot of its box.
+pub(super) fn strip(ui: &mut egui::Ui, first: f32, choose: impl FnOnce(&mut egui::Ui), cells: &[(&str, String, Color32)]) {
+    const HIGH: f32 = 64.0;
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::hover());
+    let card = pal().card;
+    let picked = Rect::from_min_size(all.min, vec2(first, HIGH));
+    ui.painter().rect(picked, Rounding { nw: 10.0, sw: 10.0, ne: 0.0, se: 0.0 }, card, Stroke::new(1.0_f32, line()));
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(picked.shrink2(vec2(10.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+    choose(&mut c);
+    // The room is shared out evenly, but for a cell whose words need more than their share.
+    // Where even that is too much, the figures are set smaller and stand closer together.
+    let room = |figure: f32| {
+        let wide = |text: String, font: FontId| ui.painter().layout_no_wrap(text, font, muted()).size().x;
+        let wants: Vec<f32> = cells.iter().map(|(label, value, _)| wide(ts(label), FontId::proportional(12.0)).max(wide(value.clone(), FontId::new(figure, display()))) + 28.0).collect();
+        let spare = (all.width() - first - wants.iter().sum::<f32>()) / cells.len().max(1) as f32;
+        (wants, spare)
+    };
+    let mut figure = 20.0;
+    let (mut wants, mut spare) = room(figure);
+    if spare < 0.0 {
+        figure = 16.0;
+        (wants, spare) = room(figure);
+    }
+    let edge = (12.0 + spare.min(0.0) / 2.0).max(4.0);
+    let mut x = picked.right();
+    for ((label, value, colour), want) in cells.iter().zip(wants) {
+        let each = if spare > 40.0 { (all.width() - first) / cells.len() as f32 } else { want + spare };
+        let r = Rect::from_min_size(pos2(x + 2.0, all.top()), vec2(each - 2.0, HIGH));
+        x += each;
+        let tint = if *colour == ink() { card } else { *colour };
+        gradient(ui.painter(), r, 0.0, |_, y| lerp_color(card, tint, 0.20 * y * y));
+        ui.painter().hline(r.x_range(), r.bottom() - 0.75, Stroke::new(1.5_f32, if *colour == ink() { line() } else { lerp_color(line(), tint, 0.7) }));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(edge, 0.0))).layout(Layout::top_down(Align::Min)));
+        c.spacing_mut().item_spacing.y = 1.0;
+        c.add_space(11.0 + (20.0 - figure) / 2.0);
+        c.add(egui::Label::new(rt(*label).size(12.0).color(muted())).truncate());
+        c.add(egui::Label::new(din(plain(value.as_str())).size(figure).color(*colour)).truncate());
     }
 }
 

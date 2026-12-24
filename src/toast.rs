@@ -243,7 +243,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 
 /// Where the banner goes: the work area of the screen the window in front is on, and that screen's scale.
-fn screen() -> (RECT, f32) {
+pub(crate) fn screen() -> (RECT, f32) {
     unsafe {
         // Dev aid: PADLOOM_NOTES_OTHER_SCREEN puts notes on a screen that isn't the main one.
         let mut monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
@@ -418,6 +418,36 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
     }
 }
 
+/// Shows a picture (dots as `render` makes them) in a see-through window, over everything else,
+/// without taking the keyboard or the mouse. Says whether it could.
+pub(crate) fn put_picture(hwnd: HWND, at: POINT, w: i32, h: i32, dots: &[u8], alpha: u8) -> bool {
+    unsafe {
+        let screen_dc = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen_dc);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..std::mem::zeroed() };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
+        let made = !bmp.is_null() && !bits.is_null() && dots.len() == (w * h * 4) as usize;
+        if made {
+            std::ptr::copy_nonoverlapping(dots.as_ptr(), bits as *mut u8, dots.len());
+            let old = SelectObject(dc, bmp);
+            let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 1 };
+            let (sz, zero) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
+            UpdateLayeredWindow(hwnd, screen_dc, &at, &sz, dc, &zero, 0, &blend, ULW_ALPHA);
+            SelectObject(dc, old);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+        made
+    }
+}
+
 fn run() {
     unsafe {
         let class: Vec<u16> = "PadloomNote\0".encode_utf16().collect();
@@ -449,29 +479,12 @@ fn run() {
                             Some(card) => render_card(card, scale),
                             None => render(&text, scale),
                         };
-                        let screen_dc = GetDC(std::ptr::null_mut());
-                        let dc = CreateCompatibleDC(screen_dc);
-                        let mut info: BITMAPINFO = std::mem::zeroed();
-                        info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..std::mem::zeroed() };
-                        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-                        let bmp = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
-                        if !bmp.is_null() && !bits.is_null() {
-                            std::ptr::copy_nonoverlapping(dots.as_ptr(), bits as *mut u8, dots.len());
-                            let old = SelectObject(dc, bmp);
-                            // A note sits top centre; a card keeps out of the way in the top right corner.
-                            let x = if card.is_none() { (area.left + area.right - w) / 2 } else { area.right - w - (24.0 * scale) as i32 };
-                            let at = POINT { x, y: area.top + (28.0 * scale) as i32 };
-                            let (sz, zero) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
-                            UpdateLayeredWindow(hwnd, screen_dc, &at, &sz, dc, &zero, 0, &blend, ULW_ALPHA);
-                            SelectObject(dc, old);
-                            DeleteObject(bmp);
-                            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        // A note sits top centre; a card keeps out of the way in the top right corner.
+                        let x = if card.is_none() { (area.left + area.right - w) / 2 } else { area.right - w - (24.0 * scale) as i32 };
+                        if put_picture(hwnd, POINT { x, y: area.top + (28.0 * scale) as i32 }, w, h, &dots, alpha) {
                             size = (w, h);
                             drawn = text;
                         }
-                        DeleteDC(dc);
-                        ReleaseDC(std::ptr::null_mut(), screen_dc);
                     } else if size.0 > 0 {
                         UpdateLayeredWindow(hwnd, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, &blend, ULW_ALPHA);
                     }

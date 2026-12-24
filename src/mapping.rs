@@ -14,6 +14,8 @@ pub trait Sink {
     fn run(&mut self, command: &str);
     fn run_macro(&mut self, steps: &[MacroStep]);
     fn run_macro_ref(&mut self, name: &str);
+    /// Opens or shuts the on-screen keyboard.
+    fn keyboard(&mut self) {}
     /// The input that started a saved macro was released (ends hold-to-repeat sections).
     fn release_macro_ref(&mut self, _name: &str) {}
 }
@@ -127,6 +129,7 @@ fn fire_once<S: Sink>(a: &Action, ctx: &mut Ctx<S>) {
         Action::Macro { steps } => ctx.mux.sink.run_macro(steps),
         Action::Discord { what } => ctx.mux.sink.run_macro(&what.steps()),
         Action::MacroRef { name } => ctx.mux.sink.run_macro_ref(name),
+        Action::Keyboard => ctx.mux.sink.keyboard(),
         Action::Set { index, mode: SetMode::Toggle } => ctx.fx.push(SetEffect::Toggle(*index)),
         Action::Set { index, mode: SetMode::Switch } => ctx.fx.push(SetEffect::Switch(*index)),
         _ => {}
@@ -634,6 +637,8 @@ pub struct PadRuntime {
     radial_at: [Option<usize>; 2],
     radial_fire: [Option<(usize, f64)>; 2],
     radials: [VInput; 2],
+    /// One-handed play and buttons that stay down: worked out before anything reaches `tick`.
+    pub easy: crate::easy::State,
     /// The radial slot a stick points at right now, for the on-screen note: (stick, slot).
     pub radial_shown: Option<(usize, usize)>,
     fx: Vec<SetEffect>,

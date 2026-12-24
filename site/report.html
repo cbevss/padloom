@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send a report: Padloom</title>
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#232528">
+<link rel="icon" href="/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    color-scheme: dark;
+    --slate: #2d2f32; --pit: #131417; --well: #0e0f11; --ring: #f3f4f6; --violet: #7c6cff; --violet-soft: #a79cff; --mist: #a9adb6;
+    --seam: rgba(243, 244, 246, .12); --edge: rgba(243, 244, 246, .26); --bad: #ff8d92;
+    --display: "Unbounded", "Arial Rounded MT Bold", system-ui, sans-serif;
+    --body: "Figtree", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; font: 400 1.0625rem/1.55 var(--body); color: var(--ring); background: var(--pit) linear-gradient(var(--slate), var(--pit) 40rem) no-repeat; -webkit-font-smoothing: antialiased; }
+  a { color: var(--violet-soft); }
+  :focus-visible { outline: 2px solid var(--violet-soft); outline-offset: 3px; border-radius: 4px; }
+  #sent:focus { outline: none; }
+  .wrap { width: min(42rem, 100% - 2.5rem); margin-inline: auto; }
+  .top { padding-block: 1.25rem; }
+  .brand { display: inline-flex; align-items: center; gap: .7rem; color: var(--ring); text-decoration: none; font: 700 1.05rem var(--display); letter-spacing: -.01em; }
+  .brand img { width: 2.1rem; height: 2.1rem; border-radius: .55rem; display: block; }
+  .brand span span { color: var(--violet-soft); }
+  main { padding-block: 2.2rem 5rem; }
+  h1 { font: 700 clamp(1.7rem, 5vw, 2.4rem)/1.12 var(--display); letter-spacing: -.035em; margin: 0 0 .9rem; text-wrap: balance; }
+  .lede { color: var(--mist); margin: 0 0 2.4rem; max-width: 36rem; }
+
+  form { display: grid; gap: 1.9rem; }
+  label, legend, .asks { font-weight: 600; display: block; padding: 0; }
+  .hint { color: var(--mist); font-size: .95rem; margin: .1rem 0 0; font-weight: 400; }
+  textarea, input[type=text] { width: 100%; margin-top: .6rem; padding: .8rem .95rem; font: inherit; color: var(--ring); background: var(--well); border: 1.5px solid var(--edge); border-radius: .7rem; }
+  textarea { min-height: 8.5rem; resize: vertical; display: block; }
+  textarea.short { min-height: 5rem; }
+  textarea:hover, input[type=text]:hover { border-color: rgba(243, 244, 246, .42); }
+  textarea:focus, input[type=text]:focus { outline: none; border-color: var(--violet-soft); }
+  ::placeholder { color: #7f848e; opacity: 1; }
+  .wrong { border-color: var(--bad) !important; }
+  .say { color: var(--bad); margin: .5rem 0 0; font-weight: 500; }
+
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .picks { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .65rem; }
+  .picks label { font-weight: 500; cursor: pointer; }
+  .picks input { position: absolute; opacity: 0; }
+  .picks span { display: block; padding: .5rem 1.05rem; border: 1.5px solid var(--edge); border-radius: 999px; }
+  .picks span:hover { border-color: var(--ring); }
+  .picks input:checked + span { background: var(--violet); border-color: var(--violet); }
+  .picks input:focus-visible + span { outline: 2px solid var(--violet-soft); outline-offset: 3px; }
+
+  .drop { display: flex; align-items: center; gap: 1rem; margin-top: .65rem; padding: 1rem; border: 1.5px dashed var(--edge); border-radius: .7rem; }
+  .drop.over { border-color: var(--violet-soft); background: rgba(124, 108, 255, .1); }
+  .drop p { margin: 0; color: var(--mist); font-size: .97rem; }
+  .drop img { max-width: 11rem; max-height: 7rem; border-radius: .4rem; display: block; }
+  button { font: 600 1rem var(--body); cursor: pointer; border-radius: 999px; }
+  .plain { padding: .55rem 1.1rem; background: none; color: var(--ring); border: 1.5px solid var(--edge); white-space: nowrap; }
+  .plain:hover { border-color: var(--ring); }
+
+  .filled { background: rgba(14, 15, 17, .6); border: 1px solid var(--seam); border-radius: .7rem; padding: 1rem 1.1rem; }
+  .filled pre { margin: .7rem 0 0; max-height: 13rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 .92rem/1.5 var(--body); color: var(--mist); }
+  .keep { display: flex; gap: .65rem; align-items: center; cursor: pointer; }
+  .keep input { width: 1.15rem; height: 1.15rem; accent-color: var(--violet); margin: 0; }
+
+  .send { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.4rem; }
+  .main { padding: .9rem 1.8rem; border: 0; background: var(--violet); color: #fff; font-size: 1.05rem; display: inline-block; text-decoration: none; }
+  a.main { font: 600 1.05rem var(--body); border-radius: 999px; }
+  .main:hover { background: #8b7dff; }
+  .main:disabled { background: #55517f; cursor: default; }
+  .send p { margin: 0; color: var(--mist); font-size: .95rem; flex: 1 1 16rem; }
+  @media (max-width: 30rem) { .drop { flex-direction: column; align-items: flex-start; } }
+</style>
+</head>
+<body data-state="none">
+<header class="wrap top"><a class="brand" href="/"><img src="/img/icon.png" alt=""><span>Pad<span>loom</span></span></a></header>
+
+<main class="wrap">
+  <section id="shut" hidden>
+    <h1 id="shut-title"></h1>
+    <p class="lede" id="shut-text"></p>
+    <a class="main" id="shut-get" href="/" hidden>Get Padloom</a>
+  </section>
+
+  <section id="open" hidden>
+    <h1 id="title"></h1>
+    <p class="lede" id="lede"></p>
+    <form id="form" novalidate>
+      <div id="asks" style="display:contents"></div>
+
+      <div id="picture">
+        <p class="asks" id="pic-asks" style="margin:0">A picture of it</p>
+        <p class="hint">Optional. Check it shows nothing private.</p>
+        <div class="drop" id="drop">
+          <img id="shown" alt="The picture you added" hidden>
+          <p id="drop-text">Drop it here, or paste it with Ctrl+V.</p>
+          <button type="button" class="plain" id="choose">Choose a picture</button>
+          <button type="button" class="plain" id="without" hidden>Remove it</button>
+          <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden aria-labelledby="pic-asks">
+        </div>
+        <p class="say" id="pic-say" role="alert" hidden></p>
+      </div>
+
+      <div>
+        <label for="contact">Where can we answer you?</label>
+        <p class="hint">Optional. A Discord name works best.</p>
+        <input type="text" id="contact" maxlength="120" autocomplete="off">
+      </div>
+
+      <div class="filled" id="filled">
+        <label class="keep"><input type="checkbox" id="include" checked> Send what Padloom filled in</label>
+        <p class="hint">This is all of it. There are no serial numbers and nothing about your files.</p>
+        <pre id="details" tabindex="0" aria-label="What Padloom filled in"></pre>
+      </div>
+
+      <div>
+        <div class="send">
+          <button class="main" id="send">Send report</button>
+          <p>Reports are private. They go to Padloom's maker and are never shown on this site or on GitHub.</p>
+        </div>
+        <p class="say" id="say" role="alert" hidden></p>
+      </div>
+    </form>
+  </section>
+
+  <section id="sent" hidden tabindex="-1">
+    <h1>Report sent. Thank you.</h1>
+    <p class="lede" id="sent-text"></p>
+    <a class="main" href="https://discord.gg/cbevs" rel="noopener">Join the Discord server</a>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const show = (id, on = true) => { $(id).hidden = !on; };
+  const ticket = new URLSearchParams(location.search).get("t") || "";
+
+  // What Padloom filled in comes after the # in the link, which the browser never sends anywhere.
+  let from = {};
+  try {
+    const bytes = Uint8Array.from(atob(location.hash.slice(1).replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    from = JSON.parse(new TextDecoder().decode(bytes)) || {};
+  } catch {}
+  const text = (value, most) => (typeof value === "string" ? value.slice(0, most) : "");
+  const details = text(from.details, 4000), name = text(from.name, 60);
+
+  const HOW = { asks: "How does it connect?", picks: ["Cable", "USB dongle", "Bluetooth"] };
+  const device = (word) => ({
+    title: `Tell us about your ${word}`,
+    lede: "Padloom has already filled in what the device says it is. All it needs from you is the name.",
+    asks: [
+      { asks: "Which brand and model is it?", hint: "As written on the box or the underside.", line: true, must: "Write the brand and model, so it can be added.", value: name },
+      HOW,
+      { asks: "Anything else?", hint: "Optional. Say if it used to work, or if only part of it does.", short: true },
+    ],
+  });
+  const KINDS = {
+    bug: {
+      title: "What went wrong?",
+      lede: "Say it in your own words. A sentence or two is enough.",
+      asks: [
+        { asks: "What happened?", hint: "What you did, what Padloom did, and what you expected instead.", must: "Write what happened, so it can be looked into." },
+        { asks: "Does it keep happening?", picks: ["Every time", "Sometimes", "Only once"] },
+      ],
+    },
+    keyboard: device("keyboard"), mouse: device("mouse"), controller: device("controller"),
+    battery: { ...device(["mouse", "keyboard", "headset", "controller"].includes(from.word) ? from.word : "device"), lede: "Padloom can't read this one's battery yet. It has already filled in how the device talks to your PC." },
+    translation: {
+      title: "What should it say instead?",
+      lede: "The translations were made by machine, so corrections from people who speak the language help a lot.",
+      asks: [
+        { asks: "Which text is wrong?", hint: "Copy it as Padloom shows it, and say which page it is on.", short: true, must: "Write which text is wrong, so it can be found." },
+        { asks: "What should it say?", short: true, must: "Write what it should say." },
+      ],
+    },
+  };
+  const kind = Object.hasOwn(KINDS, from.kind) ? from.kind : "bug", form = KINDS[kind];
+
+  const SHUT = {
+    none: ["Reports start in Padloom", "Open Padloom and press Report a bug at the top of the window. It brings you here with the details it needs already filled in.", true],
+    used: ["This report has been sent", "To send another one, press Report a bug in Padloom again.", false],
+    busy: ["Padloom couldn't start a report", "Wait a minute, then press the report button in Padloom again.", false],
+  };
+  const shut = (state) => {
+    const [title, words, get] = SHUT[state] || SHUT.none;
+    $("shut-title").textContent = title;
+    $("shut-text").textContent = words;
+    show("shut-get", get); show("open", false); show("shut");
+  };
+  if (document.body.dataset.state !== "ok") return shut(document.body.dataset.state);
+
+  // ---- the questions ----
+  $("title").textContent = form.title;
+  $("lede").textContent = form.lede;
+  const made = (tag, more = {}, ...inside) => { const n = Object.assign(document.createElement(tag), more); n.append(...inside); return n; };
+  const fields = form.asks.map((q, i) => {
+    const id = "ask" + i;
+    if (q.picks) {
+      const picks = made("div", { className: "picks" }, ...q.picks.map((p) => made("label", {}, made("input", { type: "radio", name: id, value: p }), made("span", { textContent: p }))));
+      const box = made("fieldset", {}, made("legend", { textContent: q.asks }), picks);
+      $("asks").append(box);
+      return { q, get: () => box.querySelector("input:checked")?.value || "" };
+    }
+    const input = q.line ? made("input", { type: "text", id, maxLength: 200, value: q.value || "", autocomplete: "off" }) : made("textarea", { id, maxLength: 4000, className: q.short ? "short" : "" });
+    const say = made("p", { className: "say", id: id + "-say", hidden: true });
+    const hint = made("p", { className: "hint", id: id + "-hint", textContent: q.hint || "" });
+    input.setAttribute("aria-describedby", `${id}-hint ${id}-say`);
+    input.addEventListener("input", () => { say.hidden = true; input.classList.remove("wrong"); });
+    $("asks").append(made("div", {}, made("label", { htmlFor: id, textContent: q.asks }), hint, input, say));
+    return { q, input, say, get: () => input.value.trim() };
+  });
+  show("picture", kind !== "translation");
+  $("details").textContent = details;
+  show("filled", Boolean(details));
+  show("open");
+  fields.find((f) => f.input && !f.input.value)?.input.focus();
+
+  // ---- the picture: made smaller here, so what is sent is only what is seen ----
+  let picture = null;
+  const without = (why = "") => {
+    picture = null;
+    show("shown", false); show("without", false); show("drop-text"); show("choose");
+    $("pic-say").textContent = why; show("pic-say", Boolean(why));
+  };
+  async function take(file) {
+    if (!file) return;
+    try {
+      if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw 0;
+      const img = await createImageBitmap(file);
+      let most = 1920, made64 = "";
+      for (let i = 0; i < 6; i++) {
+        const scale = Math.min(1, most / Math.max(img.width, img.height));
+        const canvas = made("canvas", { width: Math.max(1, Math.round(img.width * scale)), height: Math.max(1, Math.round(img.height * scale)) });
+        const g = canvas.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(img, 0, 0, canvas.width, canvas.height);
+        made64 = canvas.toDataURL("image/jpeg", 0.86);
+        if (made64.length < 1.7e6) break;
+        most *= 0.75;
+      }
+      if (made64.length >= 1.7e6) throw 0;
+      without();
+      picture = made64;
+      $("shown").src = made64;
+      show("shown"); show("without"); show("drop-text", false); show("choose", false);
+    } catch {
+      without("That picture couldn't be opened. Use a PNG, JPEG or WebP file.");
+    }
+  }
+  $("choose").onclick = () => $("file").click();
+  $("without").onclick = () => { without(); $("choose").focus(); };
+  $("file").onchange = () => { take($("file").files[0]); $("file").value = ""; };
+  const drop = $("drop");
+  if (kind !== "translation") {
+    addEventListener("paste", (e) => { const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/")); if (file) { e.preventDefault(); take(file); } });
+    addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    addEventListener("dragleave", (e) => { if (!e.relatedTarget) drop.classList.remove("over"); });
+    addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); take(e.dataTransfer.files[0]); });
+  }
+
+  // ---- sending ----
+  const WHY = {
+    rate_limited: "That was a lot of reports in a minute. Wait a moment, then press Send report again.",
+    full: "Padloom has had a lot of reports today and can't take more. Your words are still here: try again tomorrow, or say it on the Discord server.",
+    too_big: "The picture is too big to send. Remove it, or use a smaller one.",
+    no_ticket: "This page has been open too long to send from. Copy what you wrote, press the report button in Padloom again and paste it there.",
+  };
+  const say = (words) => { $("say").textContent = words; show("say", Boolean(words)); };
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    say("");
+    const missing = fields.filter((f) => f.q.must && !f.get());
+    for (const f of missing) { f.say.textContent = f.q.must; f.say.hidden = false; f.input.classList.add("wrong"); }
+    if (missing.length) return missing[0].input.focus();
+    const answers = Object.fromEntries(fields.map((f) => [f.q.asks, f.get()]).filter(([, said]) => said));
+    $("send").disabled = true;
+    $("send").textContent = "Sending…";
+    try {
+      const got = await fetch("/api/report/send", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ticket, kind, about: name, answers, details: $("include").checked ? details : "", contact: $("contact").value, picture }),
+      });
+      const back = await got.json().catch(() => ({}));
+      if (got.ok && back.id) {
+        $("sent-text").textContent = `It is report ${back.id}. Mention that number if you ask about it.` + (back.picture === "left_out" ? " The picture couldn't be kept, so describe what it showed if you're asked." : "");
+        show("open", false); show("sent"); $("sent").focus();
+        history.replaceState(null, "", location.pathname + location.search);
+        return;
+      }
+      if (back.kind === "used") return shut("used");
+      say(WHY[back.kind] || "The report wasn't sent. Your words are still here: press Send report to try again.");
+    } catch {
+      say("Couldn't reach padloom.app. Check your internet connection, then press Send report again.");
+    }
+    $("send").disabled = false;
+    $("send").textContent = "Send report";
+  });
+})();
+</script>
+</body>
+</html>

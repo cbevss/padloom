@@ -5,6 +5,7 @@
 //! minutes too, so moving between the tracker's tabs asks nothing twice. Everything is
 //! finished matches and season totals: stats.cc has nothing about a match in progress.
 
+use crate::model::Player;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -65,14 +66,9 @@ fn problem(status: u16, kind: &str) -> String {
     }
 }
 
-fn fetch(path: &str) -> Result<Value, String> {
-    // Dev aid: PADLOOM_TRACKER_FILES names a folder of saved answers (profile.json, matches.json
-    // and so on), read in place of asking, so a page can be drawn without the internet.
-    if let Some(dir) = std::env::var_os("PADLOOM_TRACKER_FILES") {
-        let file = ["config", "operators", "maps", "matches", "sessions", "summary", "leaderboard", "distribution", "search"].into_iter().find(|n| path.contains(&format!("/{n}"))).unwrap_or(if path.starts_with("/match/") { "match" } else { "profile" });
-        return std::fs::read(std::path::Path::new(&dir).join(format!("{file}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| problem(404, ""));
-    }
-    let agent = ureq::AgentBuilder::new()
+/// What asks padloom.app for things, saying which Padloom it is.
+pub(crate) fn site_agent() -> Result<ureq::Agent, String> {
+    Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(native_tls::TlsConnector::new().map_err(|_| problem(0, ""))?))
         // Addresses of the older kind first: on a PC whose newer kind goes nowhere, trying
         // those first uses up the whole wait before a working one is reached.
@@ -85,7 +81,20 @@ fn fetch(path: &str) -> Result<Value, String> {
         .timeout_connect(Duration::from_secs(5))
         .timeout(Duration::from_secs(25))
         .user_agent(concat!("Padloom/", env!("CARGO_PKG_VERSION")))
-        .build();
+        .build())
+}
+
+fn fetch(path: &str) -> Result<Value, String> {
+    // Dev aid: PADLOOM_TRACKER_FILES names a folder of saved answers (profile.json, matches.json
+    // and so on), read in place of asking, so a page can be drawn without the internet.
+    if let Some(dir) = std::env::var_os("PADLOOM_TRACKER_FILES") {
+        let file = ["config", "operators", "maps", "matches", "sessions", "summary", "encounters", "leaderboard", "distribution", "search"].into_iter().find(|n| path.contains(&format!("/{n}"))).unwrap_or(if path.starts_with("/match/") { "match" } else { "profile" });
+        let dir = std::path::Path::new(&dir);
+        // One player's own file, where there is one, comes before the one that stands for everybody.
+        let own = path.rsplit('/').next().filter(|_| file == "profile").map(|who| dir.join(format!("profile-{who}.json"))).filter(|p| p.is_file());
+        return std::fs::read(own.unwrap_or_else(|| dir.join(format!("{file}.json")))).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| problem(404, ""));
+    }
+    let agent = site_agent()?;
     // Dev aid: PADLOOM_TRACKER_RELAY names another relay to ask, such as one on this PC.
     let relay = std::env::var("PADLOOM_TRACKER_RELAY").unwrap_or_else(|_| RELAY.to_string());
     match agent.get(&format!("{relay}{path}")).call() {
@@ -144,10 +153,30 @@ pub fn get(ctx: &eframe::egui::Context, path: &str) -> Answer {
     shown.map_or(Answer::Loading, Answer::Ready)
 }
 
+/// Where the relay has a player: by their id when it is known, which outlives a change of name.
+pub fn path_of(who: &Player) -> String {
+    if crate::avatars::is_id(&who.id) {
+        return format!("/profile/{}", who.id);
+    }
+    format!("/profile/{}/{}", who.platform, clean_name(&who.username).replace(' ', "%20"))
+}
+
+/// A player as an answer of stats.cc's describes them.
+pub fn player_of(profile: &Value) -> Option<Player> {
+    let text = |k: &str| profile[k].as_str().unwrap_or("").to_string();
+    let found = Player { platform: text("platform"), username: text("username"), id: text("id"), user_id: text("user_id"), level: n(&profile["level"]) as u32 };
+    (!found.username.is_empty() && !found.platform.is_empty() && profile["hidden"].as_bool() != Some(true)).then_some(found)
+}
+
+/// An answer already here, without asking for it.
+pub fn kept(path: &str) -> Option<Arc<Value>> {
+    state().kept.get(path).and_then(|(_, k)| k.as_ref().ok().cloned())
+}
+
 /// Forgets what is kept about one player, so the next look asks again.
-pub fn forget(profile_id: &str, platform: &str, username: &str) {
-    let by_name = format!("/profile/{platform}/{username}").to_lowercase();
-    state().kept.retain(|path, _| !path.contains(profile_id) && path.to_lowercase() != by_name);
+pub fn forget(who: &Player) {
+    let by_name = path_of(&Player { id: String::new(), ..who.clone() }).to_lowercase();
+    state().kept.retain(|path, _| (who.id.is_empty() || !path.contains(&who.id)) && path.to_lowercase() != by_name);
 }
 
 /// Whether anything is being asked right now.
@@ -155,15 +184,17 @@ pub fn busy() -> bool {
     !state().asking.is_empty()
 }
 
-/// A name as an address takes it: Siege names are letters, digits, dots, dashes and underscores.
+/// A name as an address takes it: Siege names are letters, digits, dots, dashes and
+/// underscores, and on Xbox single spaces too.
 pub fn clean_name(name: &str) -> String {
-    name.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(32).collect()
+    let kept: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(32).collect::<String>().trim_end().to_string()
 }
 
 // ---- the card after a match ----
 
 /// Whose matches to watch for; none when the card is off or no player is given.
-static WATCH: Mutex<Option<(String, String)>> = Mutex::new(None);
+static WATCH: Mutex<Option<Player>> = Mutex::new(None);
 static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How often stats.cc is asked for a new match while Siege runs. Each ask counts against
 /// Padloom's daily allowance there, so it is no more often than a match can end.
@@ -175,13 +206,12 @@ const LINGER: Duration = Duration::from_secs(8 * 60);
 pub fn watch(cfg: &crate::model::TrackerCfg) {
     let wanted = cfg.card && !cfg.username.is_empty();
     let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
-    let same = match (&*w, wanted) {
-        (Some((p, u)), true) => *p == cfg.platform && *u == cfg.username,
-        (None, false) => true,
-        _ => false,
+    let same = match &*w {
+        Some(p) => wanted && p.platform == cfg.platform && p.username == cfg.username && p.id == cfg.id,
+        None => !wanted,
     };
     if !same {
-        *w = wanted.then(|| (cfg.platform.clone(), cfg.username.clone()));
+        *w = cfg.me().filter(|_| wanted);
     }
     if wanted && !WATCHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let _ = std::thread::Builder::new().name("padloom-siege".into()).spawn(follow);
@@ -191,7 +221,7 @@ pub fn watch(cfg: &crate::model::TrackerCfg) {
 fn follow() {
     let mut config: Option<Value> = None;
     // The player whose profile id is known, and the newest match seen for them.
-    let mut known: Option<((String, String), String)> = None;
+    let mut known: Option<(Player, String)> = None;
     let mut newest: Option<String> = None;
     let mut played: Option<Instant> = None;
     let mut next = Instant::now();
@@ -214,8 +244,11 @@ fn follow() {
         }
         next = Instant::now() + LOOK_EVERY;
         if known.as_ref().map(|k| &k.0) != Some(&who) {
-            newest = None;
-            known = fetch(&format!("/profile/{}/{}", who.0, who.1)).ok().and_then(|p| p["id"].as_str().map(|id| (who.clone(), id.to_string())));
+            // The same player, only better known now: the newest match seen still stands.
+            if !known.as_ref().is_some_and(|k| k.0.is(&who)) {
+                newest = None;
+            }
+            known = if crate::avatars::is_id(&who.id) { Some((who.clone(), who.id.clone())) } else { fetch(&path_of(&who)).ok().and_then(|p| p["id"].as_str().map(|id| (who.clone(), id.to_string()))) };
         }
         let Some((_, id)) = &known else { continue };
         let Ok(list) = fetch(&format!("/profile/{id}/matches?limit=20")) else { continue };
@@ -226,7 +259,7 @@ fn follow() {
                 config = fetch("/config").ok();
             }
             show_card(config.as_ref(), &list[0]);
-            forget(id, &who.0, &who.1);
+            forget(&Player { id: id.clone(), ..who });
         }
         newest = Some(latest.to_string());
     }
@@ -394,6 +427,10 @@ pub struct Totals {
 }
 
 impl Totals {
+    /// These and those, together.
+    pub fn and(&self, o: &Totals) -> Totals {
+        Totals { matches: self.matches + o.matches, wins: self.wins + o.wins, losses: self.losses + o.losses, abandons: self.abandons + o.abandons, kills: self.kills + o.kills, deaths: self.deaths + o.deaths, assists: self.assists + o.assists, headshots: self.headshots + o.headshots }
+    }
     pub fn win_rate(&self) -> f64 {
         share(self.wins, self.matches)
     }
@@ -436,6 +473,45 @@ pub fn seconds_of(stamp: &str) -> Option<i64> {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some((era * 146097 + doe - 719468) * 86400 + h * 3600 + min * 60 + s)
+}
+
+/// How far this PC's clock is from the time stats.cc writes, in seconds.
+fn clock_offset() -> i64 {
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+    let (here, there) = unsafe { (GetLocalTime(), GetSystemTime()) };
+    let minutes = |t: &windows::Win32::Foundation::SYSTEMTIME| t.wHour as i64 * 60 + t.wMinute as i64;
+    let days = match (here.wDay, there.wDay) {
+        (a, b) if a == b => 0,
+        // The day after the last of a month is the first.
+        (a, b) => if a == b + 1 || (a == 1 && b > 1) { 1 } else { -1 },
+    };
+    // The two are read a moment apart; no clock differs by odd minutes.
+    (days * 1440 + minutes(&here) - minutes(&there) + 7).div_euclid(15) * 15 * 60
+}
+
+/// The day a time fell on where this PC is, as 2026-12-23.
+pub fn local_day(seconds: i64) -> String {
+    crate::health::day_of((seconds + clock_offset()).max(0) as u64)
+}
+
+/// A day such as 2026-12-23 in the chosen language: its weekday, and the day and month.
+pub fn day_words(day: &str) -> (String, String) {
+    use windows::core::{HSTRING, PCWSTR};
+    let part = |a: usize, b: usize| day.get(a..b).and_then(|t| t.parse::<u16>().ok()).unwrap_or(1);
+    let date = windows::Win32::Foundation::SYSTEMTIME { wYear: part(0, 4), wMonth: part(5, 7), wDay: part(8, 10), ..Default::default() };
+    let locale = HSTRING::from(match crate::lang::now().code() { "en" | "" => "en-GB", code => code });
+    let say = |format: &str| {
+        let mut buffer = [0u16; 80];
+        let format = HSTRING::from(format);
+        let long = unsafe { windows::Win32::Globalization::GetDateFormatEx(&locale, windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0), Some(&date), &format, Some(&mut buffer), PCWSTR::null()) };
+        String::from_utf16_lossy(&buffer[..(long.max(1) - 1) as usize])
+    };
+    // How the language writes a day of a month: "d MMMM", or the month first, or with its own signs.
+    const LOCALE_SMONTHDAY: u32 = 0x78;
+    let mut pattern = [0u16; 80];
+    let long = unsafe { windows::Win32::Globalization::GetLocaleInfoEx(&locale, LOCALE_SMONTHDAY, Some(&mut pattern)) };
+    let pattern = String::from_utf16_lossy(&pattern[..(long.max(1) - 1) as usize]);
+    (say("dddd"), say(if pattern.is_empty() { "d MMMM" } else { &pattern }))
 }
 
 /// How long ago a time was: "12 min ago", "3 h ago", "5 days ago".
@@ -520,8 +596,46 @@ mod tests {
 
     #[test]
     fn names_are_cleaned_for_an_address() {
-        assert_eq!(clean_name("  Nord wind/../x "), "Nordwind..x");
+        assert_eq!(clean_name("  Nord  wind/../x "), "Nord wind..x");
         assert_eq!(clean_name("tiago.oiled-up_1"), "tiago.oiled-up_1");
+    }
+
+    #[test]
+    fn a_player_is_looked_up_by_id_once_it_is_known() {
+        let mut p = Player { platform: "xbox".into(), username: "Nord wind".into(), ..Default::default() };
+        assert_eq!(path_of(&p), "/profile/xbox/Nord%20wind");
+        p.id = "0c8784d1-2fb7-4b5b-bad1-ea6d51b1800b".into();
+        assert_eq!(path_of(&p), "/profile/0c8784d1-2fb7-4b5b-bad1-ea6d51b1800b");
+        p.id = "../../match".into();
+        assert_eq!(path_of(&p), "/profile/xbox/Nord%20wind");
+    }
+
+    #[test]
+    fn a_day_is_said_in_words() {
+        let (weekday, date) = day_words("2026-12-23");
+        assert!(!weekday.is_empty() && date.contains("23"), "{weekday} {date}");
+        assert!(clock_offset().abs() <= 14 * 3600 && clock_offset() % 900 == 0);
+    }
+
+    #[test]
+    fn one_player_is_claimed_at_a_time() {
+        let who = |name: &str, id: &str| Player { platform: "pc".into(), username: name.into(), id: id.into(), ..Default::default() };
+        let mut cfg = crate::model::TrackerCfg::default();
+        assert!(cfg.claim(&who("Nordwind", "")));
+        // Someone else can't be claimed on top of the first, whose own id may still be filled in.
+        assert!(!cfg.claim(&who("Rook", "b")));
+        assert!(cfg.claim(&who("nordwind", "a")));
+        assert!(cfg.claim(&who("Nordwind.2", "a")));
+        assert_eq!(cfg.me().map(|p| (p.username, p.id)), Some(("Nordwind.2".into(), "a".into())));
+        cfg.unclaim();
+        assert!(cfg.me().is_none() && cfg.claim(&who("Rook", "b")));
+        // Players looked at are kept newest first, each once, and never yourself.
+        for (name, id) in [("One", "1"), ("Two", "2"), ("One", "1"), ("Rook", "b")] {
+            cfg.looked_at(&who(name, id));
+        }
+        assert_eq!(cfg.recent.iter().map(|p| p.username.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        (3..20).for_each(|i| cfg.looked_at(&who(&format!("P{i}"), &i.to_string())));
+        assert_eq!((cfg.recent.len(), cfg.recent[0].username.as_str()), (8, "P19"));
     }
 
     #[test]

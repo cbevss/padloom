@@ -131,7 +131,7 @@ fn steam_folders(list: &str) -> Vec<PathBuf> {
     list.lines().map(quoted).filter(|q| q.len() == 2 && q[0].eq_ignore_ascii_case("path")).map(|q| PathBuf::from(&q[1])).collect()
 }
 
-fn steam_root() -> Option<PathBuf> {
+pub fn steam_root() -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let mut buf = [0u16; 520];
@@ -141,25 +141,37 @@ fn steam_root() -> Option<PathBuf> {
     found.or_else(|| std::env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Steam"))).filter(|p| p.is_dir())
 }
 
-fn steam_games(root: &Path) -> Vec<Game> {
+/// What Steam wrote down about each game it has on this PC.
+fn steam_manifests(root: &Path) -> Vec<String> {
     let mut folders = vec![root.to_path_buf()];
     if let Ok(list) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
         folders.extend(steam_folders(&list));
     }
-    let mut games = Vec::new();
+    let mut found = Vec::new();
     for folder in folders {
         for entry in std::fs::read_dir(folder.join("steamapps")).into_iter().flatten().flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
             if !file.starts_with("appmanifest_") || !file.ends_with(".acf") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
-            let Some(name) = value(&text, "name") else { continue };
-            let (kind, exe) = known(&name);
-            games.push(Game { name, exe, kind });
+            found.extend(std::fs::read_to_string(entry.path()));
         }
     }
-    games
+    found
+}
+
+fn steam_games(root: &Path) -> Vec<Game> {
+    let named = |text: String| {
+        let name = value(&text, "name")?;
+        let (kind, exe) = known(&name);
+        Some(Game { name, exe, kind })
+    };
+    steam_manifests(root).into_iter().filter_map(named).collect()
+}
+
+/// The number Steam knows each of those games by, and its name.
+pub fn steam_names(root: &Path) -> Vec<(String, String)> {
+    steam_manifests(root).iter().filter_map(|t| Some((value(t, "appid")?, value(t, "name")?))).collect()
 }
 
 fn epic_games() -> Vec<Game> {
