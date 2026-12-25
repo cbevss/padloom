@@ -2297,5 +2297,8 @@
 "Retirer cet emplacement",
 "Padloom regarde les emplacements dans l'ordre et utilise le premier où il trouve les deux nombres. Prenez l'image pendant que le score s'affiche à l'emplacement que vous tracez.",
 "Le jeu affiche aussi le score ailleurs, par exemple sur son tableau des scores ? Ajoutez-le comme autre emplacement.",
-"Lecture actuelle sur {g}, emplacement {} : vous {}, eux {}."
+"Lecture actuelle sur {g}, emplacement {} : vous {}, eux {}.",
+"Vos emplacements enregistrés",
+"Conservés sur ce PC, même après un redémarrage ou une mise à jour, et lus dès que le jeu est au premier plan. Pour les changer, prenez une image du jeu.",
+"Il manque un des deux cadres du score, il n'y a donc aucun score à lire. Prenez une image et tracez-le."
 ]

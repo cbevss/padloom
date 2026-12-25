@@ -464,7 +464,7 @@ pub fn start(def: &ScriptDef) {
         // Whatever goes wrong inside one script stays inside it: the others, and Padloom, carry on.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&def, flag.clone(), held.clone())));
         match ran {
-            Ok(Err(e)) if !flag.load(Ordering::Relaxed) => push_log(&def.name, format!("Error: {e}")),
+            Ok(Err(e)) if !flag.load(Ordering::Relaxed) => push_log(&def.name, format!("Error: {}", why(&e))),
             Err(_) => push_log(&def.name, "Error: the script stopped unexpectedly".into()),
             _ => {}
         }
@@ -614,6 +614,20 @@ pub(crate) fn btn_name(b: Btn) -> &'static str {
 
 fn pad() -> PadSnapshot {
     PAD.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default()
+}
+
+/// What went wrong in a script, in words. One that reaches its memory limit may leave no room to
+/// write the message in, and Luau then hands back an empty one ("memory error: <nil>").
+pub(crate) fn why(e: &mlua::Error) -> String {
+    let text = e.to_string();
+    let mut cause = e;
+    while let mlua::Error::CallbackError { cause: inner, .. } = cause {
+        cause = inner;
+    }
+    match cause {
+        mlua::Error::MemoryError(_) if !text.contains("not enough memory") => "not enough memory".into(),
+        _ => text,
+    }
 }
 
 /// What `stop` looks like from inside the script: an error that unwinds out of everything.
@@ -889,14 +903,17 @@ mod tests {
     #[test]
     fn a_script_that_eats_memory_stops_itself() {
         let _g = alone();
-        let name = "memory eater";
-        start(&ScriptDef { name: name.into(), code: "local t = {} while true do t[#t + 1] = string.rep('x', 1048576) .. #t end".into(), ..Default::default() });
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(20) && is_running(name) {
-            std::thread::sleep(Duration::from_millis(10));
+        // In big pieces, and in small ones that leave no room to write the message in.
+        for (name, code) in [("memory eater", "local t = {} while true do t[#t + 1] = string.rep('x', 1048576) .. #t end"), ("memory nibbler", "local last = nil while true do last = { last, 1, 2, 3, 4, 5, 6, 7 } end")] {
+            start(&ScriptDef { name: name.into(), code: code.into(), ..Default::default() });
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(20) && is_running(name) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!is_running(name));
+            let said = last_line(name).unwrap_or_default();
+            assert!(said.starts_with("Error") && said.contains("not enough memory"), "{name}: {said}");
         }
-        assert!(!is_running(name));
-        assert!(last_line(name).is_some_and(|l| l.starts_with("Error")));
     }
 
     /// Whether scripts may send input is one switch for the whole program, so tests that flip

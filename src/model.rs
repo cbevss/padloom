@@ -1282,6 +1282,7 @@ impl Config {
             self.christmas_given = true;
             self.theme = ThemeMode::Christmas;
         }
+        self.discord.score_areas.iter_mut().for_each(ScoreAreas::mend);
     }
 }
 
@@ -1935,6 +1936,24 @@ impl ScoreAreas {
         self.more = places.iter().skip(1).copied().collect();
     }
 
+    /// Up to 2.14.0 a slip of the mouse on the picture put a speck where a drawn box had been.
+    /// Such a speck becomes the box Padloom knows for the game, or no box at all.
+    pub fn mend(&mut self) {
+        let known = Self::built_in(&self.game).map(|k| k.places()[0]);
+        let mut places = self.places();
+        for (n, place) in places.iter_mut().enumerate() {
+            for which in 0..3 {
+                let spot = place.box_mut(which);
+                if !spot.is_set() && *spot != Area::default() {
+                    *spot = known.filter(|_| n == 0).map_or(Area::default(), |k| k.boxes()[which]);
+                }
+            }
+        }
+        if places != self.places() {
+            self.set_places(&places);
+        }
+    }
+
     /// Has any box been drawn?
     pub fn any_set(&self) -> bool {
         self.places().iter().any(|p| p.boxes().iter().any(Area::is_set))
@@ -2337,6 +2356,14 @@ mod set_tests {
         assert!(a.reads_score() && ScoreAreas::for_game(std::slice::from_ref(&a), "Halo").is_some());
         a.set_places(&[ScorePlace { mine: spot(0.1), ..Default::default() }]);
         assert!(a.any_set() && !a.is_ready() && ScoreAreas::for_game(&[a], "Halo").is_none());
+        // A speck left by a slip of the mouse gives way to the box Padloom knows, or to none.
+        let speck = Area { x: 0.56, y: 0.024, w: 0.002, h: 0.0018 };
+        for (game, theirs) in [("Rocket League", ScoreAreas::built_in("Rocket League").unwrap().theirs), ("Halo", Area::default())] {
+            let mut c = Config::default();
+            c.discord.score_areas = vec![ScoreAreas { game: game.into(), mine: spot(0.1), theirs: speck, more: vec![ScorePlace { mine: speck, theirs: spot(0.3), clock: Area::default() }], ..Default::default() }];
+            c.migrate();
+            assert_eq!(c.discord.score_areas[0].places(), [ScorePlace { mine: spot(0.1), theirs, clock: Area::default() }, ScorePlace { theirs: spot(0.3), ..Default::default() }], "{game}");
+        }
         // A game Padloom knows keeps its own boxes until some are drawn for it.
         let blank = ScoreAreas { game: "Rocket League".into(), more: vec![ScorePlace::default()], ..Default::default() };
         assert_eq!(ScoreAreas::for_game(&[blank], "Rocket League"), ScoreAreas::built_in("Rocket League"));

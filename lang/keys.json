@@ -2297,5 +2297,8 @@
 "Remove this place",
 "Padloom looks at the places in order and uses the first where it finds both numbers. Take the picture while the score shows in the place you are drawing.",
 "Does the game show the score somewhere else too, such as on its scoreboard? Add that as another place.",
-"Reading from {g} now, in place {}: you {}, them {}."
+"Reading from {g} now, in place {}: you {}, them {}.",
+"Your saved places",
+"Kept on this PC, through restarts and updates, and read whenever the game is in front. To change them, take a picture of the game.",
+"One of the two score boxes is missing, so there is no score to read. Take a picture and draw it."
 ]

@@ -206,6 +206,12 @@ fn luau_limits_end_runaway_scripts_and_stop_always_works() {
     let (outcome, _, out) = standalone("Hog", LUAU, "local t = {} for i = 1, 1e9 do t[i] = string.rep('x', 1000) .. i end", &tight);
     assert_eq!(outcome, Outcome::Failed, "{out}");
     assert!(out.contains("not enough memory"), "{out}");
+    // Used up in small pieces, there is no room left even to write the message in.
+    for piece in ["{ i }", "function() return i end", "'piece ' .. i", "table.create(4, i)"] {
+        let (outcome, _, out) = standalone("Nibble", LUAU, &format!("local last = nil for i = 1, 1e9 do last = {{ last, {piece} }} end"), &tight);
+        assert_eq!(outcome, Outcome::Failed, "{piece}: {out}");
+        assert!(out.contains("not enough memory") && !out.contains("nil"), "{piece}: {out}");
+    }
 
     for code in ["while true do task.wait() end", "while true do end"] {
         let s = script("Forever", LUAU, STANDALONE, code);

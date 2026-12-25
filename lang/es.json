@@ -2297,5 +2297,8 @@
 "Quitar este lugar",
 "Padloom mira los lugares en orden y usa el primero donde encuentra los dos números. Toma la imagen mientras el marcador se ve en el lugar que estás dibujando.",
 "¿El juego muestra el marcador también en otra parte, como en su tabla de puntuaciones? Añádela como otro lugar.",
-"Leyendo de {g}, en el lugar {}: tú {}, ellos {}."
+"Leyendo de {g}, en el lugar {}: tú {}, ellos {}.",
+"Tus lugares guardados",
+"Se guardan en este PC, también tras reinicios y actualizaciones, y se leen siempre que el juego está en primer plano. Para cambiarlos, toma una imagen del juego.",
+"Falta uno de los dos recuadros del marcador, así que no hay nada que leer. Toma una imagen y dibújalo."
 ]

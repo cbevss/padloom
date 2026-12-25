@@ -76,13 +76,23 @@ struct Pick {
     corner: [f32; 2],
     /// The picture the zoom belongs to: a new picture starts whole again.
     shown: Option<u64>,
-    /// Where the box being drawn began, as shares of the picture.
+    /// Where the box being drawn began, as shares of the picture, and the box it replaces.
     from: Option<[f32; 2]>,
+    before: crate::model::Area,
+    /// The game whose saved places are shown while there is no picture, once one is picked.
+    game: Option<String>,
     /// The boxes of a game Padloom already knows were asked for, to change them.
     alter: bool,
 }
 
-static PICK: std::sync::Mutex<Pick> = std::sync::Mutex::new(Pick { tex: None, place: 0, which: 0, zoom: 1.0, corner: [0.0, 0.0], shown: None, from: None, alter: false });
+static PICK: std::sync::Mutex<Pick> = std::sync::Mutex::new(Pick { tex: None, place: 0, which: 0, zoom: 1.0, corner: [0.0, 0.0], shown: None, from: None, before: crate::model::Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, game: None, alter: false });
+
+/// The box dragged from one corner to the other. A slip of the mouse is too small to be a box:
+/// the one that was there stays.
+fn dragged(before: crate::model::Area, a: [f32; 2], b: [f32; 2]) -> crate::model::Area {
+    let new = crate::model::Area { x: a[0].min(b[0]), y: a[1].min(b[1]), w: (a[0] - b[0]).abs(), h: (a[1] - b[1]).abs() };
+    if new.is_set() { new } else { before }
+}
 
 /// A wait between looks as people say it: "1.5 s", "45 s", "2 min", "2 min 30 s".
 fn every_text(secs: f32) -> String {
@@ -119,7 +129,8 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     use crate::screenscore;
     // Dev aid, for a test picture of the page: a picture file stands in for the one taken of
     // the game, with boxes on it: "file|x y w h x y w h x y w h", as shares of the picture, and
-    // further places after semicolons, the last of which is the one picked.
+    // further places after semicolons, the last of which is the one picked. With no file named,
+    // the boxes are saved ones and no picture has been taken yet.
     let mut posed;
     let d = match std::env::var("PADLOOM_SNAPSHOT_SCORE").ok().filter(|_| snapshot) {
         Some(spec) => {
@@ -137,7 +148,10 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
             posed = d.clone();
             let mut areas = ScoreAreas { game: "Rocket League".into(), ..Default::default() };
             areas.set_places(&places);
-            posed.score_areas = vec![areas];
+            posed.score_areas = vec![areas.clone()];
+            if path.is_empty() {
+                posed.score_areas.push(ScoreAreas { game: "Tom Clancy's Rainbow Six Siege".into(), ..areas });
+            }
             &mut posed
         }
         None => d,
@@ -166,6 +180,7 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
                 screenscore::forget_still();
             }
         });
+        saved_places(ui, d, game);
         screen_score_timing(ui, d, game, snapshot);
         return;
     }
@@ -184,7 +199,7 @@ fn screen_score_rows(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: 
     }
     // The picture comes before the rows that only show once a game's boxes are drawn, so a box
     // being drawn never moves the picture under the mouse.
-    score_picture(ui, d, snapshot);
+    score_picture(ui, d, game, snapshot);
     screen_score_timing(ui, d, game, snapshot);
 }
 
@@ -249,14 +264,84 @@ fn score_places(ui: &mut egui::Ui, places: &mut Vec<crate::model::ScorePlace>, p
     ui.add(egui::Label::new(rt(about).size(11.5).color(pal().faint)).wrap());
 }
 
+/// The boxes already drawn, on a blank screen: a picture of a game lasts only as long as Padloom
+/// runs, and without this the page would look as if nothing had been kept.
+fn saved_places(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: Option<&str>) {
+    use crate::model::{Area, ScoreAreas};
+    let games: Vec<String> = d.score_areas.iter().filter(|a| a.any_set()).map(|a| a.game.clone()).collect();
+    if games.is_empty() {
+        return;
+    }
+    let mut pick = PICK.lock().unwrap_or_else(|e| e.into_inner());
+    // The one picked, else the game running, else the first.
+    let has = |g: &str| games.iter().any(|s| s == g);
+    let mut name = pick.game.clone().filter(|g| has(g)).or_else(|| game.filter(|g| has(g)).map(str::to_string)).unwrap_or_else(|| games[0].clone());
+    let note = |ui: &mut egui::Ui, text: &str, col: egui::Color32| {
+        ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
+    };
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(rt("Your saved places").color(pal().text));
+        if games.len() > 1 {
+            egui::ComboBox::from_id_salt("score-saved").width(260.0).selected_text(name.clone()).show_ui(ui, |ui| {
+                for g in &games {
+                    if ui.selectable_label(*g == name, g).clicked() {
+                        name = g.clone();
+                        pick.game = Some(g.clone());
+                    }
+                }
+            });
+        } else {
+            ui.label(egui::RichText::new(&name).color(pal().muted));
+        }
+    });
+    note(ui, "Kept on this PC, through restarts and updates, and read whenever the game is in front. To change them, take a picture of the game.", pal().faint);
+    let Some(at) = d.score_areas.iter().position(|a| a.game == name) else { return };
+    if !d.score_areas[at].is_ready() && ScoreAreas::built_in(&name).is_none() {
+        note(ui, "One of the two score boxes is missing, so there is no score to read. Take a picture and draw it.", pal().face_y);
+    }
+    ui.add_space(4.0);
+    let kinds = [("Your score", pal().teal), ("Their score", pal().face_y), ("Game clock", pal().accent)];
+    let places = d.score_areas[at].places();
+    let wide = ui.available_width().min(520.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(wide, (wide * 9.0 / 16.0).round()), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect(rect.shrink(0.5), Rounding::same(6.0), pal().inset, Stroke::new(1.0_f32, pal().border));
+    for (n, place) in places.iter().enumerate() {
+        let on_screen = |a: Area| egui::Rect::from_min_size(rect.min + vec2(a.x * rect.width(), a.y * rect.height()), vec2(a.w * rect.width(), a.h * rect.height()));
+        for (k, area) in place.boxes().into_iter().enumerate().filter(|(_, a)| a.is_set()) {
+            p.rect(on_screen(area), Rounding::same(2.0), kinds[k].1.gamma_multiply(0.25), Stroke::new(1.5_f32, kinds[k].1));
+        }
+        if let (true, Some(first)) = (places.len() > 1, place.boxes().into_iter().find(Area::is_set)) {
+            let r = on_screen(first);
+            // Under the box, or over it where there is no room under.
+            let (spot, side) = if r.bottom() + 16.0 < rect.bottom() { (r.left_bottom() + vec2(0.0, 2.0), egui::Align2::LEFT_TOP) } else { (r.left_top() - vec2(0.0, 2.0), egui::Align2::LEFT_BOTTOM) };
+            p.text(spot, side, tf!("Place {}", n + 1), egui::FontId::new(11.0, semibold()), pal().muted);
+        }
+    }
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(14.0, 4.0);
+        for (k, (kind, col)) in kinds.into_iter().enumerate() {
+            if places.iter().any(|p| p.boxes()[k].is_set()) {
+                ui.label(rt(kind).size(12.0).color(col));
+            }
+        }
+    });
+    if ui.add(ghost_button("Forget this game's boxes")).clicked() {
+        d.score_areas[at] = ScoreAreas { game: name, ..Default::default() };
+        pick.game = None;
+    }
+}
+
 /// The picture of the game and the boxes drawn on it.
-fn score_picture(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, snapshot: bool) {
+fn score_picture(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: Option<&str>, snapshot: bool) {
     use crate::model::{Area, ScoreAreas};
     use crate::screenscore;
     let note = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
         ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
     };
-    let Some(still) = screenscore::still() else { return };
+    let Some(still) = screenscore::still() else { return saved_places(ui, d, game) };
     let Some(pictured) = still.game.clone() else {
         note(ui, "No game was running when that picture was taken. Start the game and take it again.".into(), pal().danger);
         return;
@@ -402,11 +487,11 @@ fn score_picture(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, snapshot: 
         let drawing = resp.dragged_by(egui::PointerButton::Primary) || (resp.drag_stopped() && pick.from.is_some());
         if resp.drag_started_by(egui::PointerButton::Primary) {
             pick.from = resp.interact_pointer_pos().map(share);
+            pick.before = places[pick.place].boxes()[pick.which];
         }
         if let (Some(a), Some(b)) = (pick.from, resp.interact_pointer_pos().map(share)) {
             if drawing {
-                let area = Area { x: a[0].min(b[0]), y: a[1].min(b[1]), w: (a[0] - b[0]).abs(), h: (a[1] - b[1]).abs() };
-                *places[pick.place].box_mut(pick.which) = area;
+                *places[pick.place].box_mut(pick.which) = dragged(pick.before, a, b);
                 d.score_areas[at].set_places(&places);
             }
         }
@@ -716,6 +801,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slip_of_the_mouse_keeps_the_box_that_was_there() {
+        let old = crate::model::Area { x: 0.55, y: 0.01, w: 0.03, h: 0.05 };
+        // A click that moved two dots, and one that drew a line.
+        assert_eq!(dragged(old, [0.561, 0.024], [0.563, 0.0258]), old);
+        assert_eq!(dragged(old, [0.2, 0.3], [0.4, 0.301]), old);
+        // A real box, from any corner.
+        let new = dragged(old, [0.4, 0.3], [0.2, 0.1]);
+        assert!(new != old && (new.x - 0.2).abs() < 1e-6 && (new.y - 0.1).abs() < 1e-6 && (new.w - 0.2).abs() < 1e-6 && (new.h - 0.2).abs() < 1e-6);
+    }
 
     #[test]
     fn a_wait_reads_as_people_say_it_and_back() {

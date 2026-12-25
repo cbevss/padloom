@@ -809,7 +809,7 @@ fn run_session(session: &Arc<Session>, scripts: &[EmuScript], opt: Options) {
     let held = Arc::new(Mutex::new(BTreeSet::new()));
     let result = run(session, scripts, &opt, clock.clone(), held.clone());
     if let Err(e) = result {
-        let text = e.to_string();
+        let text = crate::scripts::why(&e);
         if !session.stop.load(Ordering::Relaxed) && !text.contains(STOPPED) {
             session.push(clock.now(), Level::Error, format!("Stopped: {}", text.strip_prefix("runtime error: ").unwrap_or(&text)));
         }

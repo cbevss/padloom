@@ -2297,5 +2297,8 @@
 "Remover este local",
 "O Padloom olha os locais em ordem e usa o primeiro em que encontra os dois números. Tire a imagem enquanto o placar aparece no local que você está desenhando.",
 "O jogo também mostra o placar em outro lugar, como na tabela de pontuação? Adicione-o como outro local.",
-"Lendo de {g} agora, no local {}: você {}, eles {}."
+"Lendo de {g} agora, no local {}: você {}, eles {}.",
+"Seus locais salvos",
+"Ficam guardados neste PC, mesmo depois de reiniciar ou atualizar, e são lidos sempre que o jogo está em primeiro plano. Para mudá-los, tire uma imagem do jogo.",
+"Falta uma das duas caixas do placar, então não há placar para ler. Tire uma imagem e desenhe-a."
 ]

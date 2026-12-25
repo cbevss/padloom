@@ -2297,5 +2297,8 @@
 "Diese Stelle entfernen",
 "Padloom sieht sich die Stellen der Reihe nach an und nimmt die erste, an der es beide Zahlen findet. Nimm das Bild auf, während der Spielstand an der Stelle zu sehen ist, die du einzeichnest.",
 "Zeigt das Spiel den Spielstand noch woanders, etwa auf der Anzeigetafel? Füge sie als weitere Stelle hinzu.",
-"Gelesen aus {g}, Stelle {}: du {}, Gegner {}."
+"Gelesen aus {g}, Stelle {}: du {}, Gegner {}.",
+"Deine gespeicherten Stellen",
+"Bleiben auf diesem PC, auch nach Neustarts und Updates, und werden gelesen, sobald das Spiel im Vordergrund ist. Um sie zu ändern, nimm ein Bild vom Spiel auf.",
+"Einer der beiden Rahmen für den Spielstand fehlt, deshalb gibt es keinen Stand zu lesen. Nimm ein Bild auf und zeichne ihn ein."
 ]
