@@ -6,7 +6,8 @@
 //
 // Players are learned from every answer stats.cc gives Padloom: searches, profiles, matches,
 // encounters and leaderboards. Each is kept under their id, which stays the same when they change
-// their name, so nobody is here twice and a new name takes the old one's place.
+// their name, so nobody is here twice and a new name takes the old one's place. An admin can also
+// have pages of the ranked leaderboards read for players who aren't here yet (admin.js).
 //
 // A player stats.cc hasn't named again in NAMES_KEPT_HOURS (wrangler.jsonc) is forgotten. A part
 // of a name that has been asked for is asked for again well before that, so new players and new
@@ -29,6 +30,8 @@ export const AT_ONCE = 100;
 const FEW_LETTERS = 4;
 /** Cloudflare's free plan writes 100,000 rows a day, for the reports too. Past this many nobody new is learned until tomorrow. */
 const WRITES_PER_DAY = 40_000;
+/** What the ranked leaderboards are read by for new players, one after the other. Each names other players, 10,000 at most. */
+const BOARDS = ["rp", "kills", "wins", "deaths", "losses", "abandons"];
 /** Comes after anything a name can go on with. */
 const LAST = "\u{10FFFF}";
 /** How long an answer to a part of a name holds, and one that found nobody. */
@@ -85,6 +88,8 @@ export class Players extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID");
     // Some of those aren't to be shown by Padloom at all.
     if (!this.sql.exec("SELECT 1 FROM pragma_table_info('removed') WHERE name = 'hidden'").toArray().length) this.sql.exec("ALTER TABLE removed ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
+    // How far the leaderboards have been read for new players, for PC and for consoles.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS walks (family TEXT PRIMARY KEY, board INTEGER NOT NULL, page INTEGER NOT NULL) WITHOUT ROWID");
     // Each day's searches answered here and by stats.cc, and the rows written.
     this.sql.exec("CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, here INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0, writes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
   }
@@ -154,6 +159,31 @@ export class Players extends DurableObject {
       write("INSERT INTO asked (platform, part, everyone, at) VALUES (?, ?, ?, ?) ON CONFLICT (platform, part) DO UPDATE SET everyone = excluded.everyone, at = excluded.at", asked.platform, asked.part, asked.everyone ? 1 : 0, Math.min(now, oldest + this.lasts - this.holds));
     }
     if (writes) this.tally("writes", writes);
+  }
+
+  /** The page of a leaderboard to read next for new players. */
+  place(family) {
+    const { board, page } = this.sql.exec("SELECT board, page FROM walks WHERE family = ?", family).toArray()[0] || { board: 0, page: 1 };
+    return { family, board, stat: BOARDS[board], page };
+  }
+
+  /** Turns to the next page after `at`, or to the next leaderboard where that was the last of its `pages`. */
+  turn(at, pages) {
+    const now = this.place(at.family);
+    // Someone else may have turned it already.
+    if (now.board !== at.board || now.page !== at.page) return;
+    const [board, page] = at.page < pages ? [at.board, at.page + 1] : [(at.board + 1) % BOARDS.length, 1];
+    this.sql.exec("INSERT INTO walks (family, board, page) VALUES (?, ?, ?) ON CONFLICT (family) DO UPDATE SET board = excluded.board, page = excluded.page", at.family, board, page);
+  }
+
+  /** Takes in a page of a leaderboard. Says how many of its players weren't here before, and whether today's writes are used up. */
+  async gather(all) {
+    const ids = JSON.stringify(all.map((p) => p.id));
+    const here = () => this.sql.exec("SELECT COUNT(*) AS n FROM players WHERE id IN (SELECT value FROM json_each(?))", ids).one().n;
+    const before = here();
+    await this.learn(all);
+    const [day] = this.sql.exec("SELECT writes FROM days WHERE day = ?", today(Date.now())).toArray();
+    return { added: here() - before, full: (day?.writes || 0) >= WRITES_PER_DAY };
   }
 
   /** stats.cc doesn't know this player any more, by their id or by their name. */

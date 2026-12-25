@@ -89,9 +89,6 @@ impl App {
             ui.set_width(ui.available_width());
             section_title(ui, "Sticks and timing");
             toggle_row(ui, "Turn off Padloom dead zone", "Sticks are read raw: no Padloom dead zone or filtering, only the controller's own", &mut cfg.raw_sticks);
-            setting_row(ui, "Polling rate", "How often Padloom reads the controller", |ui| {
-                segmented(ui, &mut cfg.poll_hz, &[(1000, "1000 Hz"), (500, "500 Hz"), (250, "250 Hz"), (125, "125 Hz")]);
-            });
             setting_row(ui, "Wheel repeat", &tf!("How fast a button bound to the mouse wheel scrolls while held, in the {} profile", self.edit.name), |ui| {
                 profile_changed |= ui.add(egui::Slider::new(&mut self.edit.wheel_rate, 1.0..=60.0).suffix(" notches/s").max_decimals(0)).changed();
             });

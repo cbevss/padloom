@@ -58,7 +58,8 @@ When a new version is out, an **Update now** button appears in the sidebar. The 
 | Starter profiles | Profiles lists the Steam and Epic games installed on the PC and makes a starting profile for one: a shooter, action or driving layout, switched to by itself when the game starts |
 | Shared profiles | Profiles other people have offered, listed in the app and on the website, added with one click. The list is fetched only when you ask for it. Export has a button to offer one of yours |
 | Auto-switch | A per-app profile follows the foreground exe, and can bring its own configuration with it, light bar and trigger feel included |
-| App | Custom title bar and scroll bars, tray icon, start in tray, minimize and close to tray, launch at sign-in, polling from 125 to 1000 Hz |
+| App | Custom title bar and scroll bars, tray icon, start in tray, minimize and close to tray, launch at sign-in |
+| Overclocking | Reads the controller 125, 250, 500 or 1000 times a second, and shows how many readings it really gets from yours |
 
 On PlayStation controllers, the touchpad click and the mute button aren't named by Windows. Select the button, click **Learn button** and press it once.
 

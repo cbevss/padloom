@@ -4,17 +4,19 @@
 // Who is an admin is set with the key on the maker's own PC (tools/accounts.mjs), never from here.
 
 import { accounts, adminOf, treat } from "./accounts.js";
-import { LEAST, closest, people, players, recheck } from "./players.js";
+import { AT_ONCE, LEAST, closest, people, players, recheck } from "./players.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The most players shown for one search. */
 const SHOWN = 10;
+/** A page of a leaderboard names a hundred players, and some may be known. With this many new ones it is enough, and after this many pages too. */
+const ENOUGH = 80, PAGES = 5;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
 /**
  * Answers /api/admin/. `look` asks for one of the Siege answers Padloom may have (index.js): its path,
- * its question, and whether it has to be asked anew.
+ * its question, whether it has to be asked anew, and whether whoever it names is taken in here and not there.
  */
 export async function admin(request, env, url, look) {
   const who = await adminOf(request, env);
@@ -28,6 +30,7 @@ export async function admin(request, env, url, look) {
   let ask = {};
   try { ask = (await request.json()) || {}; } catch {}
   if (url.pathname === "/api/admin/account") return json({ ok: await treat(env, who, ask.id, ask.do) });
+  if (url.pathname === "/api/admin/gather") return json(await gather(ask.platform === "console" ? "console" : "pc", known, look));
   if (url.pathname !== "/api/admin/player" || !UUID.test(ask.id)) return json({ kind: "not_found" }, 404);
   const id = ask.id.toLowerCase();
   if (ask.do === "remove" || ask.do === "hide") await known.remove(id, true, ask.do === "hide");
@@ -47,6 +50,30 @@ export async function admin(request, env, url, look) {
   const found = people(await answer.json()).filter((p) => p.id === id);
   await known.learn(found);
   return json({ ok: true, player: found[0] ? (await told(known, found))[0] : null });
+}
+
+/** Reads on in the ranked leaderboards until about a hundred new players are known. */
+async function gather(family, known, look) {
+  const done = { added: 0, asks: 0 };
+  for (let n = 0; n < PAGES && done.added < ENOUGH; n++) {
+    const at = await known.place(family);
+    const answer = await look("/leaderboard/ranked", new URLSearchParams({ stat: at.stat, platform: family, page: at.page, per_page: AT_ONCE }), false, true);
+    if (answer.headers.get("x-padloom-kept") === "no") done.asks++;
+    let said = {};
+    try { said = (await answer.json()) || {}; } catch {}
+    if (answer.status !== 200) {
+      // A leaderboard that isn't there now is passed over. With anything else wrong, the next would fail too.
+      if (answer.status !== 404 && said.kind !== "incomplete_leaderboard") return { ...done, problem: said.kind || "unreachable" };
+      await known.turn(at, 0);
+      continue;
+    }
+    const { added, full } = await known.gather(people(said));
+    done.added += added;
+    // What wasn't written down for lack of room is read again tomorrow.
+    if (full) return { ...done, full };
+    await known.turn(at, Math.trunc(Number(said.pagination?.total_pages)) || 0);
+  }
+  return done;
 }
 
 /** The players as the Admin tab shows them, with what was decided about each. */

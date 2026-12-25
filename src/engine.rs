@@ -599,6 +599,14 @@ fn next_event(gilrs: &mut Gilrs, raw: bool) -> Option<gilrs::Event> {
     }
 }
 
+/// When the turn after the one due at `due` is due, and how long until then. Turns keep to a
+/// schedule, so the time each takes, and sleeping a little too long, don't add up. One that is late
+/// starts the schedule over instead of being caught up with.
+fn next_turn(due: Instant, period: Duration, now: Instant) -> (Instant, Duration) {
+    let due = (due + period).max(now);
+    (due, due - now)
+}
+
 pub fn spawn(shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new().name("padloom-engine".into()).spawn(move || run(shared)).expect("spawn engine thread")
 }
@@ -652,6 +660,7 @@ fn run(shared: Arc<Shared>) {
 
     lock(&shared.status).running = true;
 
+    let mut due = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
         while let Some(ev) = next_event(&mut gilrs, raw) {
             if let EventType::Disconnected = ev.event {
@@ -1087,10 +1096,14 @@ fn run(shared: Arc<Shared>) {
             st.hide = hider.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         }
 
-        let period = Duration::from_secs_f64(1.0 / config.poll_hz.clamp(60, 1000) as f64);
-        let spent = Instant::now().duration_since(now_i);
-        if spent < period {
-            std::thread::sleep(period - spent);
+        // The controllers are read by gilrs at this pace too, and some are told to send at it.
+        let hz = config.poll_hz.clamp(60, 1000);
+        gilrs_core::set_update_rate(hz);
+        crate::lighting::pace(hz);
+        let wait;
+        (due, wait) = next_turn(due, Duration::from_secs_f64(1.0 / hz as f64), Instant::now());
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
         }
     }
 
@@ -1188,6 +1201,17 @@ mod hardware {
 #[cfg(test)]
 mod row_tests {
     use super::*;
+
+    #[test]
+    fn turns_keep_to_their_schedule() {
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        // Work that takes 3 of the 4 ms leaves one to wait, and so does having slept too long before.
+        assert_eq!(next_turn(start, ms(4), start + ms(3)), (start + ms(4), ms(1)));
+        // A late turn is followed at once, and the ones after it are a whole period apart again.
+        let (due, wait) = next_turn(start, ms(4), start + ms(30));
+        assert_eq!((due, wait), (start + ms(30), Duration::ZERO));
+        assert_eq!(next_turn(due, ms(4), due), (due + ms(4), ms(4)));
+    }
 
     #[test]
     fn a_virtual_ps4_pad_shows_the_real_touchpad_and_ps_button() {

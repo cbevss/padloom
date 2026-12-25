@@ -27,6 +27,7 @@ mod macros;
 mod overlay;
 mod picture;
 mod controller_options;
+mod overclock;
 mod chords;
 mod chrome;
 mod lettering;
@@ -59,6 +60,8 @@ enum PadTab {
     Motion,
     /// Two buttons pressed together.
     Chords,
+    /// How many times a second it is read.
+    Speed,
     /// Everything else about the controller.
     Options,
 }
@@ -239,7 +242,7 @@ impl App {
                 set.sticks[0].mode = StickMode::Mouse;
             }
             if j.options {
-                app.pad_tab = if std::env::var("PADLOOM_SNAPSHOT_MOTION").is_ok() { PadTab::Motion } else if std::env::var("PADLOOM_SNAPSHOT_CHORDS").is_ok() { PadTab::Chords } else { PadTab::Options };
+                app.pad_tab = if std::env::var("PADLOOM_SNAPSHOT_MOTION").is_ok() { PadTab::Motion } else if std::env::var("PADLOOM_SNAPSHOT_CHORDS").is_ok() { PadTab::Chords } else if std::env::var("PADLOOM_SNAPSHOT_SPEED").is_ok() { PadTab::Speed } else { PadTab::Options };
                 if app.pad_tab == PadTab::Motion {
                     // The picture shows the settings, not the edge of an empty card.
                     app.edit.sets[0].gyro.enabled = true;
@@ -1249,14 +1252,14 @@ impl App {
             ui.horizontal(|ui| {
                 ui.heading(rt("Controller"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Motion, "Motion & feel"), (PadTab::Chords, "Chords"), (PadTab::Buttons, "Buttons")]);
+                    segmented(ui, &mut self.pad_tab, &[(PadTab::Options, "Options"), (PadTab::Speed, "Overclocking"), (PadTab::Motion, "Motion & feel"), (PadTab::Chords, "Chords"), (PadTab::Buttons, "Buttons")]);
                 });
             });
             ui.add_space(6.0);
             let shown = self.edit.shown_sets();
             self.edit_set = self.edit_set.min(shown - 1);
             // Configurations belong to the buttons; the options are the same in all of them.
-            if self.pad_tab != PadTab::Options {
+            if !matches!(self.pad_tab, PadTab::Options | PadTab::Speed) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for i in 0..shown {
@@ -1348,6 +1351,10 @@ impl App {
             page_scroll(ui, |ui| {
                 if self.pad_tab == PadTab::Options {
                     changed |= self.controller_options(ui, cfg);
+                    return;
+                }
+                if self.pad_tab == PadTab::Speed {
+                    overclock::tab(ui, cfg, test_page::made_up().map(|m| m.0));
                     return;
                 }
                 if self.pad_tab == PadTab::Motion {

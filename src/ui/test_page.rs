@@ -40,7 +40,7 @@ impl Default for Checks {
 }
 
 /// Dev aid: with PADLOOM_SNAPSHOT_TEST set, a made-up controller and made-up counts, for pictures.
-fn made_up() -> Option<(health::Live, health::Usage)> {
+pub(super) fn made_up() -> Option<(health::Live, health::Usage)> {
     #[cfg(debug_assertions)]
     if std::env::var("PADLOOM_SNAPSHOT_TEST").is_ok() {
         let mut real = PadSnapshot { sticks: [[0.42, 0.31], [-0.08, 0.02]], triggers: [0.0, 0.74], ..Default::default() };
@@ -48,7 +48,7 @@ fn made_up() -> Option<(health::Live, health::Usage)> {
         real.buttons[Btn::RB.index()] = true;
         let mut sent = real;
         sent.buttons[Btn::X.index()] = false;
-        let live = health::Live { real: Some(real), sent: Some(sent), keys: [0x4F, 0x10].into_iter().collect(), rate: 248.0, kind: "DualSense" };
+        let live = health::Live { real: Some(real), sent: Some(sent), keys: [0x4F, 0x10].into_iter().collect(), rate: 248.0, reads: 250.0, kind: "DualSense" };
         let mut u = health::Usage { since: "2026-11-02".into(), presses: 184_302, ..Default::default() };
         for (i, b) in Btn::ALL.iter().enumerate() {
             u.buttons.insert(format!("{b:?}"), 31_000 / (i as u64 + 1) + 37 * i as u64);
@@ -343,7 +343,7 @@ fn health_tab(ui: &mut egui::Ui, cfg: &Config, live: &health::Live, checks: &mut
         } else {
             ui.label(rt("Move a stick in circles for a second or two to measure it.").color(pal().faint));
         }
-        ui.label(rt(tf!("Padloom reads the controller {} times a second (Settings), so the number can't go above that. A wired controller usually reports 250 to 1000 times a second and Bluetooth 60 to 250. Much less than that, or a number that jumps about, points to a weak connection.", cfg.poll_hz)).size(12.0).color(pal().muted));
+        ui.label(rt(tf!("Padloom reads the controller {} times a second (Controller → Overclocking), so the number can't go above that. A wired controller usually reports 250 to 1000 times a second and Bluetooth 60 to 250. Much less than that, or a number that jumps about, points to a weak connection.", cfg.poll_hz)).size(12.0).color(pal().muted));
     });
 }
 

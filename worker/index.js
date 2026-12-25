@@ -177,7 +177,7 @@ async function relay(request, env, ctx, found, again = false) {
   // Good answers are kept; "no such player" is kept briefly, since stats.cc may find them a moment later.
   const keep = answer.status === 200 ? found.keep : answer.status === 404 ? 30 : 0;
   if (keep) ctx.waitUntil(cache.put(kept, new Response(text, { status: answer.status, headers: { "cache-control": `max-age=${keep}` } })));
-  if (!found.search) ctx.waitUntil(note(env, found, answer.status, text));
+  if (!found.search && !found.quiet) ctx.waitUntil(note(env, found, answer.status, text));
   // Only the answer's body and status are passed on: nothing of the key or stats.cc's own headers.
   return json(text, answer.status >= 500 ? 502 : answer.status, { "x-padloom-kept": "no" });
 }
@@ -196,9 +196,9 @@ export default {
     if (url.pathname.startsWith("/api/r6/")) return siege(request, env, ctx, url);
     if (url.pathname === "/api/account" || url.pathname.startsWith("/api/account/")) return account(request, env, url);
     if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/"))
-      return admin(request, env, url, async (path, params, again) => {
+      return admin(request, env, url, async (path, params, again, quiet = false) => {
         const found = env.STATS_CC_KEY ? route(path, params) : null;
-        return found ? relay(request, env, ctx, found, again) : json({ kind: "not_found" }, 404);
+        return found ? relay(request, env, ctx, { ...found, quiet }, again) : json({ kind: "not_found" }, 404);
       });
     if (url.pathname.startsWith("/api/accounts")) {
       const said = await owner(request, env, url);

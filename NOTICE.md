@@ -27,6 +27,14 @@ Each ported file names the Joule file it came from.
   (https://github.com/OpenMouse-Project/mouse-protocol). Copyright (C) 2026 OpenMouse-Project.
   AGPL-3.0-or-later.
 
+## gilrs-core
+
+`vendor/gilrs-core/` is a copy of gilrs-core 0.6.8 (https://gitlab.com/gilrs-project/gilrs) by Mateusz
+Sieczko and other GilRs developers, licensed under Apache-2.0 or MIT; Padloom uses it under the MIT
+License (text below). It was changed so that how often controllers are read can be set: the changes
+are in `src/platform/windows_wgi/gamepad.rs` and `src/lib.rs`, marked "for Padloom". Its example was
+left out.
+
 ## Protocol references
 
 As in Joule, only the **format** of each battery protocol is used from these projects.

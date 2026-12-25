@@ -506,7 +506,7 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
             let per_s = 1000.0 / b.turbo_gap_ms.max(2) as f32;
             ui.label(rt(tf!("About {per_s:.1} clicks a second")).size(12.0).color(pal().faint));
         } else {
-            ui.label(rt("Clicks once every two polls (Settings → Polling rate).").size(12.0).color(pal().faint));
+            ui.label(rt("Clicks once every two readings (Controller → Overclocking).").size(12.0).color(pal().faint));
         }
         changed |= toggle_row(ui, "Delay before start", "Hold the first press, then start clicking", &mut b.turbo_start);
         if b.turbo_start {

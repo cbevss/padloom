@@ -46,6 +46,20 @@ fn crc32(bytes: impl Iterator<Item = u8>) -> u32 {
     !crc
 }
 
+/// How many milliseconds a DualShock 4 on Bluetooth waits between its reports. It is told with
+/// everything that is written to it, so it has to be what the reading speed needs.
+static EVERY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(4);
+
+/// The wait for a reading speed. The controller takes 1 to 62.
+fn wait_for(hz: u32) -> u8 {
+    (1000 / hz.max(1)).clamp(1, 62) as u8
+}
+
+/// Padloom reads controllers this many times a second.
+pub fn pace(hz: u32) {
+    EVERY.store(wait_for(hz), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A report written for a cable, as it has to be sent over Bluetooth: the same settings two
 /// bytes further in, behind a header, with a checksum on the end.
 fn bluetooth(pad: &Pad, usb: &[u8]) -> Vec<u8> {
@@ -58,8 +72,8 @@ fn bluetooth(pad: &Pad, usb: &[u8]) -> Vec<u8> {
             47
         }
         Pad::Ds4 => {
-            // "This is a full report with a checksum", and the controller keeps reporting every 4 ms.
-            (v[0], v[1]) = (0x11, 0xC0 | 0x04);
+            // "This is a full report with a checksum", and how many ms the controller waits between its own.
+            (v[0], v[1]) = (0x11, 0xC0 | EVERY.load(std::sync::atomic::Ordering::Relaxed));
             31
         }
     };
@@ -664,6 +678,11 @@ mod tests {
         assert_eq!(d[74..], crc32(std::iter::once(0xA2).chain(d[..74].iter().copied())).to_le_bytes());
         // On a cable nothing is wrapped.
         assert_eq!(framed(&Pad::DualSense, 48, |n| report(&Pad::DualSense, n, COLOUR, true, MIDDLE)).unwrap().len(), 48);
+    }
+
+    #[test]
+    fn a_ps4_controller_on_bluetooth_keeps_up_with_the_reading_speed() {
+        assert_eq!([125, 250, 500, 1000, 0].map(wait_for), [8, 4, 2, 1, 62]);
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub struct Live {
     pub keys: BTreeSet<u16>,
     /// How many times a second the controller's state changed, over the last second it moved.
     pub rate: f32,
+    /// How many times a second Padloom read it, over the last second.
+    pub reads: f32,
     /// "Xbox", "DualSense" and so on.
     pub kind: &'static str,
 }
@@ -29,6 +31,7 @@ struct State {
     live: Live,
     window: Instant,
     changes: u32,
+    ticks: u32,
     usage: Usage,
     loaded: bool,
     saved: Instant,
@@ -41,7 +44,7 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
-    f(g.get_or_insert_with(|| State { live: Live::default(), window: now, changes: 0, usage: Usage::default(), loaded: false, saved: now, dirty: false, counted: now }))
+    f(g.get_or_insert_with(|| State { live: Live::default(), window: now, changes: 0, ticks: 0, usage: Usage::default(), loaded: false, saved: now, dirty: false, counted: now }))
 }
 
 /// Presses and time, counted since `since`.
@@ -127,6 +130,7 @@ pub fn feed(real: Option<PadSnapshot>, sent: Option<PadSnapshot>, kind: &'static
     }
     with(|s| {
         let now = Instant::now();
+        s.ticks += 1;
         if let (Some(was), Some(new)) = (&s.live.real, &real) {
             let changed = was.buttons != new.buttons || was.triggers != new.triggers || was.sticks != new.sticks;
             if changed {
@@ -151,7 +155,8 @@ pub fn feed(real: Option<PadSnapshot>, sent: Option<PadSnapshot>, kind: &'static
             if s.changes >= 20 {
                 s.live.rate = s.changes as f32 / now.duration_since(s.window).as_secs_f32();
             }
-            s.changes = 0;
+            s.live.reads = s.ticks as f32 / now.duration_since(s.window).as_secs_f32();
+            (s.changes, s.ticks) = (0, 0);
             s.window = now;
         }
         if real.is_none() {

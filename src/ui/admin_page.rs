@@ -69,6 +69,10 @@ pub(super) struct Ui {
     counts: Option<Value>,
     counting: Option<Job>,
     counted: Option<Instant>,
+    /// Adding new players to the site's list: from the console leaderboards or the PC ones, and what came of it.
+    console: bool,
+    gathering: Option<Job>,
+    gathered: Option<(String, bool)>,
     /// Whose options are open.
     open: Option<String>,
     doing: Option<(String, &'static str, Job)>,
@@ -98,6 +102,24 @@ fn for_player(state: &str) -> Vec<Choice> {
         "out" => vec![choice("open", "Open profile", "Their stats, on the Tracker tab"), choice("allow", "Put back on the list", "They can be found by searching again. One look-up"), hide],
         _ => vec![choice("allow", "Show again", "Back on the list, and their profile opens. One look-up")],
     }
+}
+
+/// What came of asking the site for new players, and whether something was wrong.
+fn gathered(v: &Value) -> (String, bool) {
+    let (added, asks) = (tracker::n(&v["added"]) as u64, tracker::n(&v["asks"]) as u64);
+    let mut words = match added {
+        0 => "Nobody new this time.".to_string(),
+        1 => "Added 1 new player.".to_string(),
+        _ => format!("Added {} new players.", num(added as f64)),
+    };
+    words += &format!(" It took {asks} look-up{}.", if asks == 1 { "" } else { "s" });
+    let more = match v["problem"].as_str() {
+        Some(kind) => stats_problem(kind),
+        None if v["full"].as_bool() == Some(true) => "The site has taken in all it can for today. Try again tomorrow.",
+        None if added == 0 => "Press again to go further down the leaderboards.",
+        None => return (words, false),
+    };
+    (format!("{words} {more}"), added == 0)
 }
 
 fn for_account(blocked: bool, sessions: u64) -> Vec<Choice> {
@@ -174,6 +196,12 @@ impl Ui {
             if let Ok(v) = got {
                 self.counts = Some(v);
             }
+        }
+        if let Some(got) = self.gathering.as_ref().and_then(Job::done) {
+            self.gathering = None;
+            self.gathered = Some(got.map_or_else(|why| (why, true), |v| gathered(&v)));
+            tracker::forget_searches();
+            self.counted = None;
         }
         if self.counting.is_none() && self.counted.is_none_or(|at| at.elapsed().as_secs() > 60) {
             self.counted = Some(Instant::now());
@@ -358,6 +386,22 @@ impl App {
                         figure(&mut c[2], "Searches stats.cc answered today", of(&today["asked"]));
                         figure(&mut c[3], "Padloom accounts", of(&counts["accounts"]));
                     });
+                    ui.add_space(8.0);
+                    let t = &mut self.admin;
+                    setting_row(ui, "Add players", "The next hundred or so from the ranked leaderboards that the site doesn't know yet. Usually one look-up, five at most", |ui| {
+                        if ui.add_enabled(t.gathering.is_none(), primary_button("Add 100 new players")).clicked() {
+                            let platform = if t.console { "console" } else { "pc" };
+                            t.gathering = Some(Job::new(ctx, "/api/admin/gather".into(), Some(json!({ "platform": platform }))));
+                            t.gathered = None;
+                        }
+                        segmented(ui, &mut t.console, &[(true, "Console"), (false, "PC")]);
+                        if t.gathering.is_some() {
+                            ui.spinner();
+                        }
+                    });
+                    if let Some((words, bad)) = &t.gathered {
+                        note(ui, words.as_str(), if *bad { gold() } else { win() });
+                    }
                 });
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
@@ -502,6 +546,7 @@ impl App {
         t.query = v["name"].as_str().unwrap_or("").to_string();
         (t.asked, t.open) = (Some((0, t.query.clone())), v["open"].as_str().map(str::to_string));
         (t.counts, t.counted, t.found) = (Some(v["counts"].clone()), Some(Instant::now()), Some(v["found"].clone()));
+        t.gathered = v["gathered"].is_object().then(|| gathered(&v["gathered"]));
     }
 }
 
@@ -511,6 +556,18 @@ mod tests {
 
     fn found() -> Ui {
         Ui { found: Some(json!({ "players": [{ "id": "p", "username": "Nordwind", "state": "listed", "level": 5 }], "accounts": [{ "id": "a", "blocked": false, "sessions": 2 }] })), ..Default::default() }
+    }
+
+    #[test]
+    fn adding_players_says_what_came_of_it() {
+        let said = |v: Value| gathered(&v);
+        assert_eq!(said(json!({ "added": 100, "asks": 1 })), ("Added 100 new players. It took 1 look-up.".into(), false));
+        assert_eq!(said(json!({ "added": 1, "asks": 5 })), ("Added 1 new player. It took 5 look-ups.".into(), false));
+        let (words, bad) = said(json!({ "added": 0, "asks": 5 }));
+        assert!(bad && words.starts_with("Nobody new this time.") && words.contains("Press again"));
+        let (words, bad) = said(json!({ "added": 40, "asks": 2, "full": true }));
+        assert!(!bad && words.starts_with("Added 40") && words.contains("tomorrow"));
+        assert!(said(json!({ "added": 0, "asks": 1, "problem": "quota_exceeded" })).0.contains(stats_problem("quota_exceeded")));
     }
 
     #[test]
