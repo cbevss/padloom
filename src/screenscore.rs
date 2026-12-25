@@ -1,9 +1,10 @@
 //! The score, read off the screen. For games that give out no score of their own, Padloom looks
 //! at two small parts of the screen the game is on, the ones the user drew round each team's
-//! number, and reads the digits with the text reader built into Windows. It only looks: the game
-//! is not touched, and nothing it sees is saved or sent anywhere.
+//! number, and reads the digits with the text reader built into Windows. A game that shows its
+//! score in more than one place has them looked at in turn. It only looks: the game is not
+//! touched, and nothing it sees is saved or sent anywhere.
 
-use crate::model::{Area, ScoreAreas};
+use crate::model::{Area, ScoreAreas, ScorePlace};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,8 @@ const READ_HEIGHT: usize = 72;
 const COPIES: usize = 5;
 
 static WANT: Mutex<Option<ScoreAreas>> = Mutex::new(None);
-static NOW: Mutex<Option<(String, [u32; 2])>> = Mutex::new(None);
+/// The game, the score read from it, and which of its places that was in.
+static NOW: Mutex<Option<(String, [u32; 2], usize)>> = Mutex::new(None);
 static CLOCK: Mutex<Option<(String, Clock, Instant)>> = Mutex::new(None);
 static STILL: Mutex<Option<Arc<Still>>> = Mutex::new(None);
 static TAKE_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -55,7 +57,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Says what to read: the areas of the game running, or nothing. Called often; costs nothing.
 pub fn sync(areas: Option<ScoreAreas>) {
-    let areas = areas.filter(|a| (a.mine.is_set() && a.theirs.is_set()) || a.clock.is_set());
+    let areas = areas.filter(ScoreAreas::is_ready);
     if areas.is_some() {
         start();
     }
@@ -70,6 +72,22 @@ pub fn sync(areas: Option<ScoreAreas>) {
 /// The score last read from the game running, yours first.
 pub fn current() -> Option<[u32; 2]> {
     lock(&NOW).as_ref().map(|n| n.1)
+}
+
+/// Which of the game's places that score was read in, counted from 0.
+pub fn current_place() -> Option<usize> {
+    lock(&NOW).as_ref().map(|n| n.2)
+}
+
+/// The first place where both numbers are there, and what they are. A place showing only one
+/// of them, or neither, is passed over: the game is showing its score somewhere else.
+fn score_in(places: &[ScorePlace], mut number: impl FnMut(Area) -> Option<u32>) -> Option<(usize, [u32; 2])> {
+    places.iter().enumerate().filter(|(_, p)| p.has_score()).find_map(|(i, p)| Some((i, [number(p.mine)?, number(p.theirs)?])))
+}
+
+/// The clock from the first place where there is one.
+fn clock_in(places: &[ScorePlace], mut clock: impl FnMut(Area) -> Option<Clock>) -> Option<Clock> {
+    places.iter().filter(|p| p.clock.is_set()).find_map(|p| clock(p.clock))
 }
 
 /// The game's clock as last read, while that was a moment ago.
@@ -187,8 +205,10 @@ fn run() {
         };
         // The game's own wait between looks; a number not yet seen twice is checked again sooner.
         let wait = if settled { Duration::from_secs_f32(want.every_secs.clamp(*ScoreAreas::EVERY.start(), *ScoreAreas::EVERY.end())) } else { EVERY };
+        let places = want.places();
+        let has_clock = places.iter().any(|p| p.clock.is_set());
         // A clock moves all the time: it is looked at every few seconds whatever the score's wait.
-        let wait = if want.clock.is_set() { wait.min(CLOCK_EVERY) } else { wait };
+        let wait = if has_clock { wait.min(CLOCK_EVERY) } else { wait };
         if looked.elapsed() < wait || !crate::platform::foreground_is_game() {
             continue;
         }
@@ -196,8 +216,8 @@ fn run() {
         // The game's own window is what the boxes were drawn on: one that fills its screen
         // has the screen's place, one in a window its own.
         let Some(mon) = screen::window_in_front().or_else(screen::monitor_in_front) else { continue };
-        if want.clock.is_set() {
-            let read = screen::grab(within(mon, want.clock)).and_then(|s| reader.clock(&s));
+        if has_clock {
+            let read = clock_in(&places, |a| screen::grab(within(mon, a)).and_then(|s| reader.clock(&s)));
             // A clock counts once it follows on from the one read before: the same, or as far
             // on (up or down) as the time between the two looks. One misread digit does not.
             let follows = |was: &(Clock, Instant), now: Clock| {
@@ -211,22 +231,16 @@ fn run() {
                 clock_before = Some((now, Instant::now()));
             }
         }
-        if !(want.mine.is_set() && want.theirs.is_set()) {
-            settled = true;
-            continue;
-        }
-        let read = [want.mine, want.theirs].map(|a| screen::grab(within(mon, a)).and_then(|s| reader.number(&s)));
-        let [Some(mine), Some(theirs)] = read else {
+        let Some((place, pair)) = score_in(&places, |a| screen::grab(within(mon, a)).and_then(|s| reader.number(&s))) else {
             settled = true;
             continue;
         };
-        let pair = [mine, theirs];
         settled = last == Some(pair);
         if settled {
             let mut now = lock(&NOW);
             // Only if this game is still the one wanted.
             if lock(&WANT).as_ref().is_some_and(|w| w.game == want.game) {
-                *now = Some((want.game.clone(), pair));
+                *now = Some((want.game.clone(), pair, place));
             }
         }
         last = Some(pair);
@@ -989,6 +1003,52 @@ mod tests {
         assert_eq!(number_in(&words(&["BlB1BIB|818"])), Some(1));
         assert_eq!(number_in(&words(&["VSVSVSVSVS"])), None);
         assert_eq!(number_in(&[]), None);
+    }
+
+    #[test]
+    fn places_are_looked_at_in_order_until_one_has_both_numbers() {
+        let spot = |x: f32| Area { x, y: 0.0, w: 0.1, h: 0.1 };
+        let place = |x: f32| ScorePlace { mine: spot(x), theirs: spot(x + 0.1), clock: spot(x + 0.2) };
+        let places = [place(0.0), ScorePlace { clock: spot(0.9), ..Default::default() }, place(0.5)];
+        // What shows on screen: numbers by where they are.
+        let on = |shown: &'static [(f32, u32)]| move |a: Area| shown.iter().find(|s| (s.0 - a.x).abs() < 0.01).map(|s| s.1);
+        assert_eq!(score_in(&places, on(&[(0.0, 3), (0.1, 2)])), Some((0, [3, 2])));
+        assert_eq!(score_in(&places, on(&[(0.5, 4), (0.6, 1)])), Some((2, [4, 1])));
+        // Both showing: the first in order. Half of one place never joins half of another.
+        assert_eq!(score_in(&places, on(&[(0.0, 3), (0.1, 2), (0.5, 4), (0.6, 1)])), Some((0, [3, 2])));
+        assert_eq!(score_in(&places, on(&[(0.0, 3), (0.5, 4), (0.6, 1)])), Some((2, [4, 1])));
+        assert_eq!(score_in(&places, on(&[(0.0, 3), (0.6, 1)])), None);
+        assert_eq!(score_in(&[], on(&[])), None);
+        // The clock may stand somewhere without a score.
+        let time = |at: f32| move |a: Area| ((a.x - at).abs() < 0.01).then_some(Clock { secs: 61, overtime: false });
+        assert_eq!(clock_in(&places, time(0.9)).map(|c| c.secs), Some(61));
+        assert_eq!(clock_in(&places, time(0.3)), None);
+    }
+
+    /// The same with Windows' own text reader and pictures of a game showing its score at the
+    /// top, then on a scoreboard: `cargo test -- --ignored wherever_it_shows`.
+    #[test]
+    #[ignore]
+    fn a_score_is_read_wherever_it_shows() {
+        let reader = Reader::new().expect("Windows' text reader");
+        let (w, h) = (1280usize, 720usize);
+        let at = |x: usize, y: usize| Area { x: x as f32 / w as f32, y: y as f32 / h as f32, w: 60.0 / w as f32, h: 60.0 / h as f32 };
+        let places = [ScorePlace { mine: at(500, 10), theirs: at(720, 10), clock: Area::default() }, ScorePlace { mine: at(200, 300), theirs: at(200, 420), clock: Area::default() }];
+        let scene = |numbers: &[(&str, usize, usize)]| {
+            let mut shot = Shot { w, h, rgba: (0..w * h).flat_map(|_| [24u8, 30, 44, 255]).collect() };
+            for (text, x, y) in numbers {
+                let one = drawn("segoeuib.ttf", text, [245, 245, 245], [40, 90, 190], (60, 60), 40.0).expect("the font");
+                for row in 0..one.h {
+                    let to = ((y + row) * w + x) * 4;
+                    shot.rgba[to..to + one.w * 4].copy_from_slice(&one.rgba[row * one.w * 4..(row + 1) * one.w * 4]);
+                }
+            }
+            shot
+        };
+        let read = |shot: &Shot| score_in(&places, |a| reader.number(&crop(shot, a)));
+        assert_eq!(read(&scene(&[("3", 500, 10), ("2", 720, 10)])), Some((0, [3, 2])));
+        assert_eq!(read(&scene(&[("4", 200, 300), ("7", 200, 420)])), Some((1, [4, 7])));
+        assert_eq!(read(&scene(&[])), None);
     }
 
     #[test]

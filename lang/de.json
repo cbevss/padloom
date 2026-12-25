@@ -1834,9 +1834,9 @@
 "Taste auch",
 "Spiele sehen einen virtuellen Controller. Nicht belegte Tasten werden durchgereicht, ebenso Belegungen, die die Taste auch senden, und Turbo auf einer nicht belegten Taste wiederholt diese Taste",
 "Über dem Bild scrollen, um hinein- und herauszuzoomen. Rechte Maustaste halten, um es zu verschieben.",
-"Rocket League ist bereits eingerichtet: Padloom weiß, wo Spielstand und Uhr auf einem 16:9-Bildschirm stehen. Wenn es sie falsch liest, nimm ein Bild auf und ändere, wo sie stehen.",
+"Rocket League ist bereits eingerichtet: Padloom weiß, wo Spielstand und Uhr auf einem 16:9-Bildschirm stehen. Wenn es sie falsch liest oder ein Spielstand noch woanders zu sehen ist, nimm ein Bild auf und ändere Stellen oder füge welche hinzu.",
 "{pictured}: Padloom weiß bereits, wo Spielstand und Uhr stehen.",
-"Position ändern",
+"Stellen ändern oder hinzufügen",
 "Klicken, zum Spiel wechseln und den Spielstand anzeigen lassen. Das Bild zeigt nur das Spiel, egal was sonst darüber geöffnet ist.",
 "Ein Skript nach dem anderen schreiben und bearbeiten",
 "Erweitert",
@@ -2291,5 +2291,11 @@
 "Dein Controller hält bei der höchsten Geschwindigkeit mit.",
 "Dein Controller hält hier mit. Probiere die nächste Geschwindigkeit.",
 "Dein Controller hat noch nicht so oft gesendet. Wenn das so bleibt, während du einen Stick schnell bewegst, hilft eine höhere Geschwindigkeit nicht. Ein Kabel ist oft schneller als Bluetooth.",
-"Das beschleunigt, was durch Padloom geht: Tasten, Mausbewegungen und den virtuellen Controller. Ein Controller sendet dadurch nicht öfter, als er gebaut wurde, und Spiele, die deinen Controller selbst auslesen, merken nichts davon."
+"Das beschleunigt, was durch Padloom geht: Tasten, Mausbewegungen und den virtuellen Controller. Ein Controller sendet dadurch nicht öfter, als er gebaut wurde, und Spiele, die deinen Controller selbst auslesen, merken nichts davon.",
+"Stelle {}",
+"Weitere Stelle hinzufügen",
+"Diese Stelle entfernen",
+"Padloom sieht sich die Stellen der Reihe nach an und nimmt die erste, an der es beide Zahlen findet. Nimm das Bild auf, während der Spielstand an der Stelle zu sehen ist, die du einzeichnest.",
+"Zeigt das Spiel den Spielstand noch woanders, etwa auf der Anzeigetafel? Füge sie als weitere Stelle hinzu.",
+"Gelesen aus {g}, Stelle {}: du {}, Gegner {}."
 ]

@@ -1834,9 +1834,9 @@
 "botão também",
 "Os jogos veem um controle virtual. Botões sem atribuição passam direto, assim como os remapeamentos que também enviam o botão, e o turbo em um botão sem atribuição repete esse botão",
 "Role sobre a imagem para aproximar e afastar. Segure o botão direito do mouse para movê-la.",
-"O Rocket League já está configurado: o Padloom sabe onde ficam o placar e o relógio em uma tela 16:9. Se ler errado, tire uma imagem e mude onde eles ficam.",
+"O Rocket League já está configurado: o Padloom sabe onde ficam o placar e o relógio em uma tela 16:9. Se ler errado, ou se o placar também aparecer em outro lugar, tire uma imagem e mude ou adicione locais.",
 "{pictured}: o Padloom já sabe onde ficam o placar e o relógio.",
-"Mudar onde ficam",
+"Mudar ou adicionar locais",
 "Clique, mude para o jogo e deixe o placar à mostra. A imagem é só do jogo, não importa o que mais esteja aberto por cima.",
 "Escreva e edite um script de cada vez",
 "Avançado",
@@ -2291,5 +2291,11 @@
 "Seu controle acompanha a velocidade mais alta.",
 "Seu controle acompanha esta velocidade. Experimente a próxima.",
 "Seu controle ainda não enviou tantos dados. Se continuar assim enquanto você move um analógico rapidamente, uma velocidade maior não vai ajudar. O cabo costuma ser mais rápido que o Bluetooth.",
-"Isto acelera o que passa pelo Padloom: teclas, movimento do mouse e o controle virtual. Não faz um controle enviar mais do que foi projetado para enviar, e os jogos que leem seu controle por conta própria não notam diferença."
+"Isto acelera o que passa pelo Padloom: teclas, movimento do mouse e o controle virtual. Não faz um controle enviar mais do que foi projetado para enviar, e os jogos que leem seu controle por conta própria não notam diferença.",
+"Local {}",
+"Adicionar outro local",
+"Remover este local",
+"O Padloom olha os locais em ordem e usa o primeiro em que encontra os dois números. Tire a imagem enquanto o placar aparece no local que você está desenhando.",
+"O jogo também mostra o placar em outro lugar, como na tabela de pontuação? Adicione-o como outro local.",
+"Lendo de {g} agora, no local {}: você {}, eles {}."
 ]

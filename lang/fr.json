@@ -1834,9 +1834,9 @@
 "bouton aussi",
 "Les jeux voient une manette virtuelle. Les boutons non attribués passent tels quels, tout comme les réattributions qui envoient aussi le bouton, et le turbo sur un bouton non attribué répète ce bouton",
 "Faites défiler sur l'image pour zoomer et dézoomer. Maintenez le bouton droit de la souris pour la déplacer.",
-"Rocket League est déjà configuré : Padloom sait où se trouvent son score et son chrono sur un écran 16:9. S'il les lit mal, prenez une image et changez leur emplacement.",
+"Rocket League est déjà configuré : Padloom sait où se trouvent son score et son chrono sur un écran 16:9. S'il les lit mal, ou si un score s'affiche aussi ailleurs, prenez une image et changez ou ajoutez des emplacements.",
 "{pictured} : Padloom sait déjà où se trouvent le score et le chrono.",
-"Changer leur emplacement",
+"Changer ou ajouter des emplacements",
 "Cliquez, passez au jeu et affichez le score. L'image ne montre que le jeu, quoi qu'il y ait d'ouvert par-dessus.",
 "Écrivez et modifiez un script à la fois",
 "Avancé",
@@ -2291,5 +2291,11 @@
 "Votre manette suit à la vitesse la plus élevée.",
 "Votre manette suit cette vitesse. Essayez la suivante.",
 "Votre manette n'a pas encore envoyé autant de données. Si cela ne change pas quand vous bougez un stick rapidement, une vitesse plus élevée n'aidera pas. Un câble est souvent plus rapide que le Bluetooth.",
-"Cela accélère ce qui passe par Padloom : touches, mouvements de souris et manette virtuelle. Une manette ne peut pas envoyer plus que ce pour quoi elle est conçue, et les jeux qui lisent eux-mêmes votre manette n'y voient aucune différence."
+"Cela accélère ce qui passe par Padloom : touches, mouvements de souris et manette virtuelle. Une manette ne peut pas envoyer plus que ce pour quoi elle est conçue, et les jeux qui lisent eux-mêmes votre manette n'y voient aucune différence.",
+"Emplacement {}",
+"Ajouter un emplacement",
+"Retirer cet emplacement",
+"Padloom regarde les emplacements dans l'ordre et utilise le premier où il trouve les deux nombres. Prenez l'image pendant que le score s'affiche à l'emplacement que vous tracez.",
+"Le jeu affiche aussi le score ailleurs, par exemple sur son tableau des scores ? Ajoutez-le comme autre emplacement.",
+"Lecture actuelle sur {g}, emplacement {} : vous {}, eux {}."
 ]

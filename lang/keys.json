@@ -1834,9 +1834,9 @@
 "button too",
 "Games see a virtual controller. Unbound buttons pass through, as do rebinds set to send the button too, and turbo on an unbound button repeats that button",
 "Scroll over the picture to zoom in and out. Hold the right mouse button to move it.",
-"Rocket League is set up already: Padloom knows where its score and clock are on a 16:9 screen. If it reads them wrong, take a picture and change where they are.",
+"Rocket League is set up already: Padloom knows where its score and clock are on a 16:9 screen. If it reads them wrong, or a score shows somewhere else too, take a picture and change or add places.",
 "{pictured}: Padloom already knows where the score and clock are.",
-"Change where they are",
+"Change or add places",
 "Click, switch to the game, and have the score showing. The picture is of the game alone, whatever else is open over it.",
 "Write and edit one script at a time",
 "Advanced",
@@ -2291,5 +2291,11 @@
 "Your controller keeps up at the highest speed.",
 "Your controller keeps up with this. Try the next speed.",
 "Your controller hasn't sent this many yet. If it stays that way while you move a stick quickly, a higher speed won't help. A cable is often faster than Bluetooth.",
-"This speeds up what goes through Padloom: keys, mouse movement and the virtual controller. It can't make a controller send more than it was built to, and games that read your controller themselves don't notice it."
+"This speeds up what goes through Padloom: keys, mouse movement and the virtual controller. It can't make a controller send more than it was built to, and games that read your controller themselves don't notice it.",
+"Place {}",
+"Add another place",
+"Remove this place",
+"Padloom looks at the places in order and uses the first where it finds both numbers. Take the picture while the score shows in the place you are drawing.",
+"Does the game show the score somewhere else too, such as on its scoreboard? Add that as another place.",
+"Reading from {g} now, in place {}: you {}, them {}."
 ]
