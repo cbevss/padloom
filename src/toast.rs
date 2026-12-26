@@ -75,6 +75,8 @@ pub struct Card {
     pub tags: Vec<(String, [u8; 3])>,
     pub credit: String,
     pub art: Option<Art>,
+    /// Only a row of figures, for during a match: no result, no score.
+    pub strip: bool,
 }
 
 impl Card {
@@ -134,6 +136,30 @@ pub fn card(card: Card, stay: Duration) {
     let now = Instant::now();
     *lock() = Some(Note { text: card.words(), card: Some(std::sync::Arc::new(card)), since: now, until: now + stay });
     start();
+}
+
+/// Shows a match's figures so far as a strip, its numbers renewed in place. A note or a card
+/// being shown goes first.
+pub fn strip(strip: Card, stay: Duration) {
+    let now = Instant::now();
+    let mut note = lock();
+    let up = note.as_ref().filter(|n| n.until > now);
+    let is_strip = |n: &Note| n.card.as_ref().is_some_and(|c| c.strip);
+    if up.is_some_and(|n| !is_strip(n)) {
+        return;
+    }
+    let since = up.map_or(now, |n| n.since);
+    *note = Some(Note { text: strip.words(), card: Some(std::sync::Arc::new(strip)), since, until: now + stay });
+    drop(note);
+    start();
+}
+
+/// Takes a strip away: the match it told of is over or was left.
+pub fn drop_strip() {
+    let mut note = lock();
+    if note.as_ref().is_some_and(|n| n.card.as_ref().is_some_and(|c| c.strip)) {
+        *note = None;
+    }
 }
 
 /// Shows a note for a couple of seconds.
@@ -278,8 +304,11 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
     const TEXT: [u8; 3] = [0xEE, 0xF2, 0xF8];
     const MUTED: [u8; 3] = [0x98, 0xA5, 0xBA];
     let px = |v: f32| (v * scale).round() as i32;
-    let (w, pad, bar, head) = (px(452.0), px(18.0), px(4.0), px(86.0));
-    let rows = card.figures.chunks(5).count() as i32;
+    let (w, pad, bar, head) = (px(452.0), px(18.0), px(4.0), if card.strip { 0 } else { px(86.0) });
+    // A strip is one row, as wide as it needs to be.
+    let across = if card.strip { card.figures.len().max(1) } else { 5 };
+    let w = if card.strip { bar + pad * 2 + px(74.0) * across as i32 } else { w };
+    let rows = card.figures.chunks(across).count() as i32;
     let tags_h = if card.tags.is_empty() { 0 } else { px(30.0) };
     let credit_h = if card.credit.is_empty() { px(6.0) } else { px(32.0) };
     let h = head + px(8.0) + rows * px(50.0) + tags_h + credit_h;
@@ -303,7 +332,7 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
                         card.accent
                     } else if y < head {
                         mix(PANEL, card.accent, 0.36 * (1.0 - x as f32 / w as f32).powf(1.4) + 0.03)
-                    } else if y == head {
+                    } else if y == head && !card.strip {
                         HAIR
                     } else {
                         PANEL
@@ -341,6 +370,10 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
             let tags_top = head + px(8.0) + rows * px(50.0) + px(2.0);
             for (text, colour) in &card.tags {
                 let wide = words(text, 11.5, true, *colour, 0, 0, 0, 0, false) + px(14.0);
+                // The ones there is no room for are left out.
+                if x + wide > w - pad {
+                    break;
+                }
                 for y in tags_top..(tags_top + px(20.0)).min(h) {
                     for xx in x..(x + wide).min(w) {
                         // Its corners are cut, a dot or two, so it reads as a tag.
@@ -370,11 +403,14 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
             words(&card.rank, 13.0, true, card.rank_colour, map_right, px(40.0), art_left, DT_RIGHT, true);
             words(&card.points, 12.0, false, MUTED, map_right, px(59.0), art_left, DT_RIGHT, true);
             // The figures, five to a row.
-            let cell = (w - left - pad) / 5;
+            let cell = (w - left - pad) / across as i32;
             for (n, (label, value, colour)) in card.figures.iter().enumerate() {
-                let (cx, cy) = (left + cell * (n as i32 % 5), head + px(12.0) + px(50.0) * (n as i32 / 5));
-                words(label, 11.0, false, MUTED, cx, cy, cx + cell - px(6.0), 0, true);
-                words(value, 19.0, true, *colour, cx, cy + px(15.0), cx + cell - px(6.0), 0, true);
+                let (cx, cy) = (left + cell * (n % across) as i32, head + px(12.0) + px(50.0) * (n / across) as i32);
+                let small = [11.0, 10.0].into_iter().find(|s| words(label, *s, false, MUTED, 0, 0, 0, 0, false) <= cell - px(6.0)).unwrap_or(9.5);
+                words(label, small, false, MUTED, cx, cy, cx + cell - px(6.0), 0, true);
+                // A long figure is written smaller, so that all of it shows.
+                let size = [19.0, 17.0, 15.0].into_iter().find(|s| words(value, *s, true, *colour, 0, 0, 0, 0, false) <= cell - px(6.0)).unwrap_or(13.5);
+                words(value, size, true, *colour, cx, cy + px(15.0 + (19.0 - size) * 0.7), cx + cell - px(6.0), 0, true);
             }
             for (text, colour, x) in tags {
                 words(text, 11.5, true, colour, x + px(7.0), tags_top + px(2.0), w, 0, true);

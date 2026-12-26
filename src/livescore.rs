@@ -65,6 +65,12 @@ pub fn current() -> Option<[u32; 2]> {
     live().filter(|l| !l.training).map(|l| l.score)
 }
 
+/// Whether a game gives Padloom its figures itself, with that switched on.
+pub fn feeds(game: &str) -> bool {
+    let game = game.to_lowercase();
+    ON.load(Ordering::Relaxed) && ["counter-strike 2", "dota 2", "league of legends", "rocket league"].iter().any(|g| game.starts_with(g))
+}
+
 /// Whether the game says this is training, where there is no match and no score to show.
 pub fn training() -> bool {
     live().is_some_and(|l| l.training)
@@ -118,7 +124,7 @@ struct Live {
 }
 
 /// Rocket League's playlists that are training: free play, and training packs.
-const ROCKET_TRAINING: [u64; 2] = [9, 21];
+pub const ROCKET_TRAINING: [u64; 2] = [9, 21];
 
 /// One team as its game shows it: a coloured square and its name.
 type Team = (&'static str, &'static str);
@@ -181,8 +187,8 @@ fn token() -> String {
 /// The settings file that makes a Valve game send its state here.
 fn cfg_text(game: Game, token: &str) -> String {
     let data = match game {
-        Game::Dota2 => "\"provider\" \"1\"\n        \"map\" \"1\"\n        \"player\" \"1\"",
-        Game::Cs2 => "\"provider\" \"1\"\n        \"map\" \"1\"\n        \"player_id\" \"1\"",
+        Game::Dota2 => "\"provider\" \"1\"\n        \"map\" \"1\"\n        \"player\" \"1\"\n        \"hero\" \"1\"",
+        Game::Cs2 => "\"provider\" \"1\"\n        \"map\" \"1\"\n        \"round\" \"1\"\n        \"player_id\" \"1\"\n        \"player_state\" \"1\"\n        \"player_match_stats\" \"1\"",
         // Rocket League has a feed of its own, and no such file.
         Game::RocketLeague => "",
     };
@@ -326,6 +332,7 @@ fn listen() {
     *LISTENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(()));
     let token = token();
     let mut mine = None;
+    let (mut cs2, mut dota) = (crate::matches::Cs2::default(), crate::matches::Dota::default());
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -347,8 +354,14 @@ fn listen() {
             continue;
         }
         let score = match v["provider"]["appid"].as_u64() {
-            Some(730) => cs2_score(&v, &mut mine),
-            Some(570) => dota_score(&v),
+            Some(730) => {
+                crate::matches::tell("Counter-Strike 2", cs2.take(&v));
+                cs2_score(&v, &mut mine)
+            }
+            Some(570) => {
+                crate::matches::tell("Dota 2", dota.take(&v));
+                dota_score(&v)
+            }
             _ => continue,
         };
         // In the menus there is no match, and so no score.
@@ -358,15 +371,21 @@ fn listen() {
 
 // ---- League of Legends ----
 
-/// The score in League's match data (each team's kills), as [yours, theirs].
-fn league_score(v: &Value) -> Option<Live> {
+/// Your own entry in League's match data.
+pub fn league_me(v: &Value) -> Option<&Value> {
     let players = v["allPlayers"].as_array()?;
     let me = &v["activePlayer"];
     let names = |p: &Value| -> Vec<String> {
         ["riotId", "riotIdGameName", "summonerName"].iter().filter_map(|k| p[*k].as_str()).filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).collect()
     };
     let mine = names(me);
-    let my_team = players.iter().find(|p| names(p).iter().any(|n| mine.contains(n))).and_then(|p| p["team"].as_str())?;
+    players.iter().find(|p| names(p).iter().any(|n| mine.contains(n)))
+}
+
+/// The score in League's match data (each team's kills), as [yours, theirs].
+fn league_score(v: &Value) -> Option<Live> {
+    let players = v["allPlayers"].as_array()?;
+    let my_team = league_me(v)?["team"].as_str()?;
     // League calls its blue side ORDER and its red side CHAOS.
     let kills = |team: &str| players.iter().filter(|p| p["team"].as_str() == Some(team)).filter_map(|p| p["scores"]["kills"].as_u64()).sum::<u64>() as u32;
     Some(teams((("\u{1F7E6}", "Blue"), kills("ORDER")), (("\u{1F7E5}", "Red"), kills("CHAOS")), Some(my_team == "ORDER")))
@@ -378,13 +397,18 @@ fn poll_league() {
     // checked the usual way. This agent is used for that one address and nothing else.
     let agent = native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).build().ok().map(|tls| ureq::AgentBuilder::new().tls_connector(std::sync::Arc::new(tls)).timeout(Duration::from_secs(3)).build());
     let Some(agent) = agent else { return };
+    let mut game = crate::matches::League::default();
     loop {
-        std::thread::sleep(Duration::from_secs(5));
+        // The end of a match shows for some seconds only, and the card is made from it.
+        std::thread::sleep(Duration::from_secs(if crate::matches::want().is_some() { 2 } else { 5 }));
         if !ON.load(Ordering::Relaxed) || !LEAGUE_RUNNING.load(Ordering::Relaxed) {
             continue;
         }
         // No answer means no match is being played: the score runs out by itself.
-        if let Some(score) = agent.get("https://127.0.0.1:2999/liveclientdata/allgamedata").call().ok().and_then(|r| r.into_json::<Value>().ok()).and_then(|v| league_score(&v)) {
+        if let Some(score) = agent.get("https://127.0.0.1:2999/liveclientdata/allgamedata").call().ok().and_then(|r| r.into_json::<Value>().ok()).and_then(|v| {
+            crate::matches::tell("League of Legends", game.take(&v));
+            league_score(&v)
+        }) {
             put(Some(score));
         }
     }
@@ -471,15 +495,7 @@ fn rocket_switch(dir: &std::path::Path, on: bool) -> std::io::Result<()> {
 /// What a message from Rocket League says about the match. `mine` remembers your team: the
 /// game names the car being watched, which is yours while you play.
 fn rocket_score(v: &Value, mine: &mut Option<u64>) -> Option<Option<Live>> {
-    // Older builds send the message's body as text holding the JSON.
-    let held;
-    let data = match &v["Data"] {
-        Value::String(text) => {
-            held = serde_json::from_str::<Value>(text).ok()?;
-            &held
-        }
-        other => other,
-    };
+    let data = &v["Data"];
     match v["Event"].as_str()? {
         "MatchDestroyed" => {
             *mine = None;
@@ -491,7 +507,8 @@ fn rocket_score(v: &Value, mine: &mut Option<u64>) -> Option<Option<Live>> {
                 return Some(Some(Live { score: [0, 0], line: "In training".into(), clock: None, training: true }));
             }
             let score = |team: u64| game["Teams"].as_array()?.iter().find(|t| t["TeamNum"].as_u64() == Some(team))?["Score"].as_u64().map(|n| n as u32);
-            if game["bHasTarget"].as_bool() == Some(true) && !game["Target"]["Name"].as_str().unwrap_or_default().is_empty() {
+            // A goal's replay may follow someone else's car.
+            if game["bHasTarget"].as_bool() == Some(true) && game["bReplay"].as_bool() != Some(true) && !game["Target"]["Name"].as_str().unwrap_or_default().is_empty() {
                 *mine = game["Target"]["TeamNum"].as_u64().filter(|t| *t <= 1);
             }
             let mut live = teams((("\u{1F7E6}", "Blue"), score(0)?), (("\u{1F7E7}", "Orange"), score(1)?), mine.map(|t| t == 0));
@@ -502,9 +519,18 @@ fn rocket_score(v: &Value, mine: &mut Option<u64>) -> Option<Option<Live>> {
     }
 }
 
+/// A message with its body as JSON: the game sends the body as text that holds it.
+fn rocket_message(mut v: Value) -> Value {
+    if let Some(body) = v["Data"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()) {
+        v["Data"] = body;
+    }
+    v
+}
+
 /// Listens to Rocket League while it runs: its plain connection first, then its web one.
 fn follow_rocket() {
     let mut mine = None;
+    let mut game = crate::matches::Rocket::default();
     loop {
         std::thread::sleep(Duration::from_secs(3));
         if !ON.load(Ordering::Relaxed) || !ROCKET_RUNNING.load(Ordering::Relaxed) {
@@ -512,6 +538,8 @@ fn follow_rocket() {
         }
         let open = |port: u16| std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2)).ok();
         let mut take = |v: Value| {
+            let v = rocket_message(v);
+            crate::matches::rocket(&mut game, &v);
             if let Some(found) = rocket_score(&v, &mut mine) {
                 put(found);
             }
@@ -623,7 +651,7 @@ mod tests {
         assert_eq!(rocket_score(&state(1, 3, 30, true, ""), &mut mine).unwrap().unwrap().score, [3, 1]);
         // Older builds hold the body as text; other messages say nothing of the score; leaving ends it.
         let held = serde_json::json!({"Event": "UpdateState", "Data": state(4, 0, 9, false, "")["Data"].to_string()});
-        assert_eq!(rocket_score(&held, &mut mine).unwrap().unwrap().score, [0, 4]);
+        assert_eq!(rocket_score(&rocket_message(held), &mut mine).unwrap().unwrap().score, [0, 4]);
         assert_eq!(rocket_score(&serde_json::json!({"Event": "BallHit", "Data": {}}), &mut mine), None);
         // Free play counts goals too, but it is no match: it says so by its playlist.
         let mut free = state(11, 0, 747, false, "PlayerA");

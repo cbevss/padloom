@@ -900,6 +900,7 @@ fn run(shared: Arc<Shared>) {
         let mut set_light: Option<([u8; 3], crate::model::LightFx)> = None;
         crate::toast::set_enabled(config.notes);
         crate::tracker::watch(&config.tracker);
+        crate::matches::sync(&config);
         let switch_to = shared.switch_set.swap(u8::MAX, Ordering::AcqRel);
         for PadInput { id, name, vendor, product, snap, extra_pressed, raw_pressed } in inputs {
             let kind = ControllerKind::detect(vendor, product, &name);
@@ -1005,6 +1006,7 @@ fn run(shared: Arc<Shared>) {
         crate::scripts::set_pad(first_snap, first_kind);
         crate::health::feed(first_snap, first_sent, first_kind, games.first().filter(|_| fg_game).map(|g| g.1.as_str()), config.usage_stats);
         prev_snap = first_snap;
+        crate::scoreboard::button(first_snap.is_some_and(|s| s.buttons[Btn::Back.index()]));
         crate::scripts::poll_hotkeys(fg_padloom);
         // Each row of sets (the controller's, the keyboard and mouse's) has its own next-set key,
         // pause key, games and tab-out rules.

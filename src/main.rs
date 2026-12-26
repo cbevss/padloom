@@ -37,9 +37,11 @@ mod motion;
 mod ranks;
 mod toast;
 mod tracker;
+mod scoreboard;
 mod screenscore;
 mod mice;
 mod mapping;
+mod matches;
 mod model;
 mod mutelight;
 mod osk;
@@ -262,6 +264,22 @@ fn main() -> eframe::Result<()> {
         let n = |k: usize, or: f32| args.get(i + 1 + k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(or);
         let area = model::Area { x: n(1, 0.0), y: n(2, 0.0), w: n(3, 1.0), h: n(4, 1.0) };
         println!("{}", screenscore::describe(args.get(i + 1).map_or("", |s| s), area));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--read-board") {
+        // Dev aid: the row of a scoreboard read in a picture file: --read-board FILE NAME.
+        println!("{}", scoreboard::describe(args.get(i + 1).map_or("", |s| s), args.get(i + 2).map_or("", |s| s)));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--watch-board") {
+        // Dev aid: reads your row of the scoreboard of the game in front: --watch-board SECONDS NAME.
+        scoreboard::watch(args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(30), args.get(i + 2).map_or("", |s| s));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--rocket-card") {
+        // Dev aid: draws the card, and the strip before it, for a recorded Rocket League match
+        // (a message a line) as PNGs: --rocket-card FILE CARD.png STRIP.png. Without a file, the example.
+        println!("{}", matches::draw(args.get(i + 1).map_or("", |s| s), args.get(i + 2).map_or("card.png", |s| s), args.get(i + 3).map_or("strip.png", |s| s)));
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--gallery-seed") {

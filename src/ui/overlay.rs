@@ -517,6 +517,8 @@ impl App {
                     }
                 });
                 ui.add_space(12.0);
+                match_card_settings(ui, &mut cfg.match_card, &mut cfg.discord.live_score);
+                ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let s = &mut cfg.stream;
@@ -674,4 +676,32 @@ mod tests {
         assert_eq!(old.pos, Some([55.0, 66.0]));
         assert_eq!(old.kbm, Geometry::default().kbm);
     }
+}
+
+/// The card after a match, for every game but Siege, whose own is in the Tracker tab.
+fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, live_score: &mut bool) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        toggle_row(ui, "Card after each match", "When a match ends, your stats come up in the corner of the screen for a few seconds. Rainbow Six Siege has a card of its own, in the Tracker tab.", &mut m.on);
+        if !m.on {
+            return;
+        }
+        setting_row(ui, "During the match", "A small strip with your stats so far: in Rocket League your goals, shots, and how many of them went in", |ui| {
+            segmented(ui, &mut m.during, &[(During::Always, "Always"), (During::Moments, "After goals and rounds"), (During::Off, "Off")]);
+        });
+        toggle_row(ui, "Take the stats from the game", "Rocket League, Counter-Strike 2, Dota 2 and League of Legends give them to Padloom themselves. It is the same switch as \"Take the score from the game\" in the Discord tab.", live_score);
+        toggle_row(ui, "Read the scoreboard in other games", "Padloom looks at the game's screen for the scoreboard, finds your name on it and reads your row. The game isn't touched, and nothing is saved or sent.", &mut m.boards);
+        if m.boards {
+            setting_row(ui, "Your names in games", "How Padloom knows your row. Put commas between several; your name in the Tracker tab counts too.", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut m.names).margin(egui::Margin::symmetric(10.0, 7.0)).desired_width(220.0).char_limit(200));
+            });
+            if let Some(why) = crate::scoreboard::trouble() {
+                ui.add(egui::Label::new(rt(why).size(12.0).color(pal().danger)).wrap());
+            }
+        }
+        ui.add_space(4.0);
+        if ui.add(ghost_button(if crate::matches::has_last() { "Show the last one now" } else { "Show an example" })).clicked() {
+            crate::matches::show_last();
+        }
+    });
 }

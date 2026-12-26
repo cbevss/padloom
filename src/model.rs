@@ -1341,6 +1341,7 @@ pub struct Config {
     pub clips: ClipsCfg,
     pub discord: DiscordCfg,
     pub tracker: TrackerCfg,
+    pub match_card: MatchCardCfg,
     /// The language the app is shown in.
     pub language: crate::lang::Lang,
     /// App look: the original dark blue, neutral dark, or light.
@@ -1722,6 +1723,34 @@ pub enum ClipQuality {
     #[default]
     Medium,
     High,
+}
+
+/// When the strip of figures shows during a match.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum During {
+    Off,
+    /// For a moment, after each goal or round.
+    #[default]
+    Moments,
+    Always,
+}
+
+/// The card after a match, for every game but Siege, which has its own (see `matches`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct MatchCardCfg {
+    pub on: bool,
+    pub during: During,
+    /// Read a game's scoreboard off the screen when the game gives out no figures itself.
+    pub boards: bool,
+    /// What you are called in games, with commas between, to find your row of a scoreboard.
+    pub names: String,
+}
+
+impl Default for MatchCardCfg {
+    fn default() -> Self {
+        Self { on: true, during: During::default(), boards: true, names: String::new() }
+    }
 }
 
 /// One Siege player: enough to look them up again, and to show who they are before stats.cc answers.
@@ -2184,6 +2213,7 @@ impl Default for Config {
             clips: ClipsCfg::default(),
             discord: DiscordCfg::default(),
             tracker: TrackerCfg::default(),
+            match_card: MatchCardCfg::default(),
             language: crate::lang::Lang::System,
             theme: ThemeMode::Default,
             christmas_given: false,

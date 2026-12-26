@@ -645,10 +645,13 @@ impl App {
         if self.snapshot.is_some() {
             return;
         }
-        let game = if cfg.discord.enabled { crate::platform::running_game() } else { None };
+        // The card after a match is made from the same score, whether Discord is told of it or not.
+        let card = cfg.match_card.on;
+        let game = if cfg.discord.enabled || card { crate::platform::running_game() } else { None };
         // The game's own score, where it gives one, comes before the one read off the screen.
-        crate::livescore::sync(cfg.discord.enabled && cfg.discord.live_score, game.as_deref());
-        let wanted = cfg.discord.enabled && cfg.discord.show_score;
+        crate::livescore::sync((cfg.discord.enabled || card) && cfg.discord.live_score, game.as_deref());
+        // Siege's card has its score from the match's replays.
+        let wanted = (cfg.discord.enabled && cfg.discord.show_score) || (card && !game.as_deref().is_some_and(|g| g.to_lowercase().contains("rainbow six")));
         crate::screenscore::sync(game.as_deref().filter(|_| wanted).and_then(|g| crate::model::ScoreAreas::for_game(&cfg.discord.score_areas, g)));
         let score = crate::livescore::score();
         // The clock moves every second and Discord takes only so many changes: the one shown

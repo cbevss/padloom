@@ -324,12 +324,12 @@ pub fn count(v: f64) -> String {
 }
 
 // The colours of the card, the Tracker tab's own.
-const TEXT: [u8; 3] = [0xEE, 0xF2, 0xF8];
-const MUTED: [u8; 3] = [0x98, 0xA5, 0xBA];
-const GOOD: [u8; 3] = [0x35, 0xD6, 0x9B];
-const BAD: [u8; 3] = [0xFF, 0x5E, 0x6E];
-const GOLD: [u8; 3] = [0xFF, 0xC4, 0x4D];
-const BLUE: [u8; 3] = [0x3D, 0xB4, 0xFF];
+pub const TEXT: [u8; 3] = [0xEE, 0xF2, 0xF8];
+pub const MUTED: [u8; 3] = [0x98, 0xA5, 0xBA];
+pub const GOOD: [u8; 3] = [0x35, 0xD6, 0x9B];
+pub const BAD: [u8; 3] = [0xFF, 0x5E, 0x6E];
+pub const GOLD: [u8; 3] = [0xFF, 0xC4, 0x4D];
+pub const BLUE: [u8; 3] = [0x3D, 0xB4, 0xFF];
 
 /// The top of a card, for one match of a player's list.
 fn card_head(config: Option<&Value>, m: &Value) -> crate::toast::Card {
@@ -348,7 +348,7 @@ fn card_head(config: Option<&Value>, m: &Value) -> crate::toast::Card {
     card
 }
 
-fn outcome_colour(outcome: &str) -> [u8; 3] {
+pub fn outcome_colour(outcome: &str) -> [u8; 3] {
     match outcome {
         "win" => GOOD,
         "loss" => BAD,
@@ -427,7 +427,7 @@ pub fn played_card(m: &crate::replay::Match, config: Option<&Value>, listed: &Va
     card
 }
 
-fn kd_colour(kd: f64) -> [u8; 3] {
+pub fn kd_colour(kd: f64) -> [u8; 3] {
     if kd >= 1.2 { GOOD } else if kd >= 0.8 { TEXT } else { BAD }
 }
 

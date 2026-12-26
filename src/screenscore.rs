@@ -115,6 +115,11 @@ pub fn game_picture() -> Option<Shot> {
         .or_else(|| crate::platform::foreground_is_game().then(|| screen::window_in_front().or_else(screen::monitor_in_front).and_then(screen::grab)).flatten())
 }
 
+/// The inside of the window in front as it stands on the desktop now.
+pub fn window_shot() -> Option<Shot> {
+    screen::grab(screen::window_in_front()?)
+}
+
 /// Forgets the picture taken, so a new one is asked for.
 pub fn forget_still() {
     *lock(&STILL) = None;
@@ -348,6 +353,56 @@ fn grown(shot: &Shot) -> (Vec<u8>, usize, usize) {
     let (w, h) = (((shot.w as f32 * by) as usize).max(1), ((shot.h as f32 * by) as usize).max(1));
     let big = image::GrayImage::from_raw(shot.w as u32, shot.h as u32, grey).map(|g| image::imageops::resize(&g, w as u32, h as u32, image::imageops::FilterType::CatmullRom).into_raw()).unwrap_or_else(|| vec![255; w * h]);
     (big, w, h)
+}
+
+/// What stands along one line of a picture, before any of it is read: the line itself, its ink
+/// at reading size, and the separate pieces the ink falls into, from left to right.
+struct Along {
+    part: Shot,
+    ink: Vec<bool>,
+    bw: usize,
+    bh: usize,
+    pieces: Vec<(usize, usize)>,
+}
+
+/// None when fewer than two things stand on the line.
+fn along(shot: &Shot, [x, y, w, h]: [f32; 4]) -> Option<Along> {
+    let share = |v: f32, of: usize| (v / of as f32).clamp(0.0, 1.0);
+    let part = crop(shot, Area { x: share(x, shot.w), y: share(y, shot.h), w: share(w, shot.w), h: share(h, shot.h) });
+    if part.w < 8 || part.h < 6 {
+        return None;
+    }
+    let (big, bw, bh) = grown(&part);
+    // Each stretch against its own ground: beside a scoreboard's dark panel is the bright game.
+    let mut ink = vec![false; bw * bh];
+    for from in (0..bw).step_by(bh * 2) {
+        let to = (from + bh * 2).min(bw);
+        let stretch: Vec<u8> = (0..bh).flat_map(|r| big[r * bw + from..r * bw + to].iter().copied()).collect();
+        for (i, on) in ink_of(&stretch, true).into_iter().flatten().enumerate() {
+            ink[i / (to - from) * bw + from + i % (to - from)] = on;
+        }
+    }
+    // The pieces along the line: runs of columns with ink, near ones taken together.
+    let full: Vec<usize> = (0..bw).map(|c| (0..bh).filter(|r| ink[r * bw + c]).count()).collect();
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    for c in (0..bw).filter(|c| (1..bh * 9 / 10).contains(&full[*c])) {
+        match pieces.last_mut() {
+            Some(p) if c - p.1 <= bh / 4 => p.1 = c,
+            _ => pieces.push((c, c)),
+        }
+    }
+    // A letter stands clear of the line's upper and lower edge; what runs through is no letter.
+    let clear = |p: &(usize, usize)| (p.0..=p.1).all(|c| !ink[c] || !ink[(bh - 1) * bw + c]);
+    pieces.retain(|p| p.1 - p.0 >= bh / 16 && clear(p));
+    if pieces.len() < 2 || pieces.len() > 60 {
+        return None;
+    }
+    Some(Along { part, ink, bw, bh, pieces })
+}
+
+/// Whether separate things stand along a line of a picture, as the figures of a table's row do.
+pub fn has_marks(shot: &Shot, at: [f32; 4]) -> bool {
+    along(shot, at).is_some()
 }
 
 /// The dots that stand out from the ground they are on: the lighter ones, or the darker ones.
@@ -751,21 +806,103 @@ impl Reader {
             .map_err(|_| "Windows has no text reader for your language. Add one in Windows Settings, under Time & language, Language & region: open your language's options and add \"Optical character recognition\".".to_string())
     }
 
-    /// The words Windows reads in a grey picture.
-    fn words(&self, grey: &[u8], w: usize, h: usize) -> windows::core::Result<Vec<String>> {
+    fn read(&self, grey: &[u8], w: usize, h: usize) -> windows::core::Result<windows::Media::Ocr::OcrResult> {
         use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
         let writer = windows::Storage::Streams::DataWriter::new()?;
         let bgra: Vec<u8> = grey.iter().flat_map(|&g| [g, g, g, 255]).collect();
         writer.WriteBytes(&bgra)?;
         let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, w as i32, h as i32)?;
-        let read = self.0.RecognizeAsync(&bitmap)?.join()?;
+        self.0.RecognizeAsync(&bitmap)?.join()
+    }
+
+    /// The words Windows reads in a grey picture.
+    fn words(&self, grey: &[u8], w: usize, h: usize) -> windows::core::Result<Vec<String>> {
         let mut words = Vec::new();
-        for line in read.Lines()? {
+        for line in self.read(grey, w, h)?.Lines()? {
             for word in line.Words()? {
                 words.push(word.Text()?.to_string());
             }
         }
         Ok(words)
+    }
+
+    /// Every word in a picture of a whole screen, and where it stands.
+    pub fn page(&self, shot: &Shot) -> Vec<crate::scoreboard::Word> {
+        // Small print reads badly: a screen of few lines is doubled first.
+        let twice = if shot.h < 1000 { 2 } else { 1 };
+        let grey = |x: usize, y: usize| {
+            let p = &shot.rgba[(y * shot.w + x) * 4..];
+            ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8
+        };
+        let (w, h) = (shot.w * twice, shot.h * twice);
+        let dots: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| grey(x / twice, y / twice)).collect();
+        let read = || -> windows::core::Result<Vec<crate::scoreboard::Word>> {
+            let mut words = Vec::new();
+            for line in self.read(&dots, w, h)?.Lines()? {
+                for word in line.Words()? {
+                    let (r, by) = (word.BoundingRect()?, twice as f32);
+                    words.push(crate::scoreboard::Word { text: word.Text()?.to_string(), at: [r.X / by, r.Y / by, r.Width / by, r.Height / by] });
+                }
+            }
+            Ok(words)
+        };
+        read().unwrap_or_default()
+    }
+
+    /// The words along one line of a picture that has at least two, [left, top, width, height], single letters far
+    /// apart too. Windows passes those over, so what stands on the line is drawn close together
+    /// first; where each word stood is worked back.
+    pub fn line(&self, shot: &Shot, [x, y, w, h]: [f32; 4]) -> Vec<crate::scoreboard::Word> {
+        let Some(Along { part, ink, bw, bh, mut pieces }) = along(shot, [x, y, w, h]) else { return Vec::new() };
+        // Three letters alone are often read as nothing: a short line is laid out several times.
+        let once = pieces.len();
+        while pieces.len() < 12 {
+            pieces.extend_from_within(..once);
+        }
+        let gap = bh / 2;
+        let wide = pieces.iter().map(|p| p.1 - p.0 + 1 + gap).sum::<usize>() + gap;
+        let tall = bh + gap;
+        let mut dots = vec![255u8; wide * tall];
+        let mut starts = Vec::new();
+        let mut at = gap;
+        for p in &pieces {
+            starts.push(at);
+            for r in 0..bh {
+                for c in p.0..=p.1 {
+                    if ink[r * bw + c] {
+                        dots[(r + gap / 2) * wide + at + c - p.0] = 0;
+                    }
+                }
+            }
+            at += p.1 - p.0 + 1 + gap;
+        }
+        let read = || -> windows::core::Result<Vec<crate::scoreboard::Word>> {
+            let mut words = Vec::new();
+            for l in self.read(&dots, wide, tall)?.Lines()? {
+                for word in l.Words()? {
+                    let (r, text) = (word.BoundingRect()?, word.Text()?.to_string());
+                    let by = part.h as f32 / bh as f32;
+                    let mut put = |text: String, from: usize, to: usize| words.push(crate::scoreboard::Word { text, at: [x + pieces[from].0 as f32 * by, y, (pieces[to].1 - pieces[from].0 + 1) as f32 * by, h] });
+                    // The pieces the word takes in. As many as it has letters: each was one of its own.
+                    let under: Vec<usize> = (0..pieces.len()).filter(|k| (r.X..r.X + r.Width).contains(&(starts[*k] as f32 + (pieces[*k].1 - pieces[*k].0) as f32 / 2.0))).collect();
+                    match (under.first(), under.last()) {
+                        (Some(a), Some(b)) if a == b || text.chars().count() != under.len() => put(text, *a, *b),
+                        (Some(_), Some(_)) => under.iter().zip(text.chars()).for_each(|(k, c)| put(c.to_string(), *k, *k)),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(words)
+        };
+        read().unwrap_or_default()
+    }
+
+    /// The number in one cell of a table, up to five digits.
+    pub fn figure(&self, shot: &Shot) -> Option<u32> {
+        if shot.w < 2 || shot.h < 2 {
+            return None;
+        }
+        looks(shot, false).iter().find_map(|f| self.digits(f, 5)?.parse().ok())
     }
 
     /// The number shown in a picture of nothing but that number.
