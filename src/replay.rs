@@ -7,16 +7,24 @@
 //! figures with finished matches.
 
 use crate::model::Player;
-use std::collections::HashMap;
+use crate::fights::{Hit, Kill as Death, Report, Someone};
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// The most a round may unpack to; a real one is around 35 MB.
 const MOST: usize = 300 << 20;
+/// How long a match's score stands after a round. In the matches looked at, the next one came a
+/// little over five minutes later at the most; none by now means the player left.
+const PLAYING: Duration = Duration::from_secs(7 * 60);
+/// How long the final score stands.
+const FINAL: Duration = Duration::from_secs(60);
 /// How long after its last round a match may still be shown: one that ended before Padloom
 /// was started is old news.
 const NEWS: Duration = Duration::from_secs(3 * 60);
+/// The game writes a round in one go, in under a second; one just begun is left this long.
+const WRITTEN: Duration = Duration::from_millis(1200);
 
 /// One round, as the player Padloom looks for played it.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -44,6 +52,8 @@ pub struct Round {
     pub survived: bool,
     /// How many were left against the player alone, when the round was won from there.
     pub clutch: u32,
+    /// The damage of the round.
+    pub damage: Report,
 }
 
 /// A match, added up from its rounds.
@@ -72,12 +82,12 @@ pub struct Match {
 
 // ---- the file ----
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
 /// Where a run of bytes is next, from a place on.
-fn find(b: &[u8], what: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn find(b: &[u8], what: &[u8], from: usize) -> Option<usize> {
     memchr::memmem::find(b.get(from..)?, what).map(|i| i + from)
 }
 
@@ -125,27 +135,30 @@ fn unpack(b: &[u8]) -> Vec<u8> {
 
 /// A player in a round.
 #[derive(Default, Debug)]
-struct Seat {
+pub(crate) struct Seat {
     id: String,
     name: String,
-    team: usize,
+    operator: String,
+    pub(crate) team: usize,
     /// The name the round's events know them by: "YOU" for whoever was playing on this PC.
     shown: String,
     /// Which row of the scoreboard is theirs; none for someone who wasn't there.
-    row: Option<u32>,
+    pub(crate) row: Option<u32>,
+    /// Where the round has them dying last.
+    pub(crate) died: Option<usize>,
     /// Kills, deaths, assists and score as the round began, and as it ended.
     before: [Option<u32>; 4],
     after: [u32; 4],
 }
 
 /// Someone killed someone, as the list at the top of the screen had it.
-struct Kill {
+pub(crate) struct Kill {
     at: usize,
-    of: Option<usize>,
+    pub(crate) of: Option<usize>,
     names: (Vec<u8>, Vec<u8>),
     headshot: bool,
     /// Whose kill the scoreboard counted it as.
-    credit: Option<usize>,
+    pub(crate) credit: Option<usize>,
 }
 
 const KILLS: [u8; 4] = [0x1C, 0xD2, 0xB1, 0x9D];
@@ -177,6 +190,33 @@ fn things(b: &[u8], mut at: usize, most: usize) -> Vec<([u8; 4], &[u8])> {
     all
 }
 
+/// Who played, and on which team, as the facts at the front have it.
+fn seats_in(facts: &[(String, String)]) -> Option<Vec<Seat>> {
+    let mut seats: Vec<Seat> = Vec::new();
+    for (name, value) in facts {
+        match (name.as_str(), seats.last_mut()) {
+            ("playerid", _) => seats.push(Seat::default()),
+            ("profileid", Some(s)) => s.id = value.clone(),
+            ("playername", Some(s)) => s.name = value.clone(),
+            ("rolename", Some(s)) => s.operator = value.clone(),
+            ("team", Some(s)) => s.team = value.parse::<usize>().ok().filter(|t| *t < 2)?,
+            _ => {}
+        }
+    }
+    Some(seats)
+}
+
+/// The score a round ended with, the side of whoever was playing on this PC first, and whether
+/// it ended the match. The facts at the front of the file are enough for it.
+fn score_after(facts: &[(String, String)]) -> Option<([u32; 2], bool)> {
+    let fact = |name: &str| facts.iter().find(|f| f.0 == name).map(|f| f.1.as_str());
+    let number = |name: &str| fact(name).and_then(|v| v.parse::<u32>().ok());
+    let playing = fact("recordingprofileid")?;
+    let team = seats_in(facts)?.iter().find(|s| s.id == playing)?.team;
+    let score = [number("teamscore0")?, number("teamscore1")?];
+    Some(([score[team], score[1 - team]], over(score, [number("roundspermatch")?, number("roundspermatchovertime").unwrap_or(0)])))
+}
+
 /// The round a file holds, for a player: the one with that profile or name, or else whoever
 /// was playing on this PC. None when it isn't a finished round Padloom can read.
 pub fn read(b: &[u8], who: &Player) -> Option<Round> {
@@ -186,16 +226,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     let facts = facts(b);
     let fact = |name: &str| facts.iter().find(|f| f.0 == name).map(|f| f.1.as_str());
     let number = |name: &str| fact(name).and_then(|v| v.parse::<u32>().ok());
-    let mut seats: Vec<Seat> = Vec::new();
-    for (name, value) in &facts {
-        match (name.as_str(), seats.last_mut()) {
-            ("playerid", _) => seats.push(Seat::default()),
-            ("profileid", Some(s)) => s.id = value.clone(),
-            ("playername", Some(s)) => s.name = value.clone(),
-            ("team", Some(s)) => s.team = value.parse::<usize>().ok().filter(|t| *t < 2)?,
-            _ => {}
-        }
-    }
+    let mut seats = seats_in(&facts)?;
     let started = [number("startingteamscore0")?, number("startingteamscore1")?];
     let score = [number("teamscore0")?, number("teamscore1")?];
     let body = unpack(b);
@@ -214,8 +245,10 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     let rose = |k: usize| mine.after[k].saturating_sub(mine.before[k].unwrap_or(0));
     let won = score[mine.team] > started[mine.team];
     let first = kills.iter().find(|k| k.of.is_some());
+    let id = fact("id")?.to_string();
+    let damage = damage(&body, &seats, &kills, me, Report { id: id.clone(), number: number("roundnumber").unwrap_or(0), ..Default::default() });
     Some(Round {
-        id: fact("id")?.to_string(),
+        id,
         map: fact("worldid").and_then(|v| v.parse().ok()).unwrap_or(0),
         kind: number("matchtype").unwrap_or(0),
         number: number("roundnumber").unwrap_or(0),
@@ -231,7 +264,25 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
         first_kill: first.is_some_and(|k| k.credit == Some(me)),
         survived: rose(1) == 0,
         clutch: if won { left_alone(&seats, &kills, me) } else { 0 },
+        damage,
     })
+}
+
+/// The round's damage, as far as the replay gives it away: how much between whom and when, not
+/// where on the body or with what.
+fn damage(body: &[u8], seats: &[Seat], kills: &[Kill], me: usize, mut report: Report) -> Report {
+    let clock = crate::damage::Clock::read(body);
+    // Only who has a row on the scoreboard took part.
+    let there: Vec<usize> = (0..seats.len()).filter(|&i| seats[i].row.is_some()).collect();
+    let place = |seat: usize| there.iter().position(|&i| i == seat);
+    let when = |at: usize| (clock.at(at).map_or(0, |c| c.1), clock.at(at).map(|c| c.0));
+    report.players = there.iter().map(|&i| Someone { name: seats[i].shown.clone(), operator: seats[i].operator.clone(), you: i == me, mate: seats[i].team == seats[me].team, guns: Vec::new() }).collect();
+    report.hits = crate::damage::hurts(body, &clock, seats, kills)
+        .into_iter()
+        .filter_map(|h| Some(Hit { by: h.by.and_then(place), of: place(h.of)?, lost: h.lost, left: h.left, when: when(h.at).0, clock: when(h.at).1, ..Default::default() }))
+        .collect();
+    report.kills = kills.iter().filter_map(|k| Some(Death { by: k.credit.and_then(place), of: k.of.and_then(place)?, headshot: k.headshot, when: when(k.at).0, clock: when(k.at).1 })).collect();
+    report
 }
 
 /// Finds each player's name in the round and their row of the scoreboard.
@@ -269,6 +320,8 @@ fn follow_rows(b: &[u8], seats: &mut [Seat]) -> Vec<(usize, usize)> {
                     seat.before[k] = Some(value);
                 } else if k == 0 {
                     rises.extend((seat.after[0]..value.min(seat.after[0] + 10)).map(|_| (at, n)));
+                } else if k == 1 && value > seat.after[1] {
+                    seat.died = Some(at);
                 }
                 seat.after[k] = value;
             }
@@ -413,7 +466,7 @@ fn replays_beside(program: &Path) -> Option<PathBuf> {
 
 /// Where the running Siege keeps its replays, or the one installed when it isn't running.
 pub fn folder(running_only: bool) -> Option<PathBuf> {
-    let running = crate::platform::running_game_path().filter(|p| p.to_lowercase().contains("rainbow six"));
+    let running = crate::platform::running_games().into_iter().map(|g| g.1).find(|p| p.to_lowercase().contains("rainbow six"));
     match running {
         Some(p) => replays_beside(Path::new(&p)),
         None if running_only => None,
@@ -441,11 +494,33 @@ fn age(file: &Path) -> Option<Duration> {
     Some(SystemTime::now().duration_since(written).unwrap_or_default())
 }
 
-/// The match a round belongs to, without reading the round.
-fn id_of(file: &Path) -> Option<String> {
+/// The facts at the front of a file, without reading the round.
+fn facts_of(file: &Path) -> Vec<(String, String)> {
     let mut front = Vec::new();
-    std::fs::File::open(file).ok()?.take(64 << 10).read_to_end(&mut front).ok()?;
-    facts(&front).into_iter().find(|f| f.0 == "id").map(|f| f.1)
+    let read = std::fs::File::open(file).and_then(|f| f.take(64 << 10).read_to_end(&mut front));
+    if read.is_ok() { facts(&front) } else { Vec::new() }
+}
+
+/// The match a round belongs to.
+fn id_of(file: &Path) -> Option<String> {
+    facts_of(file).into_iter().find(|f| f.0 == "id").map(|f| f.1)
+}
+
+/// Whether a game is the one that saves these replays.
+pub fn is_siege(game: &str) -> bool {
+    game.to_lowercase().contains("rainbow six")
+}
+
+/// How the match being played stands, yours first, going by the last round Siege saved. None
+/// before the first round is over, and once the match is done with.
+pub fn standing(folder: &Path) -> Option<[u32; 2]> {
+    let last = rounds_in(matches(folder).first()?).pop()?;
+    let ago = age(&last)?;
+    if ago < WRITTEN || ago >= PLAYING {
+        return None;
+    }
+    let (score, done) = score_after(&facts_of(&last))?;
+    (!done || ago < FINAL).then_some(score)
 }
 
 /// The rounds read so far, so that when a match ends only its last one is left to read.
@@ -453,6 +528,8 @@ fn id_of(file: &Path) -> Option<String> {
 pub struct Reader {
     who: Player,
     read: HashMap<PathBuf, (u64, Option<Round>)>,
+    /// The ones `earlier` has given.
+    given: HashSet<PathBuf>,
 }
 
 impl Reader {
@@ -472,7 +549,7 @@ impl Reader {
 
     fn looks_for(&mut self, who: &Player) {
         if self.who != *who {
-            *self = Reader { who: who.clone(), read: HashMap::new() };
+            *self = Reader { who: who.clone(), ..Default::default() };
         }
     }
 
@@ -501,8 +578,7 @@ impl Reader {
         let all = matches(folder);
         let files = rounds_in(all.first()?);
         self.read.retain(|f, _| all.iter().take(4).any(|d| f.starts_with(d)));
-        // The game writes a round in one go, in under a second; one just begun is left a moment.
-        let last = files.last().filter(|f| age(f).is_some_and(|a| a >= Duration::from_millis(1200)))?;
+        let last = files.last().filter(|f| age(f).is_some_and(|a| a >= WRITTEN))?;
         let news = age(last).is_some_and(|a| a < NEWS);
         if let Some(round) = self.round(last) {
             if news && over(round.score, round.rounds) && !told(&round.id) {
@@ -517,6 +593,25 @@ impl Reader {
         None
     }
 
+    /// The last round of the match being played, and how long ago it was saved. None before its
+    /// first is over, and a while after its last.
+    pub fn just_played(&mut self, folder: &Path, who: &Player) -> Option<(Round, Duration)> {
+        self.looks_for(who);
+        let last = rounds_in(matches(folder).first()?).pop()?;
+        let ago = age(&last).filter(|a| (WRITTEN..PLAYING).contains(a))?;
+        self.round(&last).map(|r| (r, ago))
+    }
+
+    /// The rounds before the last of the match being played, one at each call until all were
+    /// given, so that reading them never takes long at once.
+    pub fn earlier(&mut self, folder: &Path) -> Option<Round> {
+        let mut files = rounds_in(matches(folder).first()?);
+        files.pop();
+        let next = files.into_iter().rev().find(|f| !self.given.contains(f))?;
+        self.given.insert(next.clone());
+        self.round(&next)
+    }
+
     /// The last finished match there is, and how long ago it ended.
     pub fn newest(&mut self, folder: &Path, who: &Player) -> Option<(Match, Duration)> {
         self.looks_for(who);
@@ -526,6 +621,11 @@ impl Reader {
             Some((self.ended(&all, n)?, ended))
         })
     }
+}
+
+/// Dev aid: the damage of every round in a match's folder.
+pub fn damage_in(dir: &Path) -> Vec<Report> {
+    rounds_in(dir).iter().filter_map(|f| read(&std::fs::read(f).ok()?, &Player::default())).map(|r| r.damage).collect()
 }
 
 /// Dev aid: what a folder of replays says, a match a line, newest first: from the `from`th on,
@@ -541,6 +641,84 @@ pub fn report(folder: &Path, who: &Player, from: usize, most: usize) {
             None => println!("{name} not finished"),
         }
     }
+}
+
+/// Dev aid: keeps a copy of what Siege writes while a round is played, to learn what it looks
+/// like: every half second, whatever was added to the files in `from` goes to a copy in `to`,
+/// with a line in log.txt for each change. Ends once `rounds` more replays are saved, or after
+/// `hours`. The game's files are only read, and opened so that the game can still write, move
+/// and delete them as it likes.
+pub fn record(from: &Path, saved: &Path, to: &Path, rounds: usize, hours: u64) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    /// A file being copied: its name in `to`, how much of it is there, and how it began.
+    struct Copy {
+        name: String,
+        got: u64,
+        front: Vec<u8>,
+    }
+    /// The most that is kept in all.
+    const ROOM: u64 = 600 << 20;
+    std::fs::create_dir_all(to)?;
+    let mut log = std::fs::File::create(to.join("log.txt"))?;
+    let began = std::time::Instant::now();
+    let all_saved = || matches(saved).iter().map(|m| rounds_in(m).len()).sum::<usize>();
+    let (at_first, mut last_saved) = (all_saved(), all_saved());
+    let mut copies: HashMap<PathBuf, Copy> = HashMap::new();
+    let (mut n, mut kept) = (0, 0);
+    writeln!(log, "{at_first} rounds saved before")?;
+    while began.elapsed() < Duration::from_secs(hours * 3600) {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut say = |what: String| writeln!(log, "{:.1} {what}", began.elapsed().as_secs_f32());
+        let (mut there, mut folders) = (Vec::new(), vec![from.to_path_buf()]);
+        while let Some(dir) = folders.pop() {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) { folders.push(e.path()) } else { there.push(e.path()) }
+            }
+        }
+        for path in copies.keys().filter(|p| !there.contains(p)).cloned().collect::<Vec<_>>() {
+            say(format!("gone {}", copies.remove(&path).map(|c| c.name).unwrap_or_default()))?;
+        }
+        for path in there {
+            let copy = copies.entry(path.clone()).or_insert_with(|| {
+                n += 1;
+                Copy { name: format!("{n:03}-{}", path.file_name().unwrap_or_default().to_string_lossy()), got: 0, front: Vec::new() }
+            });
+            // Opened anew each time and shut at once. The size is asked of the open file: the
+            // folder's own list is behind while a file is being written.
+            let mut file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    say(format!("can't open {}: {e}", copy.name))?;
+                    continue;
+                }
+            };
+            let size = file.metadata()?.len();
+            let mut front = Vec::new();
+            let _ = Read::by_ref(&mut file).take(4096).read_to_end(&mut front);
+            if size < copy.got || !front.starts_with(&copy.front) {
+                say(format!("{} began anew or changed at the front: {size}", copy.name))?;
+                n += 1;
+                *copy = Copy { name: format!("{n:03}-again"), got: 0, front: Vec::new() };
+            }
+            copy.front = front;
+            if size > copy.got && kept < ROOM {
+                file.seek(std::io::SeekFrom::Start(copy.got))?;
+                let mut out = std::fs::File::options().create(true).append(true).open(to.join(&copy.name))?;
+                let more = std::io::copy(&mut file.take(size - copy.got), &mut out)?;
+                (copy.got, kept) = (copy.got + more, kept + more);
+                say(format!("{} +{more} = {}", copy.name, copy.got))?;
+            }
+        }
+        let now = all_saved();
+        if now != last_saved {
+            say(format!("saved {now}"))?;
+            last_saved = now;
+        }
+        if now >= at_first + rounds {
+            break;
+        }
+    }
+    writeln!(log, "done")
 }
 
 #[cfg(test)]
@@ -606,9 +784,39 @@ mod tests {
             [("Nordwind", ME, 1), ("Birch", "0000000b-0000-4000-8000-00000000000b", 1), ("Rook1", "0000000c-0000-4000-8000-00000000000c", 0), ("Pawn2", "0000000d-0000-4000-8000-00000000000d", 0)]
         }
 
+        /// The number of a player's thing, so many places from their scoreboard row, with bits
+        /// turned round as the game does. The second player's health is a carry away from it.
+        fn id(who: usize, by: i32) -> u32 {
+            (0xF000_108Eu32 - 15 * who as u32).wrapping_add_signed(by) ^ 0x35
+        }
+
+        /// Something said about a thing of the round.
+        fn says(&mut self, id: u32, what: [u8; 4], value: u32) {
+            self.body.push(0x23);
+            self.body.extend(id.to_le_bytes());
+            self.body.extend([0; 4]);
+            self.body.extend(what);
+            self.body.push(4);
+            self.body.extend(value.to_le_bytes());
+        }
+
+        /// The clock, at so many milliseconds to go.
+        fn at(&mut self, left: u32) {
+            self.says(0xF000_9000, [0x18, 0x37, 0x46, 0x6C], left);
+        }
+
+        fn health(&mut self, who: usize, now: u32) {
+            self.says(Self::id(who, 1), [0x25, 0x26, 0x76, 0xC9], now);
+        }
+
+        /// The rounds left in a player's gun.
+        fn gun(&mut self, who: usize, left: u32) {
+            self.says(0xF000_5000 + who as u32, [0x77, 0xCA, 0x96, 0xDE], left);
+        }
+
         fn row(&mut self, who: usize, values: &[([u8; 4], u32)]) {
             self.body.push(0x23);
-            self.body.extend((0xF000_0001u32 + who as u32).to_le_bytes());
+            self.body.extend(Self::id(who, 0).to_le_bytes());
             self.body.extend([0; 4]);
             for (i, (what, v)) in values.iter().enumerate() {
                 if i > 0 {
@@ -686,6 +894,105 @@ mod tests {
     }
 
     #[test]
+    fn the_damage_goes_to_whoever_fired_just_before_it() {
+        let mut r = Made::new(3, [1, 2], [1, 3], [[4, 2, 1, 1500], [1, 1, 0, 400], [3, 2, 0, 900], [2, 2, 2, 800]]);
+        r.at(180_000);
+        // Left over from the round before: hurt, then down, then whole for this one.
+        for (who, was, full) in [(0, 110, 110), (1, 110, 110), (2, 38, 100), (3, 100, 125)] {
+            r.health(who, was);
+            if who == 2 {
+                r.health(who, 0);
+            }
+            r.health(who, full);
+            r.gun(who, 31);
+            r.says(Made::id(who, -3), [0xCC, 0x18, 0x32, 0xC4], 0);
+        }
+        // The player hits Rook1, and is hit back by Pawn2 a second later.
+        r.at(150_000);
+        r.gun(0, 30);
+        r.at(149_980);
+        r.health(2, 60);
+        r.at(149_000);
+        r.gun(3, 30);
+        r.at(148_984);
+        r.health(0, 80);
+        // Something nobody shot, health wearing off by a point, and a shot at nothing.
+        r.at(120_000);
+        r.health(0, 65);
+        r.health(1, 109);
+        r.at(119_000);
+        r.gun(2, 30);
+        // Both of a side fire at once: the one who goes on firing made the hits.
+        for (left, loaded, now) in [(90_000, 29, 95), (89_500, 28, 65), (89_000, 27, 35)] {
+            r.at(left);
+            r.gun(0, loaded);
+            if left == 90_000 {
+                r.gun(1, 30);
+            }
+            r.at(left - 20);
+            r.health(3, now);
+        }
+        // The last of it isn't written, and the scoreboard has whose kill it was.
+        r.at(88_500);
+        r.row(1, &[(KILLS, 2)]);
+        r.row(3, &[(DEATHS, 3)]);
+        r.kill("Birch", "Pawn2", true);
+        let file = r.file();
+
+        let me = read(&file, &who("nordwind", "")).unwrap();
+        let foe = |r: &Round, name: &str| r.damage.fights().iter().find(|f| r.damage.players[f.who].name == name).map(|f| (f.out.lost, f.into.lost, f.out.killed, f.into.killed, f.died)).unwrap();
+        // The fights in the order they began, and what became of them.
+        assert_eq!(me.damage.fights().iter().map(|f| me.damage.players[f.who].name.as_str()).collect::<Vec<_>>(), ["Rook1", "Pawn2"]);
+        assert_eq!(foe(&me, "Rook1"), (40, 0, false, false, false));
+        assert_eq!(foe(&me, "Pawn2"), (90, 30, false, false, true));
+        assert_eq!((me.damage.id.as_str(), me.damage.number, me.damage.other(), me.damage.exact), (me.id.as_str(), me.number, 15, false));
+        // Every hit with what it left and what the clock showed. What they have once down counts:
+        // it is left after a hit, and gone with the one that killed.
+        let hits: Vec<_> = me.damage.hits.iter().map(|h| (h.by, h.of, h.lost, h.left, h.clock.unwrap())).collect();
+        assert_eq!(hits[..3], [(Some(0), 2, 40, 80, 149_980), (Some(3), 0, 30, 100, 148_984), (None, 0, 15, 85, 120_000)]);
+        assert_eq!(hits[3..], [(Some(0), 3, 30, 115, 89_980), (Some(0), 3, 30, 85, 89_480), (Some(0), 3, 30, 55, 88_980), (Some(1), 3, 55, 0, 88_500)]);
+        assert!(me.damage.hits.is_sorted_by_key(|h| h.when) && me.damage.hits[1].when - me.damage.hits[0].when == 996);
+        // Where a hit landed isn't in a replay, and isn't made up.
+        assert!(me.damage.hits.iter().all(|h| h.limb.is_none() && h.with.is_empty() && h.far.is_none()));
+        let lobby: Vec<_> = me.damage.players.iter().enumerate().map(|(i, p)| (p.you, p.mate, me.damage.sums(i))).collect();
+        assert_eq!(lobby, [(true, true, [130, 45, 0]), (false, true, [55, 0, 1]), (false, false, [0, 40, 0]), (false, false, [30, 145, 0])]);
+        let birch = read(&file, &who("Birch", "")).unwrap();
+        assert_eq!((foe(&birch, "Pawn2"), birch.damage.other(), birch.damage.converted()), ((55, 0, true, false, true), 0, Some(100)));
+        assert!(birch.damage.fights()[0].out.headshot);
+        // From the other side it is the same damage; the player goes by the name they had there.
+        let pawn = read(&file, &who("Pawn2", "")).unwrap();
+        assert_eq!((foe(&pawn, "YOU"), foe(&pawn, "Birch")), ((30, 90, false, false, false), (0, 55, false, true, false)));
+        // A round without any of this has no fights but the kills, and is read all the same.
+        let bare = read(&a_round().file(), &who("nordwind", "")).unwrap().damage;
+        assert!(bare.hits.is_empty() && bare.fights().len() == 2 && bare.fights().iter().all(|f| f.out.killed));
+    }
+
+    #[test]
+    fn somebody_down_still_has_a_little_to_lose() {
+        let mut r = Made::new(3, [1, 2], [1, 3], [[4, 2, 1, 1500], [1, 1, 0, 400], [3, 2, 0, 900], [2, 2, 2, 800]]);
+        r.at(180_000);
+        for (who, full) in [(0, 110), (1, 110), (2, 100), (3, 125)] {
+            r.health(who, full);
+            r.gun(who, 31);
+            r.says(Made::id(who, -3), [0xCC, 0x18, 0x32, 0xC4], 0);
+        }
+        // The player puts both down. A team mate finishes one ten seconds later; the other gets up.
+        for (left, loaded, of) in [(150_000, 30, 3), (145_000, 29, 2)] {
+            r.at(left);
+            r.gun(0, loaded);
+            r.at(left - 20);
+            r.health(of, 0);
+        }
+        r.at(140_000);
+        r.row(1, &[(KILLS, 2)]);
+        r.row(3, &[(DEATHS, 3)]);
+        r.kill("Birch", "Pawn2", false);
+        let d = read(&r.file(), &who("nordwind", "")).unwrap().damage;
+        assert_eq!(d.hits.iter().map(|h| (h.by, h.of, h.lost, h.left)).collect::<Vec<_>>(), [(Some(0), 3, 125, 20), (Some(0), 2, 100, 20), (Some(1), 3, 20, 0)]);
+        assert_eq!(d.fights().iter().map(|f| (f.out.killed, f.died)).collect::<Vec<_>>(), [(false, true), (false, false)]);
+    }
+
+    #[test]
     fn a_file_that_isnt_a_whole_round_is_left_alone() {
         let file = a_round().file();
         assert_eq!(read(b"", &who("nordwind", "")), None);
@@ -748,8 +1055,15 @@ mod tests {
         let me = who("Nordwind", "");
         let mut reader = Reader::default();
         let nothing_told = |_: &str| false;
+        assert_eq!(reader.just_played(&dir, &me), None);
         save(first.join("a-R01.rec"), &a_round(), 400);
         assert_eq!(reader.look(&dir, &me, nothing_told), None);
+        // There is no folder for the match come back to yet, so this is the one being played.
+        std::fs::remove_dir(&second).unwrap();
+        let (r, ago) = reader.just_played(&dir, &me).unwrap();
+        assert_eq!((r.score, r.team, r.kills, r.deaths, r.assists), ([1, 3], 1, 6, 2, 1));
+        assert!((399..410).contains(&ago.as_secs()));
+        std::fs::create_dir_all(&second).unwrap();
         // The player left, came back (a second folder), and died in the round that won it.
         let mut last = Made::new(4, [1, 3], [1, 4], [[6, 2, 1, 1900], [1, 2, 0, 400], [3, 3, 0, 900], [3, 3, 2, 800]]);
         last.row(2, &[(KILLS, 4)]);
@@ -759,6 +1073,7 @@ mod tests {
         // Written this very moment: the game may not be done with it.
         assert_eq!(reader.look(&dir, &me, nothing_told), None);
         save(second.join("b-R01.rec"), &last, 5);
+        assert!(over(reader.just_played(&dir, &me).unwrap().0.score, [6, 3]), "the match is over");
         let m = reader.look(&dir, &me, nothing_told).unwrap();
         assert_eq!((m.score, m.kills, m.deaths, m.assists), ([4, 1], 6, 3, 1));
         assert_eq!((m.seen, m.survived, m.clutches, m.first_kills, m.best_round, m.headshots), (2, 1, 1, 1, 2, 1));
@@ -767,6 +1082,73 @@ mod tests {
         save(second.join("b-R01.rec"), &last, 900);
         assert_eq!(reader.look(&dir, &me, nothing_told), None);
         assert!(reader.newest(&dir, &me).is_some_and(|(was, ago)| was == m && ago.as_secs() >= 899));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_written_during_a_round_is_kept_as_it_grows() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("padloom-record-{}", std::process::id()));
+        let (tmp, saved, to) = (dir.join("tmp"), dir.join("saved"), dir.join("to"));
+        std::fs::create_dir_all(tmp.join("inner")).unwrap();
+        std::fs::create_dir_all(saved.join("Match-1")).unwrap();
+        let recording = std::thread::spawn({
+            let (tmp, saved, to) = (tmp.clone(), saved.clone(), to.clone());
+            move || record(&tmp, &saved, &to, 1, 1).unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let live = tmp.join("inner").join("round.tmp");
+        let mut f = std::fs::File::create(&live).unwrap();
+        for piece in [b"first ", b"second", b" third"] {
+            f.write_all(piece).unwrap();
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        // The game can take its file away whatever is reading it.
+        drop(f);
+        std::fs::remove_file(&live).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::write(saved.join("Match-1").join("a-R01.rec"), b"x").unwrap();
+        recording.join().unwrap();
+        assert_eq!(std::fs::read(to.join("001-round.tmp")).unwrap(), b"first second third");
+        let log = std::fs::read_to_string(to.join("log.txt")).unwrap();
+        assert!(log.contains("gone 001-round.tmp") && log.contains("saved 1") && log.ends_with("done\n"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_score_stands_from_round_to_round_and_goes_with_the_match() {
+        let dir = std::env::temp_dir().join(format!("padloom-standing-{}", std::process::id()));
+        let (first, second) = (dir.join("Match-2026-01-01_10-00-00-1"), dir.join("Match-2026-01-01_10-40-00-1"));
+        std::fs::create_dir_all(&first).unwrap();
+        let save = |path: PathBuf, score: [u32; 2], old: u64| {
+            std::fs::write(&path, Made::new(0, [0, 0], score, [[0; 4]; 4]).file()).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(old)).unwrap();
+        };
+        assert_eq!(standing(&dir), None);
+        // The one playing here is on the second team, so its number comes first.
+        save(first.join("a-R01.rec"), [1, 0], 300);
+        assert_eq!(standing(&dir), Some([0, 1]));
+        save(first.join("a-R02.rec"), [1, 1], 5);
+        assert_eq!(standing(&dir), Some([1, 1]));
+        // Still being written, and long gone: neither says how the match stands.
+        save(first.join("a-R02.rec"), [1, 1], 0);
+        assert_eq!(standing(&dir), None);
+        save(first.join("a-R02.rec"), [1, 1], 430);
+        assert_eq!(standing(&dir), None);
+        // A match that is won shows its score for a minute.
+        save(first.join("a-R03.rec"), [1, 4], 20);
+        assert_eq!(standing(&dir), Some([4, 1]));
+        save(first.join("a-R03.rec"), [1, 4], 70);
+        assert_eq!(standing(&dir), None);
+        // The newest match is the one that counts, and a file that is no replay is none.
+        std::fs::create_dir_all(&second).unwrap();
+        assert_eq!(standing(&dir), None);
+        save(second.join("b-R01.rec"), [0, 1], 10);
+        assert_eq!(standing(&dir), Some([1, 0]));
+        std::fs::write(second.join("b-R02.rec"), b"dissect").unwrap();
+        std::fs::File::options().write(true).open(second.join("b-R02.rec")).unwrap().set_modified(SystemTime::now() - Duration::from_secs(5)).unwrap();
+        assert_eq!(standing(&dir), None);
+        assert!(is_siege("Tom Clancy's Rainbow Six Siege") && !is_siege("Rocket League"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -75,6 +75,9 @@ static ON: AtomicU8 = AtomicU8::new(0);
 static LIVE: Mutex<Option<(Instant, Live)>> = Mutex::new(None);
 static SETUP: Mutex<Vec<(Game, Setup)>> = Mutex::new(Vec::new());
 static LISTENING: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+/// Siege's place in that set. It has no feed, but saves a replay as each round ends, and the
+/// score is in it: nothing has to be set up or switched on in the game's folder for that.
+const SIEGE: u8 = 1 << 7;
 static LEAGUE_RUNNING: AtomicBool = AtomicBool::new(false);
 static ROCKET_RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -114,7 +117,7 @@ pub fn clock() -> Option<crate::screenscore::Clock> {
 /// The same score written with the game's own teams and their colours, your side first:
 /// "🟧 T 4 – 7 CT 🟦".
 pub fn current_line() -> Option<String> {
-    live().map(|l| l.line)
+    live().map(|l| l.line).filter(|l| !l.is_empty())
 }
 
 /// The game's own clock, where the game gives one, while it is only a moment old.
@@ -140,6 +143,7 @@ fn put(live: Option<Live>) {
 #[derive(Clone, PartialEq, Debug)]
 struct Live {
     score: [u32; 2],
+    /// Empty from a game that doesn't say what its teams are called.
     line: String,
     /// The game's clock, from the games that send it.
     clock: Option<crate::screenscore::Clock>,
@@ -181,8 +185,10 @@ pub fn setup() -> (Vec<(Game, Setup)>, Option<String>) {
 
 /// Called every frame with the games switched on and the game that is running. Switching one on
 /// writes its settings file and starts listening; switching it off takes the file away again.
-pub fn sync(wanted: impl Fn(Game) -> bool, game: Option<&str>) {
-    let on = Game::ALL.into_iter().filter(|g| wanted(*g)).fold(0, |set, g| set | g.bit());
+/// `siege` is whether Siege is running and its score wanted.
+pub fn sync(wanted: impl Fn(Game) -> bool, siege: bool, game: Option<&str>) {
+    let feeds = Game::ALL.into_iter().filter(|g| wanted(*g)).fold(0, |set, g| set | g.bit());
+    let on = feeds | if siege { SIEGE } else { 0 };
     let running = game.and_then(Game::of).filter(|g| on & g.bit() != 0);
     LEAGUE_RUNNING.store(running == Some(Game::League), Ordering::Relaxed);
     ROCKET_RUNNING.store(running == Some(Game::RocketLeague), Ordering::Relaxed);
@@ -190,12 +196,20 @@ pub fn sync(wanted: impl Fn(Game) -> bool, game: Option<&str>) {
     if was == on {
         return;
     }
-    let _ = std::thread::Builder::new().name("padloom-live-score-setup".into()).spawn(set_up);
+    if (was ^ on) & !SIEGE != 0 {
+        let _ = std::thread::Builder::new().name("padloom-live-score-setup".into()).spawn(set_up);
+    }
     // What a game just switched off said last no longer counts.
     if was & !on != 0 {
         put(None);
     }
-    if on != 0 {
+    if siege {
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(|| {
+            let _ = std::thread::Builder::new().name("padloom-siege-score".into()).spawn(follow_siege);
+        });
+    }
+    if feeds != 0 {
         static START: std::sync::Once = std::sync::Once::new();
         START.call_once(|| {
             let _ = std::thread::Builder::new().name("padloom-live-score".into()).spawn(listen);
@@ -453,6 +467,28 @@ fn poll_league() {
             league_score(&v)
         }) {
             put(Some(score));
+        }
+    }
+}
+
+// ---- Rainbow Six Siege ----
+
+/// Reads the score from the replay Siege saves as each round ends.
+fn follow_siege() {
+    let mut given: Option<Instant> = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if ON.load(Ordering::Relaxed) & SIEGE == 0 {
+            given = None;
+            continue;
+        }
+        if let Some(score) = crate::replay::folder(true).and_then(|f| crate::replay::standing(&f)) {
+            put(Some(Live { score, line: String::new(), clock: None, training: false }));
+            given = Some(Instant::now());
+        } else if given.is_some_and(|at| at.elapsed() > Duration::from_secs(5)) {
+            // Not at once: there is no score to read for the moment a round is being written.
+            put(None);
+            given = None;
         }
     }
 }

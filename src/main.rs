@@ -7,6 +7,9 @@ mod amgp;
 mod battery;
 mod bundle;
 mod design;
+mod damage;
+mod fights;
+mod hitlog;
 mod discord;
 mod drivers;
 mod emulation;
@@ -212,6 +215,7 @@ fn main() -> eframe::Result<()> {
             .with_title("Padloom snapshot")
             // PADLOOM_SNAPSHOT_HEIGHT makes the window taller, to capture long pages.
             .with_inner_size([std::env::var("PADLOOM_SNAPSHOT_WIDTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1280.0), std::env::var("PADLOOM_SNAPSHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(800.0)])
+            .with_clamp_size_to_monitor_size(false)
             .with_position([-6000.0, 100.0])
             .with_active(false);
         let options = eframe::NativeOptions { viewport, ..Default::default() };
@@ -351,6 +355,17 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some(i) = args.iter().position(|a| a == "--record-siege") {
+        // Dev aid: copies what Siege writes during a round, until some rounds are saved:
+        // --record-siege TO ROUNDS HOURS. Shows nothing on screen.
+        let arg = |n: usize| args.get(i + n).and_then(|v| v.parse::<u64>().ok());
+        let to = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_default();
+        match replay::folder(false) {
+            Some(saved) => println!("{:?}", replay::record(&saved.with_file_name("DissectTmp"), &saved, &to, arg(2).unwrap_or(3) as usize, arg(3).unwrap_or(12))),
+            None => println!("no replays"),
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--replays") {
         // Dev aid: what Siege's replays say of matches: --replays FROM COUNT [NAME] [FOLDER].
         let arg = |n: usize| args.get(i + n).cloned().unwrap_or_default();
@@ -358,6 +373,39 @@ fn main() -> eframe::Result<()> {
         let who = model::Player { username: arg(3), ..Default::default() };
         if let Some(folder) = folder {
             replay::report(&folder, &who, arg(1).parse().unwrap_or(0), arg(2).parse().unwrap_or(3));
+        }
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--damage-report") {
+        // Dev aid: draws the damage report of a round: --damage-report OUT FOLDER ROUND [LOOK [SCALE]].
+        lang::set(storage::load_config().language);
+        // The folder is one of replays (a match's own) or of the logs `hitlog` reads; the round
+        // counts from the last one, 0; for LOOK see `fights::save`. PADLOOM_NOTE_SHOW shows it too.
+        let arg = |n: usize| args.get(i + n).cloned().unwrap_or_default();
+        let folder = std::path::PathBuf::from(arg(2));
+        let mut rounds = hitlog::all(&folder);
+        if rounds.is_empty() {
+            rounds = replay::damage_in(&folder);
+        }
+        let Some(picked) = rounds.len().checked_sub(1 + arg(3).parse::<usize>().unwrap_or(0)) else { return Ok(()) };
+        // Only the rounds of the same match go together.
+        let id = rounds[picked].id.clone();
+        let picked = picked - rounds.iter().take(picked).filter(|r| r.id != id).count();
+        rounds.retain(|r| r.id == id);
+        println!("{:?}\n{}", rounds[picked], fights::save(rounds.clone(), picked, &arg(4), arg(5).parse().unwrap_or(1.0), std::path::Path::new(&arg(1))));
+        // What everybody did in each round, to hold one source against the other.
+        for r in &rounds {
+            for (p, who) in r.players.iter().enumerate() {
+                println!("sums {} {} {:?} {:?} {}", r.id, r.number, who.operator, r.sums(p), who.you);
+            }
+        }
+        if std::env::var("PADLOOM_NOTE_SHOW").is_ok() {
+            // For real as well: the earlier rounds to look back at, and this one for six seconds.
+            fights::set(true);
+            let last = rounds.swap_remove(picked);
+            rounds.into_iter().for_each(fights::keep);
+            fights::put(last, std::time::Duration::from_secs(6));
+            std::thread::sleep(std::time::Duration::from_secs(8));
         }
         return Ok(());
     }

@@ -1745,11 +1745,13 @@ pub struct MatchCardCfg {
     pub boards: bool,
     /// What you are called in games, with commas between, to find your row of a scoreboard.
     pub names: String,
+    /// The damage between you and each enemy, after a round of Siege.
+    pub damage: bool,
 }
 
 impl Default for MatchCardCfg {
     fn default() -> Self {
-        Self { on: true, during: During::default(), boards: true, names: String::new() }
+        Self { on: true, during: During::default(), boards: true, names: String::new(), damage: true }
     }
 }
 

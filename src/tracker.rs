@@ -223,8 +223,30 @@ pub fn watch(cfg: &crate::model::TrackerCfg) {
     }
     if wanted && !WATCHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let _ = std::thread::Builder::new().name("padloom-siege".into()).spawn(follow);
-        let _ = std::thread::Builder::new().name("padloom-replays".into()).spawn(follow_replays);
+        follow_rounds();
     }
+}
+
+/// Starts reading the rounds Siege saves, the first time the card or the strip is wanted.
+pub fn follow_rounds() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let _ = std::thread::Builder::new().name("padloom-replays".into()).spawn(follow_replays);
+    });
+}
+
+/// How long after a round the next one begins, at the least: with operators to ban, and without.
+/// A damage report is gone by then, when nothing says more exactly that the next round is on.
+const NEXT_ROUND: [Duration; 2] = [Duration::from_secs(61), Duration::from_secs(38)];
+/// The game saves a round this long after it ended.
+const SAVED_AFTER: Duration = Duration::from_millis(10_500);
+/// How long the last round's damage report has before the match's card takes its place.
+const REPORT_FIRST: Duration = Duration::from_secs(12);
+
+/// How much longer a round's damage report may stay, that long after the game saved the round.
+fn report_stays(round: &crate::replay::Round, ago: Duration) -> Duration {
+    let quick = round.kind == 1 || crate::replay::over(round.score, round.rounds);
+    NEXT_ROUND[quick as usize].saturating_sub(SAVED_AFTER + ago)
 }
 
 fn told(id: &str) -> bool {
@@ -235,8 +257,9 @@ fn tell(id: &str) {
     TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(id.to_string());
 }
 
-/// Watches the replay Siege saves as each round ends, and shows the card as soon as a match's
-/// last one is there: everything on it is worked out here, nothing is asked of stats.cc.
+/// Watches the replay Siege saves as each round ends. A round that leaves the match going shows
+/// your figures so far as a strip, and a match's last one its card: everything on them is worked
+/// out here, nothing is asked of stats.cc.
 fn follow_replays() {
     // Reading a round is a moment's work, and it is done behind whatever the game is doing.
     unsafe {
@@ -244,13 +267,43 @@ fn follow_replays() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
     let mut reader = crate::replay::Reader::default();
+    // The round whose strip was the last one shown.
+    let mut shown: Option<(String, u32)> = None;
     loop {
         std::thread::sleep(Duration::from_millis(1000));
-        let who = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some((who, folder)) = who.and_then(|w| Some((w, crate::replay::folder(true)?))) else { continue };
-        if let Some(m) = reader.look(&folder, &who, told) {
+        let player = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let strip = crate::matches::want().is_some_and(|w| w.cfg.during != crate::model::During::Off);
+        let report = crate::fights::wanted();
+        if player.is_none() && !strip && !report {
+            continue;
+        }
+        let Some(folder) = crate::replay::folder(true) else { continue };
+        // With no name given, it is whoever plays on this PC.
+        let who = player.clone().unwrap_or_default();
+        let ended = player.and_then(|p| reader.look(&folder, &p, told));
+        let last = if strip || report { reader.just_played(&folder, &who) } else { None };
+        if let Some((round, ago)) = last.as_ref().filter(|_| report) {
+            // Again and again: only a round there was no report of yet changes anything.
+            crate::fights::put(round.damage.clone(), report_stays(round, *ago));
+            if let Some(before) = reader.earlier(&folder) {
+                crate::fights::keep(before.damage);
+            }
+        }
+        if let Some(m) = ended {
             tell(&m.id);
+            // The two are never up together: the round's damage first, then how the match went.
+            while crate::fights::up_for().is_some_and(|t| t < REPORT_FIRST) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            crate::fights::hide();
             crate::toast::card(played_card(&m, None, &Value::Null), CARD_STAYS);
+        } else if let Some((round, ago)) = last.filter(|(r, _)| strip && !crate::replay::over(r.score, r.rounds)) {
+            use crate::matches::News;
+            let figures = crate::matches::siege_strip(&round);
+            let this = Some((round.id, round.number));
+            let news = if shown != this && ago < Duration::from_secs(30) { News::Moment(figures) } else { News::Now(figures) };
+            shown = this;
+            crate::matches::tell("Rainbow Six Siege", news);
         }
     }
 }
@@ -683,7 +736,7 @@ pub fn length(started: &str, ended: &str) -> String {
 mod tests {
     #[test]
     fn a_match_read_from_its_replay_has_a_card_of_its_own() {
-        let m = crate::replay::Match { id: "a1".into(), map: 407193663917, kind: 2, score: [4, 2], kills: 9, deaths: 5, assists: 2, points: 4210, seen: 6, seen_kills: 9, headshots: 3, first_kills: 1, survived: 2, clutches: 1, best_round: 3 };
+        let m = crate::replay::Match { id: "a1".into(), map: 407193663917, kind: 2, score: [4, 2], kills: 9, deaths: 5, assists: 2, points: 4210, seen: 6, seen_kills: 9, headshots: 3, first_kills: 1, survived: 2, clutches: 1, best_round: 3, ..Default::default() };
         let card = super::played_card(&m, None, &serde_json::Value::Null);
         assert_eq!((card.outcome.as_str(), card.score.as_str(), card.map.as_str(), card.playlist.as_str()), ("WIN", "4 \u{2013} 2", "Club House", "Ranked"));
         let figures: Vec<&str> = card.figures.iter().map(|f| f.1.as_str()).collect();

@@ -92,9 +92,10 @@ fn game_menu(ui: &mut egui::Ui, list: &[String], open: &[String], chosen: &mut O
 fn example(d: &DiscordCfg, game: Option<&str>, profile: &str) -> Option<Activity> {
     let s = d.of(game);
     let feed = game.and_then(crate::livescore::Game::of).filter(|_| s.live_score);
+    let siege = game.is_some_and(crate::replay::is_siege);
     let places = game.and_then(|g| ScoreAreas::for_game(&d.score_areas, g)).map(|a| a.places()).unwrap_or_default();
     let clock = feed.is_some_and(|f| f.has_clock()) || places.iter().any(|p| p.clock.is_set());
-    let score = (feed.is_some() || !places.is_empty()).then_some([3, 1]);
+    let score = (feed.is_some() || siege || !places.is_empty()).then_some([3, 1]);
     let vars = Vars { game, score, score_line: feed.map(|f| crate::livescore::example(f, [3, 1])), clock: clock.then_some(crate::screenscore::Clock { secs: 252, overtime: false }), profile };
     discord::example(s, &vars).map(|x| x.1)
 }
@@ -177,12 +178,29 @@ fn game_rows(ui: &mut egui::Ui, s: &mut StatusCfg, areas: &mut Vec<ScoreAreas>, 
         }
         return;
     }
+    // Siege says how every round ended, so its score needs no picture either. Only its clock is
+    // nowhere but on the screen.
+    let siege = crate::replay::is_siege(game);
+    if siege {
+        let mut say = |text: String| ui.add(egui::Label::new(rt(text).size(11.5).color(pal().faint)).wrap());
+        say("Siege gives Padloom its score itself: it saves a replay as each round ends, and the score is read from that. It shows once the first round is over. Match Replay has to be on in Siege's settings.".into());
+        if let Some(s) = crate::livescore::current().filter(|_| open) {
+            say(tf!("Score from the game now: {} to {}", s[0], s[1]));
+        }
+    }
     ui.add_space(6.0);
     for (name, about, colour) in [("Your team's colour", "A square of it shows beside your number", &mut s.my_colour), ("Their team's colour", "The same, beside their score", &mut s.their_colour)] {
         setting_row(ui, name, about, |ui| segmented(ui, colour, &crate::model::TeamColour::ALL));
     }
+    if siege {
+        toggle_row(ui, "Show the game's clock", "The time on the game's own clock beside the score. Siege doesn't give Padloom its clock, so this alone needs a picture of the game", &mut s.show_game_clock);
+        if s.show_game_clock {
+            screen_score_rows(ui, areas, game, true, open, snapshot);
+        }
+        return;
+    }
     toggle_row(ui, "Show the game's clock", "The time on the game's own clock beside the score, and whether it is overtime. Read off the screen: draw a box round the clock below", &mut s.show_game_clock);
-    screen_score_rows(ui, areas, game, open, snapshot);
+    screen_score_rows(ui, areas, game, false, open, snapshot);
 }
 
 /// A status of one's own making: its kind, its lines, its pictures and its buttons.
@@ -283,7 +301,7 @@ fn every_secs(text: &str) -> Option<f64> {
 
 /// Reading a game's score off the screen: a picture of the game to draw the two areas on, and
 /// what Padloom reads in them. `open` is whether it is the game running.
-fn screen_score_rows(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, open: bool, snapshot: bool) {
+fn screen_score_rows(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, clock_only: bool, open: bool, snapshot: bool) {
     use crate::model::{Area, ScorePlace};
     use crate::screenscore;
     // Dev aid, for a test picture of the page: a picture file stands in for the one taken of
@@ -314,8 +332,8 @@ fn screen_score_rows(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, o
         ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
     };
     ui.add_space(6.0);
-    ui.label(rt("Read the score off the screen").color(pal().text));
-    note(ui, "Show Padloom where the game puts each team's number, and its clock if you want that too, and it reads them there while the game is in front. It only looks at those spots of the screen: the game isn't touched, and nothing is saved or sent.".into(), pal().faint);
+    ui.label(rt(if clock_only { "Read the clock off the screen" } else { "Read the score off the screen" }).color(pal().text));
+    note(ui, if clock_only { "Show Padloom where the game puts its clock, and it reads it there while the game is in front. It only looks at that spot of the screen: the game isn't touched, and nothing is saved or sent." } else { "Show Padloom where the game puts each team's number, and its clock if you want that too, and it reads them there while the game is in front. It only looks at those spots of the screen: the game isn't touched, and nothing is saved or sent." }.into(), pal().faint);
     if let Some(why) = screenscore::trouble() {
         note(ui, why, pal().danger);
     }
@@ -328,14 +346,21 @@ fn screen_score_rows(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, o
             PICK.lock().unwrap_or_else(|e| e.into_inner()).asked = Some(game.to_string());
         }
         // Wrapped: a line wider than the window would push the picture past its edge.
-        note(ui, "Click, switch to the game, and have the score showing. The picture is of the game alone, whatever else is open over it.".into(), pal().faint);
+        note(ui, if clock_only { "Click, switch to the game, and have the clock showing. The picture is of the game alone, whatever else is open over it." } else { "Click, switch to the game, and have the score showing. The picture is of the game alone, whatever else is open over it." }.into(), pal().faint);
     });
     if left.is_some() {
         ui.ctx().request_repaint_after(Duration::from_millis(200));
     }
     // The picture comes before the rows that only show once a game's boxes are drawn, so a box
     // being drawn never moves the picture under the mouse.
-    score_picture(ui, all, game, snapshot);
+    score_picture(ui, all, game, clock_only, snapshot);
+    if clock_only {
+        if let Some(c) = screenscore::current_clock().filter(|_| open) {
+            let g = game;
+            note(ui, tf!("Reading from {g} now: the clock says {}.", c.text()), pal().teal);
+        }
+        return;
+    }
     if let Some(a) = all.iter_mut().find(|a| a.game == game && a.reads_score()) {
         screen_score_timing(ui, a, open);
     }
@@ -377,7 +402,7 @@ fn screen_score_timing(ui: &mut egui::Ui, a: &mut ScoreAreas, open: bool) {
 }
 
 /// Which of the game's places is being drawn, and the buttons to add one and take one away.
-fn score_places(ui: &mut egui::Ui, places: &mut Vec<crate::model::ScorePlace>, pick: &mut Pick) {
+fn score_places(ui: &mut egui::Ui, places: &mut Vec<crate::model::ScorePlace>, pick: &mut Pick, clock_only: bool) {
     let names: Vec<String> = (1..=places.len()).map(|n| tf!("Place {}", n)).collect();
     let options: Vec<(usize, &str)> = names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect();
     ui.horizontal_wrapped(|ui| {
@@ -394,6 +419,9 @@ fn score_places(ui: &mut egui::Ui, places: &mut Vec<crate::model::ScorePlace>, p
             pick.place = pick.place.min(places.len() - 1);
         }
     });
+    if clock_only {
+        return;
+    }
     let about = if places.len() > 1 {
         "Padloom looks at the places in order and uses the first where it finds both numbers. Take the picture while the score shows in the place you are drawing."
     } else {
@@ -404,9 +432,10 @@ fn score_places(ui: &mut egui::Ui, places: &mut Vec<crate::model::ScorePlace>, p
 
 /// A game's boxes already drawn, on a blank screen: a picture of a game lasts only as long as Padloom
 /// runs, and without this the page would look as if nothing had been kept.
-fn saved_places(ui: &mut egui::Ui, all: &mut [ScoreAreas], game: &str) {
+fn saved_places(ui: &mut egui::Ui, all: &mut [ScoreAreas], game: &str, clock_only: bool) {
     use crate::model::Area;
-    let Some(saved) = all.iter_mut().find(|a| a.game == game && a.any_set()) else { return };
+    let shown = |k: usize| k == 2 || !clock_only;
+    let Some(saved) = all.iter_mut().find(|a| a.game == game && a.places().iter().any(|p| (0..3).any(|k| shown(k) && p.boxes()[k].is_set()))) else { return };
     let note = |ui: &mut egui::Ui, text: &str, col: egui::Color32| {
         ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
     };
@@ -425,10 +454,10 @@ fn saved_places(ui: &mut egui::Ui, all: &mut [ScoreAreas], game: &str) {
     p.rect(rect.shrink(0.5), Rounding::same(6.0), pal().inset, Stroke::new(1.0_f32, pal().border));
     for (n, place) in places.iter().enumerate() {
         let on_screen = |a: Area| egui::Rect::from_min_size(rect.min + vec2(a.x * rect.width(), a.y * rect.height()), vec2(a.w * rect.width(), a.h * rect.height()));
-        for (k, area) in place.boxes().into_iter().enumerate().filter(|(_, a)| a.is_set()) {
+        for (k, area) in place.boxes().into_iter().enumerate().filter(|(k, a)| shown(*k) && a.is_set()) {
             p.rect(on_screen(area), Rounding::same(2.0), kinds[k].1.gamma_multiply(0.25), Stroke::new(1.5_f32, kinds[k].1));
         }
-        if let (true, Some(first)) = (places.len() > 1, place.boxes().into_iter().find(Area::is_set)) {
+        if let (true, Some(first)) = (places.len() > 1, place.boxes().into_iter().enumerate().find(|(k, a)| shown(*k) && a.is_set()).map(|b| b.1)) {
             let r = on_screen(first);
             // Under the box, or over it where there is no room under.
             let (spot, side) = if r.bottom() + 16.0 < rect.bottom() { (r.left_bottom() + vec2(0.0, 2.0), egui::Align2::LEFT_TOP) } else { (r.left_top() - vec2(0.0, 2.0), egui::Align2::LEFT_BOTTOM) };
@@ -439,7 +468,7 @@ fn saved_places(ui: &mut egui::Ui, all: &mut [ScoreAreas], game: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(14.0, 4.0);
         for (k, (kind, col)) in kinds.into_iter().enumerate() {
-            if places.iter().any(|p| p.boxes()[k].is_set()) {
+            if shown(k) && places.iter().any(|p| p.boxes()[k].is_set()) {
                 ui.label(rt(kind).size(12.0).color(col));
             }
         }
@@ -450,7 +479,7 @@ fn saved_places(ui: &mut egui::Ui, all: &mut [ScoreAreas], game: &str) {
 }
 
 /// The picture of the game and the boxes drawn on it.
-fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snapshot: bool) {
+fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, clock_only: bool, snapshot: bool) {
     use crate::model::Area;
     use crate::screenscore;
     let note = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
@@ -468,7 +497,7 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
                 };
                 note(ui, text, pal().danger);
             }
-            return saved_places(ui, all, game);
+            return saved_places(ui, all, game, clock_only);
         }
     };
     if pick.tex.as_ref().is_none_or(|t| t.0 != still.id) {
@@ -484,13 +513,20 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
     ui.add_space(10.0);
     ui.label(rt(tf!("{game}: show Padloom where each one is")).color(pal().text));
     ui.add_space(4.0);
+    let shown = |k: usize| k == 2 || !clock_only;
     let mut places = own.places();
     pick.place = pick.place.min(places.len() - 1);
-    score_places(ui, &mut places, &mut pick);
+    score_places(ui, &mut places, &mut pick, clock_only);
+    if clock_only {
+        pick.which = 2;
+    }
     if places != own.places() {
         own.set_places(&places);
     }
-    let areas = places[pick.place].boxes();
+    let mut areas = places[pick.place].boxes();
+    for k in (0..3).filter(|k| !shown(*k)) {
+        areas[k] = Area::default();
+    }
     let read = if !areas.iter().any(|a| a.is_set()) || pick.from.is_some() {
         None
     } else if snapshot {
@@ -501,7 +537,7 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
     };
     let kinds = [("Your score", pal().teal), ("Their score", pal().face_y), ("Game clock", pal().accent)];
     ui.add_space(8.0);
-    note(ui, "Pick one, then drag a box round it in the picture. Each one shows what is in its box and what Padloom reads there.".into(), pal().faint);
+    note(ui, if clock_only { "Drag a box round the clock in the picture. What is in the box, and what Padloom reads there, shows here." } else { "Pick one, then drag a box round it in the picture. Each one shows what is in its box and what Padloom reads there." }.into(), pal().faint);
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -509,7 +545,7 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
         let room = ui.available_width();
         let third = ((room - 16.0) / 3.0).floor();
         let wide = if third >= 240.0 { third } else { ((room - 8.0) / 2.0).floor() }.clamp(190.0, 300.0);
-        for (k, (name, col)) in kinds.into_iter().enumerate() {
+        for (k, (name, col)) in kinds.into_iter().enumerate().filter(|(k, _)| shown(*k)) {
             let on = pick.which == k;
             let (rect, resp) = ui.allocate_exact_size(vec2(wide, 88.0), egui::Sense::click());
             let p = ui.painter_at(rect);
@@ -526,7 +562,7 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
             }
             let value = read.map(|r| if k < 2 { r.score[k].map(|n| n.to_string()) } else { r.clock.map(|c| c.text()) });
             let (big, small, big_col) = match (a.is_set(), value) {
-                (false, _) => ("\u{2013}".to_string(), if k == 2 { "Not needed: no box yet" } else { "No box yet" }, pal().faint),
+                (false, _) => ("\u{2013}".to_string(), if k == 2 && !clock_only { "Not needed: no box yet" } else { "No box yet" }, pal().faint),
                 (true, None) => ("\u{2026}".to_string(), "Reading", pal().faint),
                 (true, Some(Some(v))) => (v, "Padloom reads this", pal().text),
                 (true, Some(None)) => ("?".to_string(), if k == 2 { "No clock found in the box" } else { "No number found in the box" }, pal().danger),
@@ -543,8 +579,8 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
     // What to make of the reading is said under the picture: it comes and goes as a box is drawn.
     let mut verdict = None;
     if let Some(r) = read {
-        let scores = areas[0].is_set() && areas[1].is_set();
-        if scores && r.score.iter().all(|n| n.is_some()) && (!areas[2].is_set() || r.clock.is_some()) {
+        let scores = clock_only || (areas[0].is_set() && areas[1].is_set() && r.score.iter().all(|n| n.is_some()));
+        if scores && (!areas[2].is_set() || r.clock.is_some()) {
             verdict = Some(("If those are what the picture shows, you're done.", pal().teal));
         } else if areas.iter().zip([r.score[0].is_some(), r.score[1].is_some(), r.clock.is_some()]).any(|(a, got)| a.is_set() && !got) {
             verdict = Some(("Where nothing is found, draw the box again with a little room all round and nothing else inside it. Some scoreboards' lettering Windows cannot read at all.", pal().face_y));
@@ -566,7 +602,9 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
         }
     });
     note(ui, "Scroll over the picture to zoom in and out. Hold the right mouse button to move it.".into(), pal().faint);
-    note(ui, "Keep each box inside the number's own panel. If the clock grows into the score in overtime, keep that side of the score's box close to the digit: what the edge of a box cuts through is left out. If the picture is black, set the game to borderless or windowed and take it again.".into(), pal().faint);
+    if !clock_only {
+        note(ui, "Keep each box inside the number's own panel. If the clock grows into the score in overtime, keep that side of the score's box close to the digit: what the edge of a box cuts through is left out. If the picture is black, set the game to borderless or windowed and take it again.".into(), pal().faint);
+    }
     ui.add_space(4.0);
     // The whole picture, as wide as the page. The wheel zooms on the spot under the mouse, and
     // the right button moves the picture about; the left one draws.
@@ -616,7 +654,7 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
         let on_page = |area: Area| egui::Rect::from_min_size(rect.min + vec2((area.x - corner[0]) * zoom * rect.width(), (area.y - corner[1]) * zoom * rect.height()), vec2(area.w * zoom * rect.width(), area.h * zoom * rect.height()));
         // The other places stand faintly behind, so two are not drawn over the same spot unawares.
         for (n, place) in places.iter().enumerate().filter(|(n, _)| *n != pick.place) {
-            for (k, area) in place.boxes().into_iter().filter(Area::is_set).enumerate() {
+            for (k, area) in place.boxes().into_iter().enumerate().filter(|(k, a)| shown(*k) && a.is_set()).map(|b| b.1).enumerate() {
                 let (r, col) = (on_page(area), egui::Color32::from_white_alpha(120));
                 p.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0_f32, col));
                 if k == 0 {
@@ -625,7 +663,7 @@ fn score_picture(ui: &mut egui::Ui, all: &mut Vec<ScoreAreas>, game: &str, snaps
             }
         }
         for (k, (area, name)) in places[pick.place].boxes().into_iter().zip(["You", "Them", "Clock"]).enumerate() {
-            if area.is_set() {
+            if shown(k) && area.is_set() {
                 let col = kinds[k].1;
                 let r = on_page(area);
                 p.rect_stroke(r, Rounding::same(2.0), Stroke::new(if pick.which == k { 2.5_f32 } else { 1.5 }, col));
@@ -781,9 +819,11 @@ impl App {
         let (card, d) = (cfg.match_card.on, &cfg.discord);
         let game = if d.enabled || card { crate::platform::running_game() } else { None };
         // The game's own score, where it gives one, comes before the one read off the screen.
-        crate::livescore::sync(|g| (d.enabled || card) && d.of(Some(g.name())).live_score, game.as_deref());
-        // Siege's card has its score from the match's replays.
-        let wanted = (d.enabled && d.of(game.as_deref()).show_score) || (card && !game.as_deref().is_some_and(|g| g.to_lowercase().contains("rainbow six")));
+        // Siege's comes from the replays it saves, and its card is made from them by itself.
+        let siege = game.as_deref().is_some_and(crate::replay::is_siege);
+        let shown = d.enabled && d.of(game.as_deref()).show_score;
+        crate::livescore::sync(|g| (d.enabled || card) && d.of(Some(g.name())).live_score, siege && shown, game.as_deref());
+        let wanted = shown || (card && !siege);
         crate::screenscore::sync(game.as_deref().filter(|_| wanted).and_then(|g| ScoreAreas::for_game(&d.score_areas, g)));
         let score = crate::livescore::score();
         // The clock moves every second and Discord takes only so many changes: the one shown
@@ -802,12 +842,13 @@ impl App {
             ui.label(rt("What shows under your name on Discord while Padloom runs: the game you are playing and its score, or a status you make yourself.").size(12.0).color(pal().muted));
             ui.add_space(8.0);
             // Dev aid: a snapshot shows made-up settings (PADLOOM_SNAPSHOT_DISCORD=own for a status
-            // of one's own; PADLOOM_SNAPSHOT_GAME= the game chosen, or none), never the real ones.
+            // of one's own, =clock with the game's clock on; PADLOOM_SNAPSHOT_GAME= the game chosen, or none), never the real ones.
             let mut demo = DiscordCfg { enabled: true, start: StatusCfg { app_id: "1234567890123456789".into(), ..Default::default() }, ..Default::default() };
             if std::env::var("PADLOOM_SNAPSHOT_DISCORD").is_ok_and(|v| v == "own") {
                 demo.start.mode = PresenceMode::Custom;
                 demo.start.custom = crate::model::CustomPresence { kind: ActivityKind::Competing, details: "Ranked in {game}".into(), state: "Score {score}".into(), large_image: "https://example.com/me.png".into(), large_text: "Diamond II".into(), small_image: "https://example.com/rank.png".into(), buttons: [crate::model::PresenceButton { label: "Watch me live".into(), url: "https://twitch.tv/example".into() }, crate::model::PresenceButton { label: "My clips".into(), url: "https://youtube.com/@example".into() }], ..Default::default() };
             }
+            demo.start.show_game_clock = std::env::var("PADLOOM_SNAPSHOT_DISCORD").is_ok_and(|v| v == "clock");
             let snapshot = self.snapshot.is_some();
             let list = self.games_listed(&cfg.discord);
             let d = if snapshot { &mut demo } else { &mut cfg.discord };
@@ -1039,6 +1080,26 @@ mod tests {
     }
 
     #[test]
+    fn siege_needs_a_picture_for_its_clock_alone() {
+        let spot = crate::model::Area { x: 0.1, y: 0.1, w: 0.1, h: 0.1 };
+        let siege = "Tom Clancy's Rainbow Six Siege";
+        let drawn = || vec![ScoreAreas { game: siege.into(), mine: spot, theirs: spot, clock: spot, ..Default::default() }];
+        let page = |clock: bool, mut areas: Vec<ScoreAreas>| words(|ui| game_rows(ui, &mut StatusCfg { show_game_clock: clock, ..Default::default() }, &mut areas, siege, false, true));
+        let text = page(false, drawn());
+        assert!(text.contains("Siege gives Padloom its score itself") && text.contains("Your team's colour") && text.contains("Show the game's clock"), "{text}");
+        for of_the_picture in ["Take a picture", "off the screen", "Your saved places", "Watch the score"] {
+            assert!(!text.contains(of_the_picture), "{of_the_picture}: {text}");
+        }
+        let text = page(true, drawn());
+        assert!(text.contains("Take a picture") && text.contains("Read the clock off the screen") && text.contains("Your saved places") && text.contains("Game clock"), "{text}");
+        for of_the_score in ["Read the score off the screen", "Your score", "Their score", "score boxes", "Watch the score"] {
+            assert!(!text.contains(of_the_score), "{of_the_score}: {text}");
+        }
+        // Score boxes from before are no clock.
+        assert!(!page(true, vec![ScoreAreas { game: siege.into(), mine: spot, theirs: spot, ..Default::default() }]).contains("Your saved places"));
+    }
+
+    #[test]
     fn an_example_shows_a_score_only_where_there_would_be_one() {
         let spot = crate::model::Area { x: 0.1, y: 0.1, w: 0.1, h: 0.1 };
         let mut d = DiscordCfg::default();
@@ -1049,6 +1110,8 @@ mod tests {
         assert_eq!(line("Counter-Strike 2").as_deref(), Some("\u{1F7E6} CT 3 \u{2013} 1 T \u{1F7E7}"));
         assert_eq!(line("Hades").as_deref(), Some("Score: 3 \u{2013} 1 \u{00B7} 4:12"));
         assert_eq!(line("Rust"), None);
+        // Siege's comes with every round it saves, with nothing drawn.
+        assert_eq!(line("Tom Clancy's Rainbow Six Siege").as_deref(), Some("Score: 3 \u{2013} 1"));
         assert_eq!(example(&d, None, ""), None, "nothing shows outside games until that is asked for");
     }
 

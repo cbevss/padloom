@@ -30,7 +30,7 @@ mod controller_options;
 mod overclock;
 mod chords;
 mod chrome;
-mod lettering;
+pub(crate) mod lettering;
 mod marks;
 mod theme;
 mod transfer;

@@ -195,11 +195,6 @@ pub fn running_game() -> Option<String> {
     running_games().into_iter().next().map(|g| g.0)
 }
 
-/// Where the running game's program is, if there is one.
-pub fn running_game_path() -> Option<String> {
-    running_games().into_iter().next().map(|g| g.1)
-}
-
 /// What the game whose program this is would be called while it runs.
 pub fn name_of_game(path: &str) -> Option<String> {
     game_from_path(path).map(|g| game_title(path).unwrap_or(g))

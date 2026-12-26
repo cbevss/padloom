@@ -519,6 +519,8 @@ impl App {
                 ui.add_space(12.0);
                 match_card_settings(ui, &mut cfg.match_card, &mut cfg.discord);
                 ui.add_space(12.0);
+                damage_report_settings(ui, &mut cfg.match_card);
+                ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let s = &mut cfg.stream;
@@ -679,6 +681,13 @@ mod tests {
 }
 
 /// The card after a match, for every game but Siege, whose own is in the Tracker tab.
+fn damage_report_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        toggle_row(ui, "Damage report", "In Rainbow Six Siege: who you hurt and who hurt you, from the end of each round until the next one starts. Match Replay has to be on in the game's settings.", &mut m.damage);
+    });
+}
+
 fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, discord: &mut crate::model::DiscordCfg) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -686,7 +695,7 @@ fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, discord: &mut cr
         if !m.on {
             return;
         }
-        setting_row(ui, "During the match", "A small strip with your stats so far: in Rocket League your goals, shots, and how many of them went in", |ui| {
+        setting_row(ui, "During the match", "A small strip with your stats so far: in Rocket League your goals, shots, and how many of them went in, in Siege your kills, deaths and assists as of the last round", |ui| {
             segmented(ui, &mut m.during, &[(During::Always, "Always"), (During::Moments, "After goals and rounds"), (During::Off, "Off")]);
         });
         let mut asked = discord.asks_games();
