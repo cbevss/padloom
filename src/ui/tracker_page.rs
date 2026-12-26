@@ -792,16 +792,11 @@ impl App {
             self.tracker.here.open_match = open;
         }
 
-        if self.tracker.preview {
-            match &matches {
-                Answer::Ready(list) => {
-                    self.tracker.preview = false;
-                    if list[0].is_object() {
-                        tracker::show_card(config, &list[0]);
-                    }
-                }
-                Answer::Problem(_) => self.tracker.preview = false,
-                Answer::Loading => {}
+        if self.tracker.preview && !matches!(matches, Answer::Loading) {
+            self.tracker.preview = false;
+            let listed = if let Answer::Ready(list) = &matches { Some(list.clone()) } else { None };
+            if let Some(me) = cfg.tracker.me() {
+                tracker::show_last(me, tracker::kept("/config"), listed);
             }
         }
     }
@@ -879,7 +874,7 @@ impl App {
                     let room = (ui.available_width() - 230.0).max(160.0);
                     ui.allocate_ui_with_layout(vec2(room, 10.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(room);
-                        note(ui, "While Siege is running, Padloom asks stats.cc every few minutes and puts your result, rank points and report in the corner of the screen when a match is in, a minute or two after it ends. It never takes the mouse or the keyboard.", muted());
+                        note(ui, "As soon as a match ends, Padloom puts your result, K/D and the rest of your report in the corner of the screen. It works them out itself from the replay Siege saves after each round, so Match Replay has to be on in Siege's settings. Your rank points follow once stats.cc has them. Without a replay the whole card comes from stats.cc, a few minutes after the match. It never takes the mouse or the keyboard.", muted());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         toggle(ui, &mut cfg.tracker.card);

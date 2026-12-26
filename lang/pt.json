@@ -1755,7 +1755,7 @@
 "{} clutches vencidos",
 "Com dados do stats.cc",
 "Card após cada partida",
-"Enquanto o Siege está aberto, o Padloom consulta o stats.cc a cada poucos minutos e, quando uma partida chega, um ou dois minutos depois de acabar, mostra seu resultado, seus pontos de rank e seu relatório no canto da tela. Ele nunca toma o mouse nem o teclado.",
+"Assim que uma partida termina, o Padloom mostra seu resultado, K/D e o resto do seu relatório no canto da tela. Ele mesmo calcula tudo a partir do replay que o Siege salva após cada rodada, então o Match Replay precisa estar ativado nas configurações do Siege. Seus pontos de ranque chegam quando o stats.cc os tiver. Sem replay, o card inteiro vem do stats.cc, alguns minutos após a partida. Ele nunca toma o mouse nem o teclado.",
 "Mostrar a última agora",
 "Seu time",
 "Time deles",
@@ -2300,5 +2300,9 @@
 "Lendo de {g} agora, no local {}: você {}, eles {}.",
 "Seus locais salvos",
 "Ficam guardados neste PC, mesmo depois de reiniciar ou atualizar, e são lidos sempre que o jogo está em primeiro plano. Para mudá-los, tire uma imagem do jogo.",
-"Falta uma das duas caixas do placar, então não há placar para ler. Tire uma imagem e desenhe-a."
+"Falta uma das duas caixas do placar, então não há placar para ler. Tire uma imagem e desenhe-a.",
+"{}: acompanhar o placar",
+"Ao vivo",
+"De tempos em tempos",
+"Ao vivo, o placar é acompanhado o tempo todo, então o Discord recebe uma mudança em poucos segundos. De tempos em tempos, o Padloom só olha de vez em quando"
 ]

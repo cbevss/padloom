@@ -365,8 +365,9 @@ pub mod tests {
     pub const H: usize = 180;
 
     pub fn scratch(name: &str) -> PathBuf {
-        // Written over each time, so nothing piles up. No two tests use the same name.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("clip-tests");
+        // Written over each time, so nothing piles up. No two tests use the same name. Not under
+        // the project: security software guards videos in Documents from programs it doesn't know.
+        let dir = std::env::temp_dir().join("padloom-clip-tests");
         let _ = std::fs::create_dir_all(&dir);
         dir.join(name)
     }

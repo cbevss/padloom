@@ -233,6 +233,11 @@ fn cfg_dir(game: Game) -> Option<PathBuf> {
         Game::Dota2 => (570, &["game", "dota", "cfg", "gamestate_integration"]),
         Game::RocketLeague => return rocket_cfg_dir(),
     };
+    Some(sub.iter().fold(steam_game_folder(app)?, |p, s| p.join(s)))
+}
+
+/// The folder Steam has a game installed in, by the number it knows the game by.
+pub fn steam_game_folder(app: u32) -> Option<PathBuf> {
     let root = steam_root()?;
     let mut libs = vec![root.clone()];
     if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
@@ -241,8 +246,7 @@ fn cfg_dir(game: Game) -> Option<PathBuf> {
     libs.iter().find_map(|lib| {
         let apps = lib.join("steamapps");
         let dir = acf_value(&std::fs::read_to_string(apps.join(format!("appmanifest_{app}.acf"))).ok()?, "installdir")?;
-        let game_dir = apps.join("common").join(dir);
-        game_dir.is_dir().then(|| sub.iter().fold(game_dir, |p, s| p.join(s)))
+        Some(apps.join("common").join(dir)).filter(|d| d.is_dir())
     })
 }
 

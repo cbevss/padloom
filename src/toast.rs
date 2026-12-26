@@ -281,7 +281,8 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
     let (w, pad, bar, head) = (px(452.0), px(18.0), px(4.0), px(86.0));
     let rows = card.figures.chunks(5).count() as i32;
     let tags_h = if card.tags.is_empty() { 0 } else { px(30.0) };
-    let h = head + px(8.0) + rows * px(50.0) + tags_h + px(32.0);
+    let credit_h = if card.credit.is_empty() { px(6.0) } else { px(32.0) };
+    let h = head + px(8.0) + rows * px(50.0) + tags_h + credit_h;
     let mix = |a: [u8; 3], b: [u8; 3], t: f32| [0, 1, 2].map(|k| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t) as u8);
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -314,6 +315,10 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
             SetBkMode(dc, 1);
             // Writes words at a place, or only measures them; says how wide they are.
             let words = |text: &str, size: f32, strong: bool, colour: [u8; 3], left: i32, top: i32, right: i32, flags: u32, draw: bool| -> i32 {
+                // Windows breaks on being handed no words at all: a match without a rank has some.
+                if text.is_empty() {
+                    return 0;
+                }
                 let wide: Vec<u16> = text.encode_utf16().collect();
                 let face: Vec<u16> = if strong { "Segoe UI Semibold\0" } else { "Segoe UI\0" }.encode_utf16().collect();
                 let font = CreateFontW(-px(size), 0, 0, 0, if strong { 600 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());

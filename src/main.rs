@@ -48,6 +48,7 @@ mod pictures;
 mod platform;
 mod presets;
 mod recorder;
+mod replay;
 mod report;
 mod storage;
 mod switches;
@@ -291,12 +292,69 @@ fn main() -> eframe::Result<()> {
         println!("readings in {seen} of 20 looks");
         return Ok(());
     }
+    if let Some(i) = args.iter().position(|a| a == "--watch-score") {
+        // Dev aid: reads the score off the running game for some seconds with the boxes saved for
+        // it, and says each change as it is seen: --watch-score SECONDS [live]. Only looks.
+        let saved = std::env::var_os("APPDATA").and_then(|d| std::fs::read(std::path::Path::new(&d).join("Padloom").join("config.json")).ok());
+        let cfg: model::Config = saved.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let game = platform::running_game().unwrap_or_default();
+        let mut areas = model::ScoreAreas::for_game(&cfg.discord.score_areas, &game);
+        if let Some(a) = &mut areas {
+            a.live = args.iter().any(|a| a == "live");
+        }
+        println!("{game}: {} boxes set", if areas.is_some() { "has its" } else { "no" });
+        let (began, mut was, mut in_front) = (Instant::now(), None, 0);
+        while began.elapsed().as_secs_f32() < args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(20.0) {
+            screenscore::sync(areas.clone());
+            let now = (screenscore::current(), screenscore::current_place(), screenscore::current_clock().map(|c| c.text()));
+            in_front += platform::foreground_is_game() as u32;
+            if Some(&now) != was.as_ref() {
+                println!("{:.1} s  {now:?}", began.elapsed().as_secs_f32());
+                was = Some(now);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("the game was in front {in_front} times of {}", (began.elapsed().as_millis() / 100).max(1));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--watch-match") {
+        // Dev aid: waits for the match being played to end, up to some seconds, and says what its
+        // card would and when: --watch-match SECONDS [NAME]. Shows nothing on screen.
+        let who = model::Player { username: args.get(i + 2).cloned().unwrap_or_default(), ..Default::default() };
+        let (began, mut reader) = (Instant::now(), replay::Reader::default());
+        while began.elapsed().as_secs() < args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(600) {
+            if let Some(m) = replay::folder(true).and_then(|f| reader.look(&f, &who, |_| false)) {
+                println!("{:?} {m:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--replays") {
+        // Dev aid: what Siege's replays say of matches: --replays FROM COUNT [NAME] [FOLDER].
+        let arg = |n: usize| args.get(i + n).cloned().unwrap_or_default();
+        let folder = if arg(4).is_empty() { replay::folder(false) } else { Some(arg(4).into()) };
+        let who = model::Player { username: arg(3), ..Default::default() };
+        if let Some(folder) = folder {
+            replay::report(&folder, &who, arg(1).parse().unwrap_or(0), arg(2).parse().unwrap_or(3));
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--match-card") {
         // Dev aid: draws the after-match card for the first match of a saved list to a PNG
-        // (png, matches.json, config.json); with PADLOOM_NOTE_SHOW also shows it for real.
+        // (png, matches.json, config.json); with PADLOOM_NOTE_SHOW also shows it for real. With
+        // PADLOOM_CARD_REPLAY set to a name it is that player's last match in Siege's replays,
+        // and with PADLOOM_CARD_RANK the small card that follows with the rank points.
         let read = |n: usize| args.get(i + n).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         let (Some(list), config) = (read(2), read(3)) else { return Ok(()) };
-        let (w, h, mut dots) = toast::render_card(&tracker::card_of(config.as_ref(), &list[0]), 1.5);
+        let played = std::env::var("PADLOOM_CARD_REPLAY").ok().and_then(|name| replay::Reader::default().newest(&replay::folder(false)?, &model::Player { username: name, ..Default::default() }));
+        let card = match played {
+            Some((m, _)) => tracker::played_card(&m, config.as_ref(), &serde_json::Value::Null),
+            None if std::env::var("PADLOOM_CARD_RANK").is_ok() => tracker::rank_card(config.as_ref(), &list[0]).unwrap_or_default(),
+            None => tracker::card_of(config.as_ref(), &list[0]),
+        };
+        let (w, h, mut dots) = toast::render_card(&card, 1.5);
         for d in dots.chunks_mut(4) {
             d.swap(0, 2);
         }

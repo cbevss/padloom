@@ -1755,7 +1755,7 @@
 "{} clutches ganados",
 "Con datos de stats.cc",
 "Tarjeta tras cada partida",
-"Mientras Siege está abierto, Padloom consulta stats.cc cada pocos minutos y, cuando llega una partida, uno o dos minutos después de que acabe, muestra tu resultado, tus puntos de rango y tu informe en una esquina de la pantalla. Nunca toma el ratón ni el teclado.",
+"En cuanto termina una partida, Padloom muestra tu resultado, tu K/D y el resto de tu informe en la esquina de la pantalla. Lo calcula él mismo a partir de la repetición que Siege guarda tras cada ronda, así que Match Replay debe estar activado en los ajustes de Siege. Tus puntos de rango llegan cuando stats.cc los tiene. Sin repetición, toda la tarjeta viene de stats.cc, unos minutos después de la partida. Nunca toma el ratón ni el teclado.",
 "Mostrar la última ahora",
 "Tu equipo",
 "Su equipo",
@@ -2300,5 +2300,9 @@
 "Leyendo de {g}, en el lugar {}: tú {}, ellos {}.",
 "Tus lugares guardados",
 "Se guardan en este PC, también tras reinicios y actualizaciones, y se leen siempre que el juego está en primer plano. Para cambiarlos, toma una imagen del juego.",
-"Falta uno de los dos recuadros del marcador, así que no hay nada que leer. Toma una imagen y dibújalo."
+"Falta uno de los dos recuadros del marcador, así que no hay nada que leer. Toma una imagen y dibújalo.",
+"{}: vigilar el marcador",
+"En vivo",
+"Cada cierto tiempo",
+"En vivo se vigila el marcador todo el tiempo, así que Discord recibe un cambio en pocos segundos. Cada cierto tiempo, Padloom solo mira de vez en cuando"
 ]

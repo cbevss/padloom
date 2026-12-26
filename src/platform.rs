@@ -190,9 +190,19 @@ fn game_from_path(path: &str) -> Option<String> {
 
 /// Name of a running game, if any (checked at most every two seconds).
 pub fn running_game() -> Option<String> {
+    running().map(|g| g.0)
+}
+
+/// Where the running game's program is, if there is one.
+pub fn running_game_path() -> Option<String> {
+    running().map(|g| g.1)
+}
+
+/// The running game's name and its program's path.
+fn running() -> Option<(String, String)> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    static CACHE: Mutex<Option<(Instant, Option<(String, String)>)>> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, g)) = c.as_ref() {
         if t.elapsed() < Duration::from_secs(2) {
@@ -258,7 +268,7 @@ fn tidy_title(t: &str) -> String {
     t.replace(['\u{2122}', '\u{00AE}', '\u{00A9}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn scan_games() -> Option<String> {
+fn scan_games() -> Option<(String, String)> {
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     let mut pids = vec![0u32; 4096];
     let mut got = 0u32;
@@ -281,7 +291,7 @@ fn scan_games() -> Option<String> {
             if ok != 0 && len > 0 && (len as usize) <= buf.len() {
                 let path = OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned();
                 if let Some(g) = game_from_path(&path) {
-                    return Some(game_title(&path).unwrap_or(g));
+                    return Some((game_title(&path).unwrap_or(g), path));
                 }
             }
         }

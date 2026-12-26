@@ -1755,7 +1755,7 @@
 "{} clutchs réussis",
 "Propulsé par stats.cc",
 "Carte après chaque partie",
-"Tant que Siege est lancé, Padloom interroge stats.cc toutes les quelques minutes et, dès qu'une partie arrive, une à deux minutes après sa fin, affiche ton résultat, tes points de rang et ton bilan dans un coin de l'écran. Il ne prend jamais la souris ni le clavier.",
+"Dès qu'une partie se termine, Padloom affiche ton résultat, ton K/D et le reste de ton bilan dans un coin de l'écran. Il les calcule lui-même à partir du replay que Siege enregistre après chaque manche : Match Replay doit donc être activé dans les paramètres de Siege. Tes points de rang suivent dès que stats.cc les a. Sans replay, toute la carte vient de stats.cc, quelques minutes après la partie. Il ne prend jamais la souris ni le clavier.",
 "Afficher la dernière",
 "Ton équipe",
 "Équipe adverse",
@@ -2300,5 +2300,9 @@
 "Lecture actuelle sur {g}, emplacement {} : vous {}, eux {}.",
 "Vos emplacements enregistrés",
 "Conservés sur ce PC, même après un redémarrage ou une mise à jour, et lus dès que le jeu est au premier plan. Pour les changer, prenez une image du jeu.",
-"Il manque un des deux cadres du score, il n'y a donc aucun score à lire. Prenez une image et tracez-le."
+"Il manque un des deux cadres du score, il n'y a donc aucun score à lire. Prenez une image et tracez-le.",
+"{} : surveiller le score",
+"En direct",
+"À intervalles",
+"En direct, le score est surveillé en permanence et Discord reçoit un changement en quelques secondes. À intervalles, Padloom ne regarde que de temps en temps"
 ]

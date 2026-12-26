@@ -211,13 +211,19 @@ fn screen_score_timing(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game
         ui.add(egui::Label::new(rt(text).size(11.5).color(col)).wrap());
     };
     let set: Vec<String> = d.score_areas.iter().filter(|a| a.reads_score()).map(|a| a.game.clone()).collect();
-    // How often each game set up is looked at: a fast game every couple of seconds, a slow one
-    // far less often.
+    // Each game set up is watched the whole time, or looked at every so often: a fast game every
+    // couple of seconds, a slow one far less often.
     // A test picture of the page with no game set up shows the row with a made-up one.
     let spot = Area { x: 0.4, y: 0.02, w: 0.05, h: 0.05 };
     let mut made_up = [ScoreAreas { game: "Rocket League".into(), mine: spot, theirs: spot, every_secs: 45.0, ..Default::default() }];
     let games = if snapshot && set.is_empty() { &mut made_up[..] } else { &mut d.score_areas[..] };
     for a in games.iter_mut().filter(|a| a.reads_score()) {
+        setting_row(ui, &tf!("{}: watch the score", a.game), "Live keeps an eye on the score the whole time, so Discord has a change within a few seconds. On a timer, Padloom only looks every so often", |ui| {
+            segmented(ui, &mut a.live, &[(false, "On a timer"), (true, "Live")]);
+        });
+        if a.live {
+            continue;
+        }
         setting_row(ui, &tf!("{}: check every", a.game), "How long Padloom waits between looks at the score. A new number is checked once more straight away before it counts", |ui| {
             let slider = egui::Slider::new(&mut a.every_secs, ScoreAreas::EVERY).logarithmic(true).custom_formatter(|s, _| every_text(s as f32)).custom_parser(|t| every_secs(t));
             ui.add(slider);
@@ -361,7 +367,7 @@ fn score_picture(ui: &mut egui::Ui, d: &mut crate::model::DiscordCfg, game: Opti
     // A game Padloom knows starts with its boxes drawn where Padloom has them, to move.
     if !d.score_areas[at].any_set() {
         if let Some(known) = ScoreAreas::built_in(&pictured) {
-            d.score_areas[at] = ScoreAreas { every_secs: d.score_areas[at].every_secs, more: std::mem::take(&mut d.score_areas[at].more), ..known };
+            d.score_areas[at] = ScoreAreas { every_secs: d.score_areas[at].every_secs, live: d.score_areas[at].live, more: std::mem::take(&mut d.score_areas[at].more), ..known };
         }
     }
     let Some(tex) = pick.tex.as_ref().map(|t| t.1.id()) else { return };

@@ -1755,7 +1755,7 @@
 "{} clutches won",
 "Powered by stats.cc",
 "Card after each match",
-"While Siege is running, Padloom asks stats.cc every few minutes and puts your result, rank points and report in the corner of the screen when a match is in, a minute or two after it ends. It never takes the mouse or the keyboard.",
+"As soon as a match ends, Padloom puts your result, K/D and the rest of your report in the corner of the screen. It works them out itself from the replay Siege saves after each round, so Match Replay has to be on in Siege's settings. Your rank points follow once stats.cc has them. Without a replay the whole card comes from stats.cc, a few minutes after the match. It never takes the mouse or the keyboard.",
 "Show the last one now",
 "Your team",
 "Their team",
@@ -2300,5 +2300,9 @@
 "Reading from {g} now, in place {}: you {}, them {}.",
 "Your saved places",
 "Kept on this PC, through restarts and updates, and read whenever the game is in front. To change them, take a picture of the game.",
-"One of the two score boxes is missing, so there is no score to read. Take a picture and draw it."
+"One of the two score boxes is missing, so there is no score to read. Take a picture and draw it.",
+"{}: watch the score",
+"Live",
+"On a timer",
+"Live keeps an eye on the score the whole time, so Discord has a change within a few seconds. On a timer, Padloom only looks every so often"
 ]

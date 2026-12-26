@@ -24,9 +24,14 @@ pub struct Still {
     pub game: Option<String>,
 }
 
-/// How often the screen is looked at while the game is in front.
 /// How soon a number just read is looked at again, to see it twice before it counts.
 const EVERY: Duration = Duration::from_millis(1500);
+/// How often the screen is looked at when a game is watched live, while its score is showing and
+/// while it isn't.
+const LIVE: Duration = Duration::from_millis(300);
+const LIVE_WAITING: Duration = Duration::from_millis(600);
+/// How long what was read of a box watched live is good for, when nothing about it changes.
+const LIVE_GOOD: Duration = Duration::from_secs(10);
 /// How often a game's clock is looked at.
 const CLOCK_EVERY: Duration = Duration::from_secs(3);
 /// How tall a number is made before it is read: small digits read badly.
@@ -176,9 +181,14 @@ fn run() {
     let mut last: Option<[u32; 2]> = None;
     let mut settled = true;
     let mut clock_before: Option<(Clock, Instant)> = None;
+    let mut clock_looked = Instant::now() - CLOCK_EVERY;
+    let mut known = Known::default();
+    // Whether the last look found a score at all.
+    let mut showing = false;
+    let mut live = false;
     let mut next_id = 1u64;
     loop {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(if live { 100 } else { 200 }));
         let due = lock(&TAKE_AT).is_some_and(|t| Instant::now() >= t);
         if due {
             *lock(&TAKE_AT) = None;
@@ -201,14 +211,18 @@ fn run() {
             last = None;
             clock_before = None;
             settled = true;
+            live = false;
+            known = Known::default();
             continue;
         };
+        live = want.live;
         // The game's own wait between looks; a number not yet seen twice is checked again sooner.
         let wait = if settled { Duration::from_secs_f32(want.every_secs.clamp(*ScoreAreas::EVERY.start(), *ScoreAreas::EVERY.end())) } else { EVERY };
         let places = want.places();
         let has_clock = places.iter().any(|p| p.clock.is_set());
         // A clock moves all the time: it is looked at every few seconds whatever the score's wait.
         let wait = if has_clock { wait.min(CLOCK_EVERY) } else { wait };
+        let wait = if !live { wait } else if showing { LIVE } else { LIVE_WAITING };
         if looked.elapsed() < wait || !crate::platform::foreground_is_game() {
             continue;
         }
@@ -216,7 +230,8 @@ fn run() {
         // The game's own window is what the boxes were drawn on: one that fills its screen
         // has the screen's place, one in a window its own.
         let Some(mon) = screen::window_in_front().or_else(screen::monitor_in_front) else { continue };
-        if has_clock {
+        if has_clock && (!live || clock_looked.elapsed() >= CLOCK_EVERY) {
+            clock_looked = Instant::now();
             let read = clock_in(&places, |a| screen::grab(within(mon, a)).and_then(|s| reader.clock(&s)));
             // A clock counts once it follows on from the one read before: the same, or as far
             // on (up or down) as the time between the two looks. One misread digit does not.
@@ -231,7 +246,12 @@ fn run() {
                 clock_before = Some((now, Instant::now()));
             }
         }
-        let Some((place, pair)) = score_in(&places, |a| screen::grab(within(mon, a)).and_then(|s| reader.number(&s))) else {
+        let read = score_in(&places, |a| {
+            let shot = screen::grab(within(mon, a))?;
+            if live { known.number(a, &shot, |found| reader.number_in(found)) } else { reader.number(&shot) }
+        });
+        showing = read.is_some();
+        let Some((place, pair)) = read else {
             settled = true;
             continue;
         };
@@ -245,6 +265,45 @@ fn run() {
         }
         last = Some(pair);
     }
+}
+
+/// What was read of each box watched live. Looking is cheap and reading is not: the text reader
+/// is only asked again when the digits in a box have changed.
+#[derive(Default)]
+struct Known(Vec<Seen>);
+
+/// A box, the digits in it as they stood out from the ground, the number they were read as, and
+/// when that was.
+struct Seen {
+    area: Area,
+    ink: Vec<bool>,
+    number: Option<u32>,
+    at: Instant,
+}
+
+impl Known {
+    fn number(&mut self, area: Area, shot: &Shot, read: impl FnOnce(&[Found]) -> Option<u32>) -> Option<u32> {
+        if shot.w < 2 || shot.h < 2 {
+            return None;
+        }
+        let found = looks(shot, false);
+        // Nothing standing out is no number, and there is nothing to read.
+        let ink = &found.first()?.ink;
+        if let Some(seen) = self.0.iter().find(|s| s.area == area && s.at.elapsed() < LIVE_GOOD && same_ink(&s.ink, ink)) {
+            return seen.number;
+        }
+        let number = read(&found);
+        self.0.retain(|s| s.area != area);
+        self.0.push(Seen { area, ink: ink.clone(), number, at: Instant::now() });
+        number
+    }
+}
+
+/// Whether two pictures' digits are the same ones. The rims of still digits shimmer a little as
+/// the game moves behind them; another digit moves far more of the ink than that.
+fn same_ink(a: &[bool], b: &[bool]) -> bool {
+    let ink = a.iter().filter(|&&i| i).count();
+    a.len() == b.len() && a.iter().zip(b).filter(|(a, b)| a != b).count() * 100 <= ink * 5
 }
 
 /// The dots an area covers on a screen at (left, top) of the size given: [x, y, w, h].
@@ -714,7 +773,12 @@ impl Reader {
         if shot.w < 2 || shot.h < 2 {
             return None;
         }
-        looks(shot, false).iter().find_map(|f| self.digits(f, 3)?.parse().ok())
+        self.number_in(&looks(shot, false))
+    }
+
+    /// The number, from the ways of looking at its picture.
+    fn number_in(&self, found: &[Found]) -> Option<u32> {
+        found.iter().find_map(|f| self.digits(f, 3)?.parse().ok())
     }
 
     /// The digits in one way of looking at a picture, when all of them were read.
@@ -1025,6 +1089,34 @@ mod tests {
         assert_eq!(clock_in(&places, time(0.3)), None);
     }
 
+    #[test]
+    fn watched_live_a_number_is_read_again_only_when_it_changes() {
+        let spot = Area { x: 0.1, y: 0.1, w: 0.1, h: 0.1 };
+        let number = |text: &str, ground: [u8; 3]| drawn("segoeuib.ttf", text, [245, 245, 245], ground, (60, 60), 40.0).expect("the font");
+        let mut known = Known::default();
+        let reads = std::cell::Cell::new(0);
+        let mut look = |shot: &Shot, says: Option<u32>| {
+            let got = known.number(spot, shot, |_| {
+                reads.set(reads.get() + 1);
+                says
+            });
+            (got, reads.get())
+        };
+        assert_eq!(look(&number("3", [40, 90, 190]), Some(3)), (Some(3), 1));
+        // The same number, still there; then with the game moving behind it.
+        assert_eq!(look(&number("3", [40, 90, 190]), None), (Some(3), 1));
+        assert_eq!(look(&number("3", [48, 84, 170]), None), (Some(3), 1));
+        // Every other digit is told from the one before it.
+        let mut last = 1;
+        for d in [8u32, 0, 6, 5, 9, 3, 2, 7, 1, 4, 10, 11] {
+            last += 1;
+            assert_eq!(look(&number(&d.to_string(), [40, 90, 190]), Some(d)), (Some(d), last), "{d}");
+        }
+        // No number showing is nothing to read, and the next one is read as new.
+        let bare = Shot { w: 60, h: 60, rgba: [40, 90, 190, 255].repeat(3600) };
+        assert_eq!(look(&bare, Some(1)), (None, last));
+    }
+
     /// The same with Windows' own text reader and pictures of a game showing its score at the
     /// top, then on a scoreboard: `cargo test -- --ignored wherever_it_shows`.
     #[test]
@@ -1172,5 +1264,14 @@ mod tests {
         let shot = screen::grab([mon[0], mon[1], 200, 100]).expect("a picture of it");
         assert_eq!((shot.w, shot.h, shot.rgba.len()), (200, 100, 200 * 100 * 4));
         assert!(shot.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        // Watched live, this is done several times a second: it has to be quick.
+        let began = Instant::now();
+        (0..20).for_each(|_| drop(screen::grab([mon[0], mon[1], 60, 60])));
+        let each = began.elapsed() / 20;
+        println!("one box takes {each:?}");
+        let began = Instant::now();
+        (0..20).for_each(|_| drop(looks(&crop(&shot, Area { x: 0.0, y: 0.0, w: 0.3, h: 0.6 }), false)));
+        println!("telling whether it changed takes {:?}", began.elapsed() / 20);
+        assert!(each < Duration::from_millis(60));
     }
 }

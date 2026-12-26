@@ -54,6 +54,13 @@ As in Joule, only the **format** of each battery protocol is used from these pro
 | [Linux hid-nintendo](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-nintendo.c) | Switch Pro Controller battery byte | GPL-2.0 |
 | [Wireless-Device-Battery-Monitor](https://github.com/oissevalt/Wireless-Device-Battery-Monitor) | 8K Wireless Receiver (`372E:106C`) framing and battery command | GPL-3.0 |
 
+## Rainbow Six Siege match replays
+
+`src/replay.rs` reads the match replays Siege saves. What the files look like, and the numbers the
+game gives its maps and kinds of match, were learnt from
+[r6-dissect](https://github.com/redraskal/r6-dissect), Copyright (c) 2022 Benjamin Ryan. MIT License
+(text below). No code was carried over.
+
 ## MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

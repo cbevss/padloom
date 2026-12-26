@@ -1755,7 +1755,7 @@
 "{} Clutches gewonnen",
 "Unterstützt von stats.cc",
 "Karte nach jedem Match",
-"Solange Siege läuft, fragt Padloom alle paar Minuten stats.cc ab und zeigt dir Ergebnis, Rangpunkte und Bericht in der Bildschirmecke, sobald ein Match da ist, ein bis zwei Minuten nach dessen Ende. Maus und Tastatur übernimmt es nie.",
+"Sobald ein Match endet, zeigt Padloom dir Ergebnis, K/D und den Rest deines Berichts in der Bildschirmecke. Es errechnet sie selbst aus der Aufzeichnung, die Siege nach jeder Runde speichert, deshalb muss Match Replay in den Einstellungen von Siege an sein. Deine Rangpunkte folgen, sobald stats.cc sie hat. Ohne Aufzeichnung kommt die ganze Karte von stats.cc, ein paar Minuten nach dem Match. Maus und Tastatur übernimmt es nie.",
 "Letztes jetzt zeigen",
 "Dein Team",
 "Gegnerteam",
@@ -2300,5 +2300,9 @@
 "Gelesen aus {g}, Stelle {}: du {}, Gegner {}.",
 "Deine gespeicherten Stellen",
 "Bleiben auf diesem PC, auch nach Neustarts und Updates, und werden gelesen, sobald das Spiel im Vordergrund ist. Um sie zu ändern, nimm ein Bild vom Spiel auf.",
-"Einer der beiden Rahmen für den Spielstand fehlt, deshalb gibt es keinen Stand zu lesen. Nimm ein Bild auf und zeichne ihn ein."
+"Einer der beiden Rahmen für den Spielstand fehlt, deshalb gibt es keinen Stand zu lesen. Nimm ein Bild auf und zeichne ihn ein.",
+"{}: Spielstand beobachten",
+"Live",
+"In Abständen",
+"Live behält den Spielstand ständig im Auge, sodass Discord eine Änderung nach wenigen Sekunden hat. In Abständen schaut Padloom nur ab und zu nach"
 ]

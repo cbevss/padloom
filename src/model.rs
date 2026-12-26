@@ -1904,6 +1904,8 @@ pub struct ScoreAreas {
     pub more: Vec<ScorePlace>,
     /// How many seconds pass between looks at the screen for this game.
     pub every_secs: f32,
+    /// Watched the whole time instead, so a change is seen as it happens.
+    pub live: bool,
 }
 
 impl ScoreAreas {
@@ -1920,7 +1922,7 @@ impl ScoreAreas {
             // The scoreboard at the top: your team's number left of the clock, theirs right of
             // it. The boxes fit the game's own scoreboard and the wider custom ones alike, and
             // the clock's takes in an overtime clock that runs on to the right.
-            "Rocket League" => Some(ScoreAreas { game: game.into(), mine: area(812.0, 8.0, 54.0, 58.0), theirs: area(1058.0, 8.0, 50.0, 58.0), clock: area(886.0, 8.0, 164.0, 58.0), more: Vec::new(), every_secs: 1.5 }),
+            "Rocket League" => Some(ScoreAreas { game: game.into(), mine: area(812.0, 8.0, 54.0, 58.0), theirs: area(1058.0, 8.0, 50.0, 58.0), clock: area(886.0, 8.0, 164.0, 58.0), more: Vec::new(), every_secs: 1.5, live: false }),
             _ => None,
         }
     }
@@ -1977,7 +1979,7 @@ impl ScoreAreas {
 
 impl Default for ScoreAreas {
     fn default() -> Self {
-        Self { game: String::new(), mine: Area::default(), theirs: Area::default(), clock: Area::default(), more: Vec::new(), every_secs: 1.5 }
+        Self { game: String::new(), mine: Area::default(), theirs: Area::default(), clock: Area::default(), more: Vec::new(), every_secs: 1.5, live: false }
     }
 }
 
@@ -2338,7 +2340,8 @@ mod set_tests {
         // Settings from before there could be more than one: the boxes are the first place.
         let old: ScoreAreas = serde_json::from_str(r#"{"game":"Halo","mine":{"x":0.1,"y":0.1,"w":0.05,"h":0.05},"theirs":{"x":0.2,"y":0.1,"w":0.05,"h":0.05},"clock":{},"every_secs":9.0}"#).unwrap();
         assert_eq!(old.places(), [ScorePlace { mine: spot(0.1), theirs: spot(0.2), clock: Area::default() }]);
-        assert!(old.reads_score() && old.every_secs == 9.0);
+        // They were looked at every so often, and still are until live is picked.
+        assert!(old.reads_score() && old.every_secs == 9.0 && !old.live);
         // More of them are kept in order, through the settings file and back.
         let mut a = old.clone();
         let mut places = a.places();
