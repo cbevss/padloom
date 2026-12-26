@@ -4,7 +4,7 @@
 //! Padloom talks to the Discord app on this PC over its local pipe, and to nothing else. What
 //! shows as the title ("Playing ...") is the name of the Discord application whose ID is used.
 
-use crate::model::{ActivityKind, DiscordCfg, PresenceMode};
+use crate::model::{ActivityKind, DiscordCfg, PresenceMode, StatusCfg};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -57,7 +57,7 @@ pub fn score_text(score: [u32; 2]) -> String {
 
 /// A score read off the screen with each team's coloured square beside its number, yours first:
 /// "🟦 3 – 1 🟧". None when no colour is chosen.
-pub fn colour_line(cfg: &DiscordCfg, score: [u32; 2]) -> Option<String> {
+pub fn colour_line(cfg: &StatusCfg, score: [u32; 2]) -> Option<String> {
     let (mine, theirs) = (cfg.my_colour.square(), cfg.their_colour.square());
     if mine.is_none() && theirs.is_none() {
         return None;
@@ -82,7 +82,7 @@ pub fn link_ok(url: &str) -> bool {
 }
 
 /// The application ID in use, and why not if there is none.
-pub fn app_id(cfg: &DiscordCfg) -> Option<String> {
+pub fn app_id(cfg: &StatusCfg) -> Option<String> {
     let own = cfg.app_id.trim();
     let id = if cfg.mode == PresenceMode::Game && !PADLOOM_APP_ID.is_empty() { PADLOOM_APP_ID } else { own };
     (id.len() >= 15 && id.len() <= 22 && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_string())
@@ -90,10 +90,7 @@ pub fn app_id(cfg: &DiscordCfg) -> Option<String> {
 
 /// What to show for these settings right now; None shows nothing. `since` is when the game or
 /// status began.
-pub fn activity_at(cfg: &DiscordCfg, v: &Vars, since: u64) -> Option<(String, Activity)> {
-    if !cfg.enabled {
-        return None;
-    }
+pub fn activity_at(cfg: &StatusCfg, v: &Vars, since: u64) -> Option<(String, Activity)> {
     let id = app_id(cfg)?;
     let act = match cfg.mode {
         PresenceMode::Game => {
@@ -202,17 +199,29 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// What to show right now. The clock starts again when the game (or the mode) changes.
+/// What to show right now, by the settings of the game running. The clock starts again when the
+/// game (or the mode) changes.
 pub fn activity(cfg: &DiscordCfg, v: &Vars) -> Option<(String, Activity)> {
+    if !cfg.enabled {
+        return None;
+    }
+    let cfg = cfg.of(v.game);
     let key = match cfg.mode {
         PresenceMode::Game => format!("game:{}", v.game.unwrap_or("")),
-        PresenceMode::Custom => "own".to_string(),
+        // Games that share a status keep its clock going from one to the next.
+        PresenceMode::Custom => format!("own:{}", cfg.game),
     };
     let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
     if since.0 != key || since.1 == 0 {
         *since = (key, now_secs());
     }
     activity_at(cfg, v, since.1)
+}
+
+/// The same for a game that isn't running, to show how it will look: as if some minutes in. The
+/// clock of what is really showing is left alone.
+pub fn example(cfg: &StatusCfg, v: &Vars) -> Option<(String, Activity)> {
+    activity_at(cfg, v, now_secs().saturating_sub(754))
 }
 
 // ---- The connection ----
@@ -355,8 +364,7 @@ fn run() {
 
 /// For `--discord-test`: puts the game status up for a few seconds and says how Discord took it.
 pub fn test_run(secs: u64) -> String {
-    let cfg = DiscordCfg { enabled: true, ..Default::default() };
-    let Some(want) = activity_at(&cfg, &Vars { game: Some("Padloom test"), score: Some([3, 1]), score_line: None, clock: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
+    let Some(want) = activity_at(&StatusCfg::default(), &Vars { game: Some("Padloom test"), score: Some([3, 1]), score_line: None, clock: None, profile: "" }, now_secs()) else { return "nothing to show".into() };
     set(Some(want));
     let mut seen = Vec::new();
     for _ in 0..secs * 2 {
@@ -382,8 +390,8 @@ mod tests {
         Vars { game, score: Some([3, 1]), score_line: None, clock: None, profile: "Desktop" }
     }
 
-    fn game_cfg() -> DiscordCfg {
-        DiscordCfg { enabled: true, app_id: ID.into(), ..Default::default() }
+    fn game_cfg() -> StatusCfg {
+        StatusCfg { app_id: ID.into(), ..Default::default() }
     }
 
     #[test]
@@ -394,28 +402,28 @@ mod tests {
         assert_eq!(a.kind, ActivityKind::Playing);
         // The download button is there unless switched off, and goes to the latest release.
         assert_eq!(a.buttons, vec![("Download Padloom".to_string(), "https://github.com/cbevss/padloom/releases/latest".to_string())]);
-        let plain = DiscordCfg { show_score: false, show_time: false, only_in_game: false, ..game_cfg() };
+        let plain = StatusCfg { show_score: false, show_time: false, only_in_game: false, ..game_cfg() };
         assert_eq!(activity_at(&plain, &vars(None), 0).unwrap().1.buttons.len(), 1, "the download button is there whatever is switched off");
         // Without the score, and without the clock.
-        let a = activity_at(&DiscordCfg { show_score: false, show_time: false, ..game_cfg() }, &vars(Some("Rocket League")), 1000).unwrap().1;
+        let a = activity_at(&StatusCfg { show_score: false, show_time: false, ..game_cfg() }, &vars(Some("Rocket League")), 1000).unwrap().1;
         assert_eq!((a.state, a.start), (None, None));
     }
 
     #[test]
     fn nothing_shows_when_it_is_off_has_no_id_or_no_game() {
-        assert!(activity_at(&DiscordCfg { enabled: false, ..game_cfg() }, &vars(Some("X Game")), 0).is_none());
+        assert!(activity(&DiscordCfg::default(), &vars(Some("X Game"))).is_none());
         // A status of your own needs your own application; the game one has Padloom's.
-        assert!(activity_at(&DiscordCfg { mode: PresenceMode::Custom, app_id: "abc".into(), ..game_cfg() }, &vars(Some("X Game")), 0).is_none());
-        assert!(activity_at(&DiscordCfg { app_id: String::new(), ..game_cfg() }, &vars(Some("X Game")), 0).is_some());
+        assert!(activity_at(&StatusCfg { mode: PresenceMode::Custom, app_id: "abc".into(), ..game_cfg() }, &vars(Some("X Game")), 0).is_none());
+        assert!(activity_at(&StatusCfg { app_id: String::new(), ..game_cfg() }, &vars(Some("X Game")), 0).is_some());
         assert!(activity_at(&game_cfg(), &vars(None), 0).is_none());
         // Asked to show outside games too, it says so.
-        let a = activity_at(&DiscordCfg { only_in_game: false, ..game_cfg() }, &vars(None), 0).unwrap().1;
+        let a = activity_at(&StatusCfg { only_in_game: false, ..game_cfg() }, &vars(None), 0).unwrap().1;
         assert_eq!((a.details.as_deref(), a.state), (Some("Not in a game"), None));
     }
 
     #[test]
     fn a_status_of_your_own_is_sent_as_written() {
-        let mut cfg = DiscordCfg { mode: PresenceMode::Custom, ..game_cfg() };
+        let mut cfg = StatusCfg { mode: PresenceMode::Custom, ..game_cfg() };
         cfg.custom.kind = ActivityKind::Competing;
         cfg.custom.details = "Ranked in {game}".into();
         cfg.custom.state = "{mine} wins, {theirs} losses".into();
@@ -437,7 +445,7 @@ mod tests {
 
     #[test]
     fn lines_discord_would_refuse_are_left_out() {
-        let mut cfg = DiscordCfg { mode: PresenceMode::Custom, ..game_cfg() };
+        let mut cfg = StatusCfg { mode: PresenceMode::Custom, ..game_cfg() };
         cfg.custom.details = " x ".into();
         cfg.custom.state = "y".repeat(300);
         cfg.custom.small_image = "badge".into();
@@ -461,9 +469,9 @@ mod tests {
     #[test]
     fn teams_with_colours_show_them_beside_their_scores() {
         let game = vars(Some("Rocket League"));
-        let cfg = DiscordCfg { my_colour: crate::model::TeamColour::Blue, their_colour: crate::model::TeamColour::Orange, ..game_cfg() };
+        let cfg = StatusCfg { my_colour: crate::model::TeamColour::Blue, their_colour: crate::model::TeamColour::Orange, ..game_cfg() };
         assert_eq!(activity_at(&cfg, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1 \u{1F7E7}"));
-        let one = DiscordCfg { their_colour: crate::model::TeamColour::None, ..cfg.clone() };
+        let one = StatusCfg { their_colour: crate::model::TeamColour::None, ..cfg.clone() };
         assert_eq!(activity_at(&one, &game, 0).unwrap().1.state.as_deref(), Some("\u{1F7E6} 3 \u{2013} 1"));
         // What the game itself says comes before anything read off the screen.
         let live = Vars { score_line: Some("\u{1F7E7} T 4 \u{2013} 7 CT \u{1F7E6}".into()), ..vars(Some("Counter-Strike 2")) };
@@ -483,8 +491,8 @@ mod tests {
     fn the_games_clock_follows_the_score_when_it_is_wanted() {
         use crate::screenscore::Clock;
         let with = |c: Clock| Vars { clock: Some(c), ..vars(Some("Rocket League")) };
-        let on = DiscordCfg { show_game_clock: true, ..game_cfg() };
-        let state = |cfg: &DiscordCfg, v: &Vars| activity_at(cfg, v, 1000).unwrap().1.state;
+        let on = StatusCfg { show_game_clock: true, ..game_cfg() };
+        let state = |cfg: &StatusCfg, v: &Vars| activity_at(cfg, v, 1000).unwrap().1.state;
         assert_eq!(state(&on, &with(Clock { secs: 252, overtime: false })).as_deref(), Some("Score: 3 \u{2013} 1 \u{00B7} 4:12"));
         assert_eq!(state(&on, &with(Clock { secs: 32, overtime: true })).as_deref(), Some("Score: 3 \u{2013} 1 \u{00B7} Overtime +0:32"));
         // Switched off, or with no clock read, the score stands alone; with no score, the clock does.
@@ -499,5 +507,21 @@ mod tests {
         let unread = Vars { score: None, ..vars(Some("Rocket League")) };
         assert_eq!(activity_at(&game_cfg(), &unread, 0).unwrap().1.state, None);
         assert_eq!(fill("{mine} to {theirs}, {score}", &unread), "0 to 0, 0 \u{2013} 0");
+    }
+
+    #[test]
+    fn each_game_shows_by_its_own_settings() {
+        let mut cfg = DiscordCfg { enabled: true, ..Default::default() };
+        cfg.of_mut(Some("Rocket League")).show_score = false;
+        *cfg.of_mut(None) = StatusCfg { only_in_game: false, ..Default::default() };
+        let state = |cfg: &DiscordCfg, game| activity(cfg, &vars(game)).map(|a| (a.1.details.unwrap(), a.1.state));
+        assert_eq!(state(&cfg, Some("Rocket League")), Some(("Rocket League with Padloom".into(), None)));
+        assert_eq!(state(&cfg, Some("Hades")), Some(("Hades with Padloom".into(), Some("Score: 3 \u{2013} 1".into()))));
+        assert_eq!(state(&cfg, None), Some(("Not in a game".into(), None)));
+        // One game may have a status of its own making while the others show the game.
+        let hades = cfg.of_mut(Some("Hades"));
+        (hades.mode, hades.app_id, hades.custom.details) = (PresenceMode::Custom, ID.into(), "Out of {game}".into());
+        assert_eq!(activity(&cfg, &vars(Some("Hades"))).map(|a| (a.0, a.1.details)), Some((ID.to_string(), Some("Out of Hades".into()))));
+        assert_eq!(activity(&cfg, &vars(Some("Rocket League"))).unwrap().0, PADLOOM_APP_ID);
     }
 }

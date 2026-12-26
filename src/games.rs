@@ -174,15 +174,27 @@ pub fn steam_names(root: &Path) -> Vec<(String, String)> {
     steam_manifests(root).iter().filter_map(|t| Some((value(t, "appid")?, value(t, "name")?))).collect()
 }
 
-fn epic_games() -> Vec<Game> {
+/// What the Epic Games launcher wrote down about each game it has on this PC.
+fn epic_items() -> Vec<serde_json::Value> {
     let Some(data) = std::env::var_os("ProgramData") else { return Vec::new() };
     let dir = PathBuf::from(data).join("Epic").join("EpicGamesLauncher").join("Data").join("Manifests");
+    let read = |entry: std::fs::DirEntry| serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok();
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "item")).filter_map(read).collect()
+}
+
+/// A folder as it can be compared with another: small letters, one kind of slash, none at the end.
+fn plain(folder: &str) -> String {
+    folder.to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string()
+}
+
+/// The name the Epic Games launcher has for the game in a folder.
+pub fn epic_title(folder: &str) -> Option<String> {
+    epic_items().iter().find(|i| i["InstallLocation"].as_str().is_some_and(|l| plain(l) == plain(folder)))?["DisplayName"].as_str().filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+fn epic_games() -> Vec<Game> {
     let mut games = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if entry.path().extension().is_none_or(|e| e != "item") {
-            continue;
-        }
-        let Some(item) = std::fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
+    for item in epic_items() {
         let Some(name) = item["DisplayName"].as_str().filter(|n| !n.is_empty()) else { continue };
         let exe = item["LaunchExecutable"].as_str().and_then(|p| p.rsplit(['/', '\\']).next()).filter(|e| e.to_lowercase().ends_with(".exe")).map(str::to_string);
         let (kind, known_exe) = known(name);
@@ -207,6 +219,80 @@ pub fn installed() -> Vec<Game> {
     let mut games = steam_root().map(|r| steam_games(&r)).unwrap_or_default();
     games.extend(epic_games());
     tidy(games)
+}
+
+/// Where the other stores put their games, on each drive.
+const LIBRARIES: [&str; 5] = ["Riot Games", "XboxGames", "Program Files\\EA Games", "Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games", "Program Files (x86)\\GOG Galaxy\\Games"];
+
+/// The drives built into this PC: looking for one that is not there, or is across a network, can
+/// take a long time.
+fn drives() -> Vec<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const FIXED: u32 = 3;
+    let there = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|n| there & (1 << n) != 0)
+        .map(|n| format!("{}:\\", (b'A' + n) as char))
+        .filter(|root| unsafe { GetDriveTypeW(root.encode_utf16().chain([0]).collect::<Vec<u16>>().as_ptr()) } == FIXED)
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// What the game in a folder is called while it runs, going by the programs in it. A folder of
+/// anything else (saved games, a launcher) has none.
+fn name_in(folder: &Path) -> Option<String> {
+    let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let own = squash(&folder.file_name()?.to_string_lossy());
+    let (mut level, mut seen, mut best) = (vec![folder.to_path_buf()], 0, None);
+    // A game's program is never far down, and some games have a great many files.
+    for _ in 0..4 {
+        let mut below = Vec::new();
+        for entry in level.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+            seen += 1;
+            if seen > 5000 {
+                return best;
+            }
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                below.push(path);
+            } else if let Some(name) = path.extension().filter(|e| e.eq_ignore_ascii_case("exe")).and_then(|_| crate::platform::name_of_game(&path.to_string_lossy())) {
+                // The one named like its folder is the game itself, not something it brought along.
+                if squash(&name) == own {
+                    return Some(name);
+                }
+                best.get_or_insert(name);
+            }
+        }
+        level = below;
+    }
+    best
+}
+
+/// The names of the games on this PC, each as it is called while it runs, in name order.
+pub fn names() -> Vec<String> {
+    let mut found: Vec<String> = tidy(steam_root().map(|r| steam_games(&r)).unwrap_or_default()).iter().map(|g| crate::platform::tidy_title(&g.name)).collect();
+    found.extend(epic_items().iter().filter_map(|i| i["InstallLocation"].as_str()).filter_map(|l| name_in(Path::new(l))));
+    for library in drives().iter().flat_map(|d| LIBRARIES.map(|l| d.join(l))) {
+        found.extend(std::fs::read_dir(library).into_iter().flatten().flatten().filter_map(|e| name_in(&e.path())));
+    }
+    sorted(found)
+}
+
+/// The same, looked for once, off the window's thread. None while looking.
+pub fn names_found() -> Option<Vec<String>> {
+    static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    static LOOK: std::sync::Once = std::sync::Once::new();
+    LOOK.call_once(|| {
+        let _ = std::thread::Builder::new().name("padloom-game-names".into()).spawn(|| FOUND.set(names()));
+    });
+    FOUND.get().cloned()
+}
+
+/// Names in order, each once however it is written.
+pub fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by_key(|n| n.to_lowercase());
+    names
 }
 
 fn key(vk: u16) -> Binding {
@@ -285,6 +371,24 @@ mod tests {
         let g = |name: &str| Game { name: name.into(), exe: None, kind: Kind::Action };
         let games = tidy(vec![g("Rust"), g("Steamworks Common Redistributables"), g("Apex Legends"), g("rust"), g("Proton 9.0")]);
         assert_eq!(games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Apex Legends", "Rust"]);
+    }
+
+    #[test]
+    fn a_game_is_named_by_the_program_in_its_folder() {
+        let root = std::env::temp_dir().join(format!("padloom-games-{}", std::process::id()));
+        let library = root.join("Riot Games");
+        for file in ["VALORANT/live/VALORANT.exe", "VALORANT/live/Engine/PrereqSetup.exe", "Riot Client/RiotClientServices.exe", "Hollow Deep/bin/hd64.exe", "Saves/slot.dat"] {
+            let file = library.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let name = |folder: &str| name_in(&library.join(folder));
+        assert_eq!(name("VALORANT").as_deref(), Some("VALORANT"));
+        assert_eq!(name("Hollow Deep").as_deref(), Some("Hollow Deep"), "a folder written like a title names the game");
+        assert_eq!((name("Riot Client"), name("Saves"), name("Not there")), (None, None, None));
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(sorted(vec!["Rust".into(), "Apex Legends".into(), "rust".into()]), ["Apex Legends", "Rust"]);
+        assert_eq!(plain("C:/Program Files/Epic Games/rocketleague/"), plain("c:\\program files\\epic games\\rocketleague"));
     }
 
     #[test]

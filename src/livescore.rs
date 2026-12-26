@@ -7,14 +7,14 @@
 //!   folder, the game sends its state to programs on this PC (port 49123), clock included.
 //!
 //! Nothing here looks inside a game: no memory is read and nothing is injected. A game with no
-//! such feed keeps the score kept by hand. It is all off until switched on in the Discord page,
-//! since switching it on writes that settings file into the games' folders.
+//! such feed has its score read off the screen. Each game's is off until switched on in the
+//! Discord page, since switching it on writes that settings file into the game's folder.
 
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// Where the games send their state: this PC only.
@@ -28,14 +28,34 @@ pub enum Game {
     Cs2,
     Dota2,
     RocketLeague,
+    League,
 }
 
 impl Game {
+    pub const ALL: [Game; 4] = [Game::Cs2, Game::Dota2, Game::RocketLeague, Game::League];
+
+    /// The one of them a game is, by its name.
+    pub fn of(name: &str) -> Option<Game> {
+        let name = name.to_lowercase();
+        Game::ALL.into_iter().find(|g| name.starts_with(&g.name().to_lowercase()))
+    }
+
+    /// Its place in the set of games switched on.
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Whether it sends its clock too.
+    pub fn has_clock(self) -> bool {
+        self == Game::RocketLeague
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Game::Cs2 => "Counter-Strike 2",
             Game::Dota2 => "Dota 2",
             Game::RocketLeague => "Rocket League",
+            Game::League => "League of Legends",
         }
     }
 }
@@ -50,16 +70,21 @@ pub enum Setup {
     Failed(String),
 }
 
-static ON: AtomicBool = AtomicBool::new(false);
+/// The games whose score is wanted from them, a bit each.
+static ON: AtomicU8 = AtomicU8::new(0);
 static LIVE: Mutex<Option<(Instant, Live)>> = Mutex::new(None);
 static SETUP: Mutex<Vec<(Game, Setup)>> = Mutex::new(Vec::new());
 static LISTENING: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 static LEAGUE_RUNNING: AtomicBool = AtomicBool::new(false);
 static ROCKET_RUNNING: AtomicBool = AtomicBool::new(false);
 
+fn is_on(game: Game) -> bool {
+    ON.load(Ordering::Relaxed) & game.bit() != 0
+}
+
 /// The score the game last gave, as [yours, theirs], while it is still fresh.
 pub fn current() -> Option<[u32; 2]> {
-    if !ON.load(Ordering::Relaxed) {
+    if ON.load(Ordering::Relaxed) == 0 {
         return None;
     }
     live().filter(|l| !l.training).map(|l| l.score)
@@ -67,8 +92,7 @@ pub fn current() -> Option<[u32; 2]> {
 
 /// Whether a game gives Padloom its figures itself, with that switched on.
 pub fn feeds(game: &str) -> bool {
-    let game = game.to_lowercase();
-    ON.load(Ordering::Relaxed) && ["counter-strike 2", "dota 2", "league of legends", "rocket league"].iter().any(|g| game.starts_with(g))
+    Game::of(game).is_some_and(is_on)
 }
 
 /// Whether the game says this is training, where there is no match and no score to show.
@@ -95,14 +119,14 @@ pub fn current_line() -> Option<String> {
 
 /// The game's own clock, where the game gives one, while it is only a moment old.
 pub fn current_clock() -> Option<crate::screenscore::Clock> {
-    if !ON.load(Ordering::Relaxed) {
+    if ON.load(Ordering::Relaxed) == 0 {
         return None;
     }
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(at, l)| !l.training && at.elapsed() < Duration::from_secs(8)).and_then(|(_, l)| l.clock)
 }
 
 fn live() -> Option<Live> {
-    if !ON.load(Ordering::Relaxed) {
+    if ON.load(Ordering::Relaxed) == 0 {
         return None;
     }
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(at, _)| at.elapsed() < FRESH_FOR).map(|(_, l)| l)
@@ -138,33 +162,68 @@ fn teams(first: (Team, u32), second: (Team, u32), mine_first: Option<bool>) -> L
     Live { score: [n1, n2], line: format!("{sq1} {name1} {n1} \u{2013} {n2} {name2} {sq2}"), clock: None, training: false }
 }
 
+/// How a game's own score would read, for a picture of a status while the game isn't running.
+pub fn example(game: Game, score: [u32; 2]) -> String {
+    let (blue, orange, red) = ("\u{1F7E6}", "\u{1F7E7}", "\u{1F7E5}");
+    let (mine, theirs) = match game {
+        Game::Cs2 => ((blue, "CT"), (orange, "T")),
+        Game::Dota2 => (("\u{1F7E9}", "Radiant"), (red, "Dire")),
+        Game::RocketLeague => ((blue, "Blue"), (orange, "Orange")),
+        Game::League => ((blue, "Blue"), (red, "Red")),
+    };
+    teams((mine, score[0]), (theirs, score[1]), None).line
+}
+
 /// How each Valve game stands, and whether Padloom could open its listening address.
 pub fn setup() -> (Vec<(Game, Setup)>, Option<String>) {
     (SETUP.lock().unwrap_or_else(|e| e.into_inner()).clone(), LISTENING.lock().unwrap_or_else(|e| e.into_inner()).clone().and_then(|r| r.err()))
 }
 
-/// Called every frame with the setting and the game that is running. Switching on writes the
-/// settings files and starts listening; switching off takes the files away again.
-pub fn sync(on: bool, game: Option<&str>) {
-    LEAGUE_RUNNING.store(on && game.is_some_and(|g| g.eq_ignore_ascii_case("League of Legends")), Ordering::Relaxed);
-    ROCKET_RUNNING.store(on && game.is_some_and(|g| g.to_lowercase().starts_with("rocket league")), Ordering::Relaxed);
-    if ON.swap(on, Ordering::AcqRel) == on {
+/// Called every frame with the games switched on and the game that is running. Switching one on
+/// writes its settings file and starts listening; switching it off takes the file away again.
+pub fn sync(wanted: impl Fn(Game) -> bool, game: Option<&str>) {
+    let on = Game::ALL.into_iter().filter(|g| wanted(*g)).fold(0, |set, g| set | g.bit());
+    let running = game.and_then(Game::of).filter(|g| on & g.bit() != 0);
+    LEAGUE_RUNNING.store(running == Some(Game::League), Ordering::Relaxed);
+    ROCKET_RUNNING.store(running == Some(Game::RocketLeague), Ordering::Relaxed);
+    let was = ON.swap(on, Ordering::AcqRel);
+    if was == on {
         return;
     }
-    let _ = std::thread::Builder::new().name("padloom-live-score-setup".into()).spawn(move || {
-        let found = if on { install() } else { uninstall() };
-        *SETUP.lock().unwrap_or_else(|e| e.into_inner()) = found;
-    });
-    if on {
+    let _ = std::thread::Builder::new().name("padloom-live-score-setup".into()).spawn(set_up);
+    // What a game just switched off said last no longer counts.
+    if was & !on != 0 {
+        put(None);
+    }
+    if on != 0 {
         static START: std::sync::Once = std::sync::Once::new();
         START.call_once(|| {
             let _ = std::thread::Builder::new().name("padloom-live-score".into()).spawn(listen);
             let _ = std::thread::Builder::new().name("padloom-league-score".into()).spawn(poll_league);
             let _ = std::thread::Builder::new().name("padloom-rocket-score".into()).spawn(follow_rocket);
         });
-    } else {
-        put(None);
     }
+}
+
+/// Brings the games' settings files in line with what is switched on: only the games that
+/// changed since the last time are touched.
+fn set_up() {
+    static DONE: Mutex<u8> = Mutex::new(0);
+    // One at a time, each going by how the switches stand by then.
+    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    let on = ON.load(Ordering::Acquire);
+    for g in Game::ALL.into_iter().filter(|g| (*done ^ on) & g.bit() != 0 && *g != Game::League) {
+        let state = if on & g.bit() != 0 {
+            Some(install(g))
+        } else {
+            uninstall(g);
+            None
+        };
+        let mut all = SETUP.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|s| s.0 != g);
+        all.extend(state.map(|s| (g, s)));
+    }
+    *done = on;
 }
 
 // ---- Valve's Game State Integration ----
@@ -189,8 +248,8 @@ fn cfg_text(game: Game, token: &str) -> String {
     let data = match game {
         Game::Dota2 => "\"provider\" \"1\"\n        \"map\" \"1\"\n        \"player\" \"1\"\n        \"hero\" \"1\"",
         Game::Cs2 => "\"provider\" \"1\"\n        \"map\" \"1\"\n        \"round\" \"1\"\n        \"player_id\" \"1\"\n        \"player_state\" \"1\"\n        \"player_match_stats\" \"1\"",
-        // Rocket League has a feed of its own, and no such file.
-        Game::RocketLeague => "",
+        // These have feeds of their own, and no such file.
+        Game::RocketLeague | Game::League => "",
     };
     format!(
         "\"Padloom\"\n{{\n    \"uri\" \"http://127.0.0.1:{PORT}/\"\n    \"timeout\" \"5.0\"\n    \"buffer\" \"0.5\"\n    \"throttle\" \"1.0\"\n    \"heartbeat\" \"15.0\"\n    \"auth\"\n    {{\n        \"token\" \"{token}\"\n    }}\n    \"data\"\n    {{\n        {data}\n    }}\n}}\n"
@@ -238,6 +297,7 @@ fn cfg_dir(game: Game) -> Option<PathBuf> {
         Game::Cs2 => (730, &["game", "csgo", "cfg"]),
         Game::Dota2 => (570, &["game", "dota", "cfg", "gamestate_integration"]),
         Game::RocketLeague => return rocket_cfg_dir(),
+        Game::League => return None,
     };
     Some(sub.iter().fold(steam_game_folder(app)?, |p, s| p.join(s)))
 }
@@ -256,38 +316,24 @@ pub fn steam_game_folder(app: u32) -> Option<PathBuf> {
     })
 }
 
-fn install() -> Vec<(Game, Setup)> {
-    let token = token();
-    [Game::Cs2, Game::Dota2, Game::RocketLeague]
-        .into_iter()
-        .map(|g| {
-            let state = match cfg_dir(g) {
-                None => Setup::NotInstalled,
-                Some(dir) if g == Game::RocketLeague => match rocket_switch(&dir, true) {
-                    Ok(()) => Setup::Ready,
-                    Err(e) => Setup::Failed(tf!("couldn't write to {}: {e}", dir.display())),
-                },
-                Some(dir) => match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(CFG_NAME), cfg_text(g, &token))) {
-                    Ok(()) => Setup::Ready,
-                    Err(e) => Setup::Failed(tf!("couldn't write to {}: {e}", dir.display())),
-                },
-            };
-            (g, state)
-        })
-        .collect()
+/// Puts Padloom's settings file in a game's folder, or switches Rocket League's own feed on.
+fn install(g: Game) -> Setup {
+    let Some(dir) = cfg_dir(g) else { return Setup::NotInstalled };
+    let done = if g == Game::RocketLeague { rocket_switch(&dir, true) } else { std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(CFG_NAME), cfg_text(g, &token()))) };
+    match done {
+        Ok(()) => Setup::Ready,
+        Err(e) => Setup::Failed(tf!("couldn't write to {}: {e}", dir.display())),
+    }
 }
 
-/// Takes Padloom's settings file out of the games' folders. Only ever that one file.
-fn uninstall() -> Vec<(Game, Setup)> {
-    for g in [Game::Cs2, Game::Dota2] {
-        if let Some(dir) = cfg_dir(g) {
-            let _ = std::fs::remove_file(dir.join(CFG_NAME));
-        }
-    }
-    if let Some(dir) = rocket_cfg_dir() {
+/// Takes it out again. Only ever that one file.
+fn uninstall(g: Game) {
+    let Some(dir) = cfg_dir(g) else { return };
+    if g == Game::RocketLeague {
         let _ = rocket_switch(&dir, false);
+    } else {
+        let _ = std::fs::remove_file(dir.join(CFG_NAME));
     }
-    Vec::new()
 }
 
 /// The score in a Counter-Strike 2 state, as [yours, theirs]. `mine` remembers your side: while
@@ -346,19 +392,16 @@ fn listen() {
             }
         }
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        if !ON.load(Ordering::Relaxed) {
-            continue;
-        }
         let Some(v) = body_of(&raw).and_then(|b| serde_json::from_slice::<Value>(b).ok()) else { continue };
         if v["auth"]["token"].as_str() != Some(token.as_str()) {
             continue;
         }
         let score = match v["provider"]["appid"].as_u64() {
-            Some(730) => {
+            Some(730) if is_on(Game::Cs2) => {
                 crate::matches::tell("Counter-Strike 2", cs2.take(&v));
                 cs2_score(&v, &mut mine)
             }
-            Some(570) => {
+            Some(570) if is_on(Game::Dota2) => {
                 crate::matches::tell("Dota 2", dota.take(&v));
                 dota_score(&v)
             }
@@ -401,7 +444,7 @@ fn poll_league() {
     loop {
         // The end of a match shows for some seconds only, and the card is made from it.
         std::thread::sleep(Duration::from_secs(if crate::matches::want().is_some() { 2 } else { 5 }));
-        if !ON.load(Ordering::Relaxed) || !LEAGUE_RUNNING.load(Ordering::Relaxed) {
+        if !LEAGUE_RUNNING.load(Ordering::Relaxed) {
             continue;
         }
         // No answer means no match is being played: the score runs out by itself.
@@ -533,7 +576,7 @@ fn follow_rocket() {
     let mut game = crate::matches::Rocket::default();
     loop {
         std::thread::sleep(Duration::from_secs(3));
-        if !ON.load(Ordering::Relaxed) || !ROCKET_RUNNING.load(Ordering::Relaxed) {
+        if !ROCKET_RUNNING.load(Ordering::Relaxed) {
             continue;
         }
         let open = |port: u16| std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2)).ok();
@@ -543,7 +586,7 @@ fn follow_rocket() {
             if let Some(found) = rocket_score(&v, &mut mine) {
                 put(found);
             }
-            ON.load(Ordering::Relaxed) && ROCKET_RUNNING.load(Ordering::Relaxed)
+            ROCKET_RUNNING.load(Ordering::Relaxed)
         };
         if let Some(stream) = open(ROCKET_PORT) {
             // Message after message, with nothing between them. Quiet for a while means no
@@ -632,6 +675,20 @@ pub fn describe() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_with_a_feed_is_known_by_its_name() {
+        for g in Game::ALL {
+            assert_eq!(Game::of(g.name()), Some(g));
+            assert_eq!(Game::of(&g.name().to_uppercase()), Some(g));
+        }
+        for other in ["Tom Clancy's Rainbow Six Siege", "VALORANT", "Dota", "League", ""] {
+            assert_eq!(Game::of(other), None, "{other}");
+        }
+        // Each has a place of its own among those switched on.
+        assert_eq!(Game::ALL.iter().fold(0, |set, g| set | g.bit()).count_ones(), 4);
+        assert_eq!(example(Game::RocketLeague, [3, 1]), "\u{1F7E6} Blue 3 \u{2013} 1 Orange \u{1F7E7}");
+    }
 
     #[test]
     fn rocket_league_gives_its_score_clock_and_overtime() {
@@ -751,7 +808,7 @@ mod tests {
 
     #[test]
     fn nothing_is_given_while_it_is_off() {
-        ON.store(false, Ordering::Relaxed);
+        ON.store(0, Ordering::Relaxed);
         put(Some(Live { score: [1, 2], line: String::new(), clock: None, training: false }));
         assert_eq!(current(), None);
     }

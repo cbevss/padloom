@@ -120,11 +120,6 @@ pub fn window_shot() -> Option<Shot> {
     screen::grab(screen::window_in_front()?)
 }
 
-/// Forgets the picture taken, so a new one is asked for.
-pub fn forget_still() {
-    *lock(&STILL) = None;
-}
-
 /// Seconds left before the picture is taken, while one is on its way.
 pub fn picture_in() -> Option<f32> {
     lock(&TAKE_AT).map(|t| t.saturating_duration_since(Instant::now()).as_secs_f32())

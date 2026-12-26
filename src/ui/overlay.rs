@@ -517,7 +517,7 @@ impl App {
                     }
                 });
                 ui.add_space(12.0);
-                match_card_settings(ui, &mut cfg.match_card, &mut cfg.discord.live_score);
+                match_card_settings(ui, &mut cfg.match_card, &mut cfg.discord);
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -679,7 +679,7 @@ mod tests {
 }
 
 /// The card after a match, for every game but Siege, whose own is in the Tracker tab.
-fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, live_score: &mut bool) {
+fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, discord: &mut crate::model::DiscordCfg) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         toggle_row(ui, "Card after each match", "When a match ends, your stats come up in the corner of the screen for a few seconds. Rainbow Six Siege has a card of its own, in the Tracker tab.", &mut m.on);
@@ -689,7 +689,10 @@ fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, live_score: &mut
         setting_row(ui, "During the match", "A small strip with your stats so far: in Rocket League your goals, shots, and how many of them went in", |ui| {
             segmented(ui, &mut m.during, &[(During::Always, "Always"), (During::Moments, "After goals and rounds"), (During::Off, "Off")]);
         });
-        toggle_row(ui, "Take the stats from the game", "Rocket League, Counter-Strike 2, Dota 2 and League of Legends give them to Padloom themselves. It is the same switch as \"Take the score from the game\" in the Discord tab.", live_score);
+        let mut asked = discord.asks_games();
+        if toggle_row(ui, "Take the stats from the game", "Rocket League, Counter-Strike 2, Dota 2 and League of Legends give them to Padloom themselves. It switches \"Take the score from the game\" for all four; the Discord tab has it for each one.", &mut asked) {
+            discord.ask_games(asked);
+        }
         toggle_row(ui, "Read the scoreboard in other games", "Padloom looks at the game's screen for the scoreboard, finds your name on it and reads your row. The game isn't touched, and nothing is saved or sent.", &mut m.boards);
         if m.boards {
             setting_row(ui, "Your names in games", "How Padloom knows your row. Put commas between several; your name in the Tracker tab counts too.", |ui| {

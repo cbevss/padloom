@@ -517,7 +517,8 @@ impl App {
 
     /// Dev aid: PADLOOM_SNAPSHOT_TRACKER="pc|Name|matches||mine" poses a snapshot as that player
     /// on that tab. The fourth part is a match to open or a name to search for; without "mine"
-    /// the player is someone looked up.
+    /// the player is someone looked up. A sixth is which stretch of time the figures over the
+    /// matches are of, by its number.
     fn tracker_pose(&mut self, cfg: &mut Config) {
         let Ok(pose) = std::env::var("PADLOOM_SNAPSHOT_TRACKER") else { return };
         let parts: Vec<&str> = pose.split('|').collect();
@@ -538,6 +539,7 @@ impl App {
             t.viewing = Some(who.clone());
         }
         t.shown = Some(who.clone());
+        t.window = part(5).parse().unwrap_or(0);
         let on = |part: Part| (if mine { Tab::Mine } else { Tab::Player }, part);
         (t.tab, t.here.part) = match part(2) {
             "profile" => on(Part::Home),

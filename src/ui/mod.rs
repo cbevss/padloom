@@ -97,6 +97,7 @@ pub struct App {
     tray: Option<tray::Tray>,
     /// The game's clock as last given to Discord, and when.
     game_clock: Option<(Instant, crate::screenscore::Clock)>,
+    games: discord_page::Games,
     tracker: tracker_page::Ui,
     admin: admin_page::Ui,
     tray_error: Option<String>,
@@ -326,6 +327,7 @@ impl App {
             hwnd,
             tray,
             game_clock: None,
+            games: Default::default(),
             tracker: Default::default(),
             admin: Default::default(),
             tray_error,
@@ -2042,6 +2044,7 @@ impl eframe::App for App {
         theme::sync(ctx, cfg.theme, cfg.accent, cfg.input_glow);
         crate::design::set_active(cfg.design_on.then_some(&cfg.design));
         cfg.learn_games(&status.games);
+        self.notice_games(&mut cfg);
         crate::mice::set_look(cfg.keyboard_look);
         crate::keyboards::set_look(cfg.keyboard_look);
         crate::keyboards::set_choice(&cfg.keyboard_pic);

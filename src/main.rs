@@ -294,6 +294,8 @@ fn main() -> eframe::Result<()> {
         for g in games::installed() {
             println!("{} | {} | {}", g.name, g.kind.label(), g.exe.as_deref().unwrap_or("-"));
         }
+        // And the names the Discord page lists.
+        println!("{}\nopen now: {:?}", games::names().join("\n"), platform::running_games().iter().map(|g| &g.0).collect::<Vec<_>>());
         return Ok(());
     }
     if args.iter().any(|a| a == "--motion-test") {

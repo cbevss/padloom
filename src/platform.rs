@@ -156,14 +156,16 @@ const GAME_DIRS: &[&str] = &[
 ];
 
 /// Launchers and helpers that live in game folders but aren't games.
-const NOT_GAMES: &[&str] = &["epicgameslauncher", "epicwebhelper", "unrealcefsubprocess", "crashreportclient", "riotclientservices", "riotclientux", "battle.net", "agent", "eadesktop", "eabackgroundservice"];
+const NOT_GAMES: &[&str] = &["epicgameslauncher", "epicwebhelper", "unrealcefsubprocess", "crashreportclient", "riotclientservices", "riotclientux", "battle.net", "agent", "eadesktop", "eabackgroundservice", "mcplaceholderstub"];
 
 /// Programs Steam installs beside games that aren't games: Wallpaper Engine (wallpaper32,
-/// wallpaper64 and its helpers), SteamVR and Steam's own shared files.
-const NOT_GAME_DIRS: &[&str] = &["\\steamapps\\common\\wallpaper_engine\\", "\\steamapps\\common\\steamvr\\", "\\steamapps\\common\\steamworks shared\\", "\\steamapps\\common\\steam controller configs\\"];
+/// wallpaper64 and its helpers), SteamVR and Steam's own shared files. And Riot's and Epic's
+/// launchers with what they run beside their games, such as Epic's overlay, which stays open
+/// after the game has closed.
+const NOT_GAME_DIRS: &[&str] = &["\\riot games\\riot client", "\\epic games\\launcher\\", "\\epic games\\epic online services\\", "\\steamapps\\common\\wallpaper_engine\\", "\\steamapps\\common\\steamvr\\", "\\steamapps\\common\\steamworks shared\\", "\\steamapps\\common\\steam controller configs\\"];
 
 /// Game name from an executable path, if it's inside a game library folder.
-fn game_from_path(path: &str) -> Option<String> {
+pub fn game_from_path(path: &str) -> Option<String> {
     let p = path.to_lowercase().replace('/', "\\");
     if !GAME_DIRS.iter().any(|d| p.contains(d)) || NOT_GAME_DIRS.iter().any(|d| p.contains(d)) {
         return None;
@@ -190,19 +192,25 @@ fn game_from_path(path: &str) -> Option<String> {
 
 /// Name of a running game, if any (checked at most every two seconds).
 pub fn running_game() -> Option<String> {
-    running().map(|g| g.0)
+    running_games().into_iter().next().map(|g| g.0)
 }
 
 /// Where the running game's program is, if there is one.
 pub fn running_game_path() -> Option<String> {
-    running().map(|g| g.1)
+    running_games().into_iter().next().map(|g| g.1)
 }
 
-/// The running game's name and its program's path.
-fn running() -> Option<(String, String)> {
+/// What the game whose program this is would be called while it runs.
+pub fn name_of_game(path: &str) -> Option<String> {
+    game_from_path(path).map(|g| game_title(path).unwrap_or(g))
+}
+
+/// Every game running, each once: its name and its program's path.
+pub fn running_games() -> Vec<(String, String)> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, Option<(String, String)>)>> = Mutex::new(None);
+    type Found = Option<(Instant, Vec<(String, String)>)>;
+    static CACHE: Mutex<Found> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, g)) = c.as_ref() {
         if t.elapsed() < Duration::from_secs(2) {
@@ -215,8 +223,9 @@ fn running() -> Option<(String, String)> {
 }
 
 /// The game's name as its store writes it ("Tom Clancy's Rainbow Six Siege"), where the path
-/// gives a way to find it: Steam keeps it in a small file beside the library, and elsewhere the
-/// game's own folder is used when it reads like a title. None leaves the name made from the exe.
+/// gives a way to find it: Steam keeps it in a small file beside the library, the Epic Games
+/// launcher in a list of its own, and elsewhere the game's own folder is used when it reads like
+/// a title. None leaves the name made from the exe.
 fn game_title(path: &str) -> Option<String> {
     use std::sync::Mutex;
     static FOUND: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
@@ -233,6 +242,7 @@ fn game_title(path: &str) -> Option<String> {
     let title = (lib == "\\steamapps\\common\\")
         .then(|| steam_title(std::path::Path::new(&p[..at]).join("steamapps").as_path(), folder))
         .flatten()
+        .or_else(|| (lib == "\\epic games\\").then(|| crate::games::epic_title(&key)).flatten())
         .or_else(|| reads_like_a_title(folder).then(|| folder.to_string()))
         .map(|t| tidy_title(&t));
     if found.len() >= 32 {
@@ -264,17 +274,18 @@ fn reads_like_a_title(folder: &str) -> bool {
 }
 
 /// Trademark signs are dropped: they read oddly in a status.
-fn tidy_title(t: &str) -> String {
+pub fn tidy_title(t: &str) -> String {
     t.replace(['\u{2122}', '\u{00AE}', '\u{00A9}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn scan_games() -> Option<(String, String)> {
+fn scan_games() -> Vec<(String, String)> {
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     let mut pids = vec![0u32; 4096];
     let mut got = 0u32;
+    let mut found: Vec<(String, String)> = Vec::new();
     unsafe {
         if K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut got) == 0 {
-            return None;
+            return found;
         }
         for &pid in &pids[..got as usize / 4] {
             if pid == 0 {
@@ -290,13 +301,13 @@ fn scan_games() -> Option<(String, String)> {
             CloseHandle(h);
             if ok != 0 && len > 0 && (len as usize) <= buf.len() {
                 let path = OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned();
-                if let Some(g) = game_from_path(&path) {
-                    return Some((game_title(&path).unwrap_or(g), path));
+                if let Some(name) = name_of_game(&path).filter(|n| !found.iter().any(|f| f.0 == *n)) {
+                    found.push((name, path));
                 }
             }
         }
     }
-    None
+    found
 }
 
 #[cfg(test)]
@@ -340,6 +351,12 @@ mod game_tests {
         // Wallpaper Engine comes from Steam but is no game.
         assert_eq!(game_from_path(r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"), None);
         assert_eq!(game_from_path(r"D:\SteamLibrary\steamapps\common\wallpaper_engine\bin\webwallpaper32.exe"), None);
+        // Riot's launcher runs beside its games, and is none.
+        assert_eq!(game_from_path(r"C:\Riot Games\Riot Client\RiotClientElectron\Riot Client.exe"), None);
+        for epic in [r"C:\Users\me\AppData\Local\Epic Games\Launcher\Overlay\EOSOverlayRenderer-Win64-Shipping.exe", r"C:\Program Files (x86)\Epic Games\Epic Online Services\EpicOnlineServicesUserHelper.exe"] {
+            assert_eq!(game_from_path(epic), None, "{epic}");
+        }
+        assert_eq!(game_from_path(r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe").as_deref(), Some("VALORANT"));
     }
 }
 

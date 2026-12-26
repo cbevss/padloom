@@ -2012,22 +2012,23 @@ impl Default for ScoreAreas {
     }
 }
 
+/// What shows on Discord while one game is open, or while none is.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
-pub struct DiscordCfg {
-    pub enabled: bool,
+pub struct StatusCfg {
+    /// The game it is for, by the name Padloom has for it. Empty is while no game is open.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub game: String,
     pub mode: PresenceMode,
     /// The Discord application whose name shows as the title.
     pub app_id: String,
     pub show_score: bool,
     /// Take the score from the game itself where it offers one (see `livescore`).
     pub live_score: bool,
-    /// Where each game shows its score on screen, for Padloom to read it there (see `screenscore`).
-    pub score_areas: Vec<ScoreAreas>,
     /// Each team's colour, for a score read off the screen: shown as a coloured square beside its number.
     pub my_colour: TeamColour,
     pub their_colour: TeamColour,
-    /// Show nothing unless a game is running.
+    /// Show nothing unless a game is running: only means something while none is.
     pub only_in_game: bool,
     pub show_time: bool,
     /// Show the game's own clock, read off the screen, beside the score.
@@ -2035,9 +2036,68 @@ pub struct DiscordCfg {
     pub custom: CustomPresence,
 }
 
-impl Default for DiscordCfg {
+impl Default for StatusCfg {
     fn default() -> Self {
-        Self { enabled: false, mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, show_game_clock: false, score_areas: Vec::new(), custom: CustomPresence::default() }
+        Self { game: String::new(), mode: PresenceMode::Game, app_id: String::new(), show_score: true, live_score: false, my_colour: TeamColour::None, their_colour: TeamColour::None, only_in_game: true, show_time: true, show_game_clock: false, custom: CustomPresence::default() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct DiscordCfg {
+    pub enabled: bool,
+    /// What a game shows until it has settings of its own. Up to 2.16.0 there was only this one,
+    /// for every game, so what was set then is what each game starts from.
+    #[serde(flatten)]
+    pub start: StatusCfg,
+    /// The games with settings of their own, and those for while no game is open.
+    pub games: Vec<StatusCfg>,
+    /// Games seen running, newest first: the name and the program's path, in lower case.
+    pub seen: Vec<(String, String)>,
+    /// Where each game shows its score on screen, for Padloom to read it there (see `screenscore`).
+    pub score_areas: Vec<ScoreAreas>,
+}
+
+impl DiscordCfg {
+    /// The settings for a game, or with None those for while no game is open.
+    pub fn of(&self, game: Option<&str>) -> &StatusCfg {
+        let name = game.unwrap_or("");
+        self.games.iter().find(|s| s.game.eq_ignore_ascii_case(name)).unwrap_or(&self.start)
+    }
+
+    /// The same, to change: from here on they are that game's alone.
+    pub fn of_mut(&mut self, game: Option<&str>) -> &mut StatusCfg {
+        let name = game.unwrap_or("");
+        let at = self.games.iter().position(|s| s.game.eq_ignore_ascii_case(name)).unwrap_or_else(|| {
+            self.games.push(StatusCfg { game: name.to_string(), ..self.start.clone() });
+            self.games.len() - 1
+        });
+        &mut self.games[at]
+    }
+
+    /// Whether every game that gives its figures itself is asked for them.
+    pub fn asks_games(&self) -> bool {
+        crate::livescore::Game::ALL.iter().all(|g| self.of(Some(g.name())).live_score)
+    }
+
+    pub fn ask_games(&mut self, on: bool) {
+        for g in crate::livescore::Game::ALL {
+            self.of_mut(Some(g.name())).live_score = on;
+        }
+    }
+
+    /// Remembers a game that has just been opened. `was` is what it was called by its program
+    /// alone: what an older version kept under that name moves to the one it has now.
+    pub fn saw(&mut self, name: &str, was: Option<&str>, path: &str) {
+        let drawn = |all: &[ScoreAreas], n: &str| all.iter().any(|a| a.game == n && a.any_set());
+        if let Some(was) = was.filter(|w| *w != name && drawn(&self.score_areas, w) && !drawn(&self.score_areas, name)) {
+            self.score_areas.retain(|a| a.game != name);
+            self.score_areas.iter_mut().filter(|a| a.game == was).for_each(|a| a.game = name.to_string());
+        }
+        let path = path.to_lowercase().replace('/', "\\");
+        self.seen.retain(|s| s.1 != path && !s.0.eq_ignore_ascii_case(name));
+        self.seen.insert(0, (name.to_string(), path));
+        self.seen.truncate(60);
     }
 }
 
@@ -2362,6 +2422,52 @@ mod set_tests {
         assert_eq!(row.game_switch(Some("other.exe"), 1, &mut mem), Some(3));
         assert_eq!(row.game_switch(Some("explorer.exe"), 3, &mut mem), Some(0));
         assert_eq!(row.game_switch(Some("explorer.exe"), 0, &mut mem), None);
+    }
+
+    #[test]
+    fn every_game_has_discord_settings_of_its_own() {
+        // Settings from 2.16.0, when there was one lot for every game: each game starts from them.
+        let mut d: DiscordCfg = serde_json::from_str(r#"{"enabled":true,"mode":"Custom","app_id":"123456789012345678","show_score":false,"live_score":true,"my_colour":"Blue","only_in_game":false,"show_time":false,"show_game_clock":true,"custom":{"details":"Ranked"},"score_areas":[{"game":"Halo","mine":{"x":0.1,"y":0.1,"w":0.05,"h":0.05},"theirs":{"x":0.2,"y":0.1,"w":0.05,"h":0.05},"every_secs":9.0}]}"#).unwrap();
+        assert!(d.enabled && d.score_areas[0].is_ready() && d.games.is_empty());
+        for game in [None, Some("Halo"), Some("Rust")] {
+            let s = d.of(game);
+            assert_eq!((s.mode, s.app_id.as_str(), s.custom.details.as_str(), s.my_colour), (PresenceMode::Custom, "123456789012345678", "Ranked", TeamColour::Blue), "{game:?}");
+            assert_eq!((s.show_score, s.live_score, s.only_in_game, s.show_time, s.show_game_clock), (false, true, false, false, true), "{game:?}");
+        }
+        // One game's are changed: no other's are, nor those for while no game is open.
+        let halo = d.of_mut(Some("Halo"));
+        (halo.mode, halo.show_time, halo.custom.details) = (PresenceMode::Game, true, "Halo only".into());
+        d.of_mut(None).only_in_game = true;
+        assert_eq!((d.of(Some("halo")).mode, d.of(Some("Halo")).custom.details.as_str(), d.of(Some("Halo")).only_in_game), (PresenceMode::Game, "Halo only", false));
+        assert_eq!((d.of(Some("Rust")).mode, d.of(Some("Rust")).show_time, d.of(Some("Rust")).only_in_game), (PresenceMode::Custom, false, false));
+        assert_eq!((d.of(None).mode, d.of(None).only_in_game), (PresenceMode::Custom, true));
+        // Changing one again changes the same one, and all of it is kept in the file.
+        d.of_mut(Some("Halo")).show_score = true;
+        assert_eq!(d.games.len(), 2);
+        assert_eq!(serde_json::from_str::<DiscordCfg>(&serde_json::to_string(&d).unwrap()).unwrap(), d);
+        // The match card's switch is for the four games that give their figures.
+        assert!(d.asks_games());
+        d.of_mut(Some("Dota 2")).live_score = false;
+        assert!(!d.asks_games() && d.of(Some("Rocket League")).live_score);
+        d.ask_games(true);
+        assert!(d.asks_games() && !d.of(Some("Dota 2")).show_score);
+        // A fresh start: nothing shows on Discord, and no game's folder is written to.
+        let fresh = DiscordCfg::default();
+        assert!(!fresh.enabled && fresh.of(None).only_in_game && !fresh.of(Some("Rocket League")).live_score);
+    }
+
+    #[test]
+    fn a_game_opened_is_remembered_and_keeps_its_boxes_under_a_new_name() {
+        let spot = |x: f32| Area { x, y: 0.1, w: 0.05, h: 0.05 };
+        let drawn = |game: &str, x: f32| ScoreAreas { game: game.into(), mine: spot(x), theirs: spot(x + 0.2), ..Default::default() };
+        let mut d = DiscordCfg { score_areas: vec![drawn("Gtav Enhanced", 0.1), ScoreAreas { game: "Grand Theft Auto V".into(), ..Default::default() }, drawn("Hd64", 0.3), drawn("Hollow Deep", 0.4)], ..Default::default() };
+        d.saw("Grand Theft Auto V", Some("Gtav Enhanced"), "C:/Epic Games/GTAV/GTAV_Enhanced.exe");
+        assert_eq!(d.score_areas.iter().filter(|a| a.game == "Grand Theft Auto V").map(|a| a.mine.x).collect::<Vec<_>>(), [0.1]);
+        // Boxes already drawn under the new name stay as they are.
+        d.saw("Hollow Deep", Some("Hd64"), "C:/Riot Games/Hollow Deep/hd64.exe");
+        assert_eq!(d.score_areas.iter().map(|a| (a.game.as_str(), a.mine.x)).collect::<Vec<_>>(), [("Grand Theft Auto V", 0.1), ("Hd64", 0.3), ("Hollow Deep", 0.4)]);
+        d.saw("Grand Theft Auto V", None, "c:\\epic games\\gtav\\gtav_enhanced.exe");
+        assert_eq!(d.seen, [("Grand Theft Auto V".to_string(), "c:\\epic games\\gtav\\gtav_enhanced.exe".to_string()), ("Hollow Deep".to_string(), "c:\\riot games\\hollow deep\\hd64.exe".to_string())]);
     }
 
     #[test]

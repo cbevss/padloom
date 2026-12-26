@@ -61,15 +61,26 @@ impl Went {
     }
 }
 
+/// The stretches of time the figures over the matches can be of.
+const STRETCHES: [&str; 4] = ["Past 7 days", "Past 30 days", "Today", "Past 24 hours"];
+/// Which of them is the last 24 hours. It comes first in the list.
+const DAY_BACK: usize = 3;
+
 /// Since when a stretch of time over the matches reaches, in seconds since 1970, with the
 /// relay's address for its totals.
 fn stretch(id: &str, window: usize, playlist: Option<&str>, now: i64) -> (i64, String) {
     let only = playlist.map(|p| format!("&playlist={p}")).unwrap_or_default();
-    // Whole days, so the question stays the same all day and is asked once.
-    let days = [7, 30, 1][window.min(2)];
-    let first = (now / 86_400 - days + 1) * 86_400;
-    let day = |at: i64| format!("{}T00:00:00Z", crate::health::day_of(at.max(0) as u64));
-    (first, format!("/profile/{id}/summary?end_date={}{only}&start_date={}", day((now / 86_400 + 1) * 86_400), day(first)))
+    let date = |at: i64| format!("{}T{:02}:00:00Z", crate::health::day_of(at.max(0) as u64), at.rem_euclid(86_400) / 3600);
+    // Whole days, so the question stays the same all day and is asked once. The last 24 hours go
+    // back from this moment, and are asked for from the full hour before that.
+    let (first, from) = match window {
+        DAY_BACK => (now - 86_400, now - 86_400 - now.rem_euclid(3600)),
+        _ => {
+            let first = (now / 86_400 - [7, 30, 1][window.min(2)] + 1) * 86_400;
+            (first, first)
+        }
+    };
+    (first, format!("/profile/{id}/summary?end_date={}{only}&start_date={}", date((now / 86_400 + 1) * 86_400), date(from)))
 }
 
 /// Lights a button-like box under the pointer.
@@ -596,13 +607,12 @@ impl App {
         ]
         .map(|(label, (value, colour))| (label, value, colour));
         let window = &mut self.tracker.window;
-        let names = ["Past 7 days", "Past 30 days", "Today"];
-        let longest = names.iter().map(|name| ui.painter().layout_no_wrap(ts(name), egui::FontId::proportional(13.5), ink()).size().x).fold(0.0, f32::max);
+        let longest = STRETCHES.iter().map(|name| ui.painter().layout_no_wrap(ts(name), egui::FontId::proportional(13.5), ink()).size().x).fold(0.0, f32::max);
         strip(ui, (longest + 66.0).max(150.0), |ui| {
             roomy(ui);
-            egui::ComboBox::from_id_salt("match-window").width(ui.available_width() - 4.0).selected_text(rt(names[(*window).min(2)])).show_ui(ui, |ui| {
-                for (n, name) in names.iter().enumerate() {
-                    if ui.selectable_label(*window == n, rt(*name)).clicked() {
+            egui::ComboBox::from_id_salt("match-window").width(ui.available_width() - 4.0).selected_text(rt(STRETCHES[(*window).min(DAY_BACK)])).show_ui(ui, |ui| {
+                for n in [DAY_BACK, 0, 1, 2] {
+                    if ui.selectable_label(*window == n, rt(STRETCHES[n])).clicked() {
                         *window = n;
                     }
                 }
@@ -898,5 +908,19 @@ mod tests {
         assert!(path.starts_with("/profile/x/summary?end_date=") && path.contains("&playlist=ranked&start_date="), "{path}");
         // The same question an hour later, so it is asked once.
         assert_eq!(stretch("x", 0, Some("ranked"), now - now % 86_400), stretch("x", 0, Some("ranked"), now - now % 86_400 + 3600));
+    }
+
+    #[test]
+    fn the_past_24_hours_reach_over_midnight() {
+        assert_eq!(STRETCHES[DAY_BACK], "Past 24 hours");
+        // Twenty past two in the morning: "today" began two hours ago, this stretch a day ago.
+        let now = 1_798_113_900 / 86_400 * 86_400 + 2 * 3600 + 20 * 60;
+        let (since, path) = stretch("x", DAY_BACK, None, now);
+        assert_eq!((now - since, now - stretch("x", 2, None, now).0), (86_400, 2 * 3600 + 20 * 60));
+        let yesterday = crate::health::day_of(now as u64 - 86_400);
+        assert!(path.ends_with(&format!("&start_date={yesterday}T02:00:00Z")), "{path}");
+        // Asked once an hour at most, not every second.
+        assert_eq!(path, stretch("x", DAY_BACK, None, now + 600).1);
+        assert_ne!(path, stretch("x", DAY_BACK, None, now + 3600).1);
     }
 }
