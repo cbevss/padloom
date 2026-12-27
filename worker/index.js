@@ -2,6 +2,8 @@
 //
 // Reports sent from Padloom (/report, /api/report/ and /api/reports) are in reports.js. Signing in
 // (/signin, /api/account and /api/accounts) is in accounts.js, and what an admin may do in admin.js.
+// Claiming a Siege profile (/api/claims) is in claims.js, and who uses Padloom in a match
+// (/api/presence) in presence.js.
 //
 // /api/r6/ is Padloom's way to the stats.cc API for Rainbow Six Siege. The stats.cc key is a
 // secret kept in Cloudflare (STATS_CC_KEY): it is added to requests here and never sent to
@@ -11,9 +13,11 @@
 // Searching for a player by name is answered from the players kept in players.js when it can be,
 // and by stats.cc when it can't. Either way it gives names and levels only.
 
-import { Accounts, account, owner, signIn } from "./accounts.js";
+import { Accounts, account, comes, owner, signIn } from "./accounts.js";
 import { admin } from "./admin.js";
+import { claims } from "./claims.js";
 import { AT_ONCE, LEAST, Players, closest, hidden, listed, manage, people, players } from "./players.js";
+import { Presence, presence } from "./presence.js";
 import { Reports, page, reports } from "./reports.js";
 
 const UPSTREAM = "https://api.stats.cc/siege/v2";
@@ -73,6 +77,12 @@ function route(path, params) {
       if (NAME.test(name)) return { ...made(`/profiles/${parts[1]}/${encodeURIComponent(name)}`, "", 5 * MINUTE), who: { platform: parts[1], name } };
     }
   }
+  // Everybody in a match at once, which stats.cc counts as one look-up.
+  if (parts.length === 1 && parts[0] === "lobby") {
+    const ids = [...new Set((params.get("ids") || "").toLowerCase().split(","))].sort(), season = params.get("season");
+    if (ids.length > LOBBY || !ids.every((id) => UUID.test(id)) || (season !== null && !SLUG.test(season))) return null;
+    return { to: "/profiles/batch", keep: 10 * MINUTE, kept: `/lobby?${ids}&${season || ""}`, ask: { profile_ids: ids }, trim: (all) => lobby(all, season) };
+  }
   // A match that has ended never changes, but its players may hide their profiles, and then have
   // to be gone from here within a day.
   if (parts.length === 2 && parts[0] === "match" && UUID.test(parts[1])) return made(`/matches/${parts[1].toLowerCase()}`, "", DAY);
@@ -84,6 +94,32 @@ function route(path, params) {
   if (parts.length === 2 && parts[0] === "distribution" && parts[1] === "ranks")
     return made("/distributions/ranks", pick({ platform: PLATFORM, playlist: SLUG, season: SLUG }, ["platform"]), 6 * HOUR);
   return null;
+}
+
+// The most profiles stats.cc gives at once: as many as a match has players.
+const LOBBY = 10;
+
+/** Of whole profiles, what Padloom's scoreboard shows: who they are, their ranks, and one season's figures. */
+function lobby(answer, season) {
+  const all = Array.isArray(answer) ? answer : Object.values(answer || {}).find(Array.isArray) || [];
+  const ranks = (records) => Object.fromEntries(Object.entries(records || {}).map(([when, r]) => [when, { rank: r?.rank, rank_points: r?.rank_points, max_rank: r?.max_rank, max_rank_points: r?.max_rank_points }]));
+  return all.filter((p) => p && UUID.test(p.id) && p.hidden !== true).map((p) => ({
+    id: p.id.toLowerCase(), user_id: p.user_id, platform: p.platform, username: p.username, level: p.level,
+    ranked_season_records: ranks(p.ranked_season_records),
+    ranked_solo_season_records: ranks(p.ranked_solo_season_records),
+    legend_season_records: ranks(p.legend_season_records),
+    season_mode_records: season && p.season_mode_records?.[season] ? { [season]: p.season_mode_records[season] } : {},
+    // Empty for most players; where stats.cc has them, the board shows who they play most.
+    top_operators: tops(p.top_operators),
+  }));
+}
+
+/** The few most played operators of each list, with nothing but what is shown of them. */
+function tops(lists) {
+  const some = (list) => (Array.isArray(list) ? list : []).filter((o) => o && SLUG.test(o.operator || ""))
+    .sort((a, b) => (b.rounds_played || 0) - (a.rounds_played || 0)).slice(0, 24)
+    .map(({ operator, rounds_played, wins, losses, kills, deaths }) => ({ operator, rounds_played, wins, losses, kills, deaths }));
+  return Object.fromEntries(Object.entries(lists || {}).slice(0, 12).map(([key, list]) => [key, some(list)]).filter(([, list]) => list.length));
 }
 
 const json = (body, status = 200, more = {}) =>
@@ -99,10 +135,13 @@ async function siege(request, env, ctx, url) {
   if (!found) return json({ kind: "not_found" }, 404);
   if (found.search) return search(request, env, ctx, found);
   // Someone who asked not to be shown by Padloom is as good as unknown to it.
-  const shut = found.who || found.about ? await hidden(env) : new Set();
+  const shut = found.who || found.about || found.ask ? await hidden(env) : new Set();
   const unknown = () => json({ kind: "unknown_profile" }, 404);
   if (shut.has(found.about || found.who?.id)) return unknown();
   const answer = await relay(request, env, ctx, found);
+  if (shut.size && found.ask && answer.status === 200) {
+    try { return json((await answer.clone().json()).filter((p) => !shut.has(p.id))); } catch { return unknown(); }
+  }
   if (shut.size && found.who?.name && answer.status === 200) {
     try { if (shut.has((await answer.clone().json()).id)) return unknown(); } catch {}
   }
@@ -113,7 +152,7 @@ async function siege(request, env, ctx, url) {
 async function search(request, env, ctx, found) {
   const { platform, part } = found.search;
   if (env.SEARCHES) {
-    const { success } = await env.SEARCHES.limit({ key: request.headers.get("cf-connecting-ip") || "unknown" });
+    const { success } = await env.SEARCHES.limit({ key: comes(request) });
     if (!success) return json({ kind: "rate_limited" }, 429, { "retry-after": "60" });
   }
   if (part.length < LEAST) return json([]);
@@ -145,13 +184,13 @@ async function note(env, found, status, text) {
 /** Asks stats.cc, or gives the answer kept from the last time unless it has to be asked `again`. */
 async function relay(request, env, ctx, found, again = false) {
   const cache = caches.default;
-  const kept = new Request("https://relay.padloom.internal/r6" + found.to);
+  const kept = new Request("https://relay.padloom.internal/r6" + (found.kept || found.to));
   const hit = again ? null : await cache.match(kept);
   if (hit) return json(await hit.text(), hit.status, { "x-padloom-kept": "yes" });
 
   // Only answers that have to be fetched count against an address's allowance.
   if (env.ASKS) {
-    const { success } = await env.ASKS.limit({ key: request.headers.get("cf-connecting-ip") || "unknown" });
+    const { success } = await env.ASKS.limit({ key: comes(request) });
     if (!success) return json({ kind: "rate_limited", message: "Too many look-ups from this address. Try again in a minute." }, 429, { "retry-after": "60" });
   }
   // Once stats.cc says the day's or month's allowance is used up, it is not asked again until it resets.
@@ -160,11 +199,16 @@ async function relay(request, env, ctx, found, again = false) {
 
   let answer;
   try {
-    answer = await fetch((env.STATS_CC_API || UPSTREAM) + found.to, { headers: { "x-api-key": env.STATS_CC_KEY, accept: "application/json" } });
+    const headers = { "x-api-key": env.STATS_CC_KEY, accept: "application/json" };
+    const ask = found.ask && { method: "POST", body: JSON.stringify(found.ask) };
+    answer = await fetch((env.STATS_CC_API || UPSTREAM) + found.to, ask ? { ...ask, headers: { ...headers, "content-type": "application/json" } } : { headers });
   } catch {
     return json({ kind: "unreachable" }, 502);
   }
-  const text = await answer.text();
+  let text = await answer.text();
+  if (found.trim && answer.status === 200) {
+    try { text = JSON.stringify(found.trim(JSON.parse(text))); } catch { return json({ kind: "unreachable" }, 502); }
+  }
   if (answer.status === 429) {
     let kind = "rate_limited";
     try { kind = JSON.parse(text).kind || kind; } catch {}
@@ -183,7 +227,7 @@ async function relay(request, env, ctx, found, again = false) {
 }
 
 // Cloudflare finds the stores by these names.
-export { Accounts, Players, Reports };
+export { Accounts, Players, Presence, Reports };
 
 export default {
   async fetch(request, env, ctx) {
@@ -195,11 +239,13 @@ export default {
     if (url.pathname === "/api/health") return json({ ok: true, key: Boolean(env.STATS_CC_KEY) });
     if (url.pathname.startsWith("/api/r6/")) return siege(request, env, ctx, url);
     if (url.pathname === "/api/account" || url.pathname.startsWith("/api/account/")) return account(request, env, url);
-    if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/"))
-      return admin(request, env, url, async (path, params, again, quiet = false) => {
-        const found = env.STATS_CC_KEY ? route(path, params) : null;
-        return found ? relay(request, env, ctx, { ...found, quiet }, again) : json({ kind: "not_found" }, 404);
-      });
+    const look = async (path, params, again, quiet = false) => {
+      const found = env.STATS_CC_KEY ? route(path, params) : null;
+      return found ? relay(request, env, ctx, { ...found, quiet }, again) : json({ kind: "not_found" }, 404);
+    };
+    if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/")) return admin(request, env, url, look);
+    if (url.pathname === "/api/claims" || url.pathname.startsWith("/api/claims/")) return claims(request, env, url, look);
+    if (url.pathname === "/api/presence" || url.pathname.startsWith("/api/presence/")) return presence(request, env, url);
     if (url.pathname.startsWith("/api/accounts")) {
       const said = await owner(request, env, url);
       return said ? json(said) : json({ kind: "not_found" }, 404);

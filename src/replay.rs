@@ -6,6 +6,7 @@
 //! What the files look like was learnt from r6-dissect (see NOTICE.md) and from comparing the
 //! figures with finished matches.
 
+use crate::board::{Ban, Line, Past};
 use crate::model::Player;
 use crate::fights::{Hit, Kill as Death, Report, Someone};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +55,8 @@ pub struct Round {
     pub clutch: u32,
     /// The damage of the round.
     pub damage: Report,
+    /// The round as the scoreboard needs it: everybody's.
+    pub past: Past,
 }
 
 /// A match, added up from its rounds.
@@ -139,6 +142,8 @@ pub(crate) struct Seat {
     id: String,
     name: String,
     operator: String,
+    /// The number of the operator's picture.
+    portrait: u64,
     pub(crate) team: usize,
     /// The name the round's events know them by: "YOU" for whoever was playing on this PC.
     shown: String,
@@ -199,6 +204,7 @@ fn seats_in(facts: &[(String, String)]) -> Option<Vec<Seat>> {
             ("profileid", Some(s)) => s.id = value.clone(),
             ("playername", Some(s)) => s.name = value.clone(),
             ("rolename", Some(s)) => s.operator = value.clone(),
+            ("roleportrait", Some(s)) => s.portrait = value.parse().unwrap_or(0),
             ("team", Some(s)) => s.team = value.parse::<usize>().ok().filter(|t| *t < 2)?,
             _ => {}
         }
@@ -246,13 +252,38 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     let won = score[mine.team] > started[mine.team];
     let first = kills.iter().find(|k| k.of.is_some());
     let id = fact("id")?.to_string();
-    let damage = damage(&body, &seats, &kills, me, Report { id: id.clone(), number: number("roundnumber").unwrap_or(0), ..Default::default() });
+    let which = number("roundnumber").unwrap_or(0);
+    let damage = damage(&body, &seats, &kills, me, Report { id: id.clone(), number: which, ..Default::default() });
+    let map = fact("worldid").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let kind = number("matchtype").unwrap_or(0);
+    let rounds = [number("roundspermatch")?, number("roundspermatchovertime").unwrap_or(0)];
+    let picks = picks(&body);
+    let mut past = Past {
+        id: id.clone(),
+        number: which,
+        map: map_name(map).to_string(),
+        kind: kind_name(kind).to_string(),
+        mode: if fact("gamemodeid") == Some("327933806") { "Bomb" } else { "" }.to_string(),
+        rounds,
+        score: Some(score),
+        won: (0..2).find(|&t| score[t] > started[t]),
+        attack: attacking(&picks, &seats),
+        lines: lines(&seats, &kills, &damage, me, (0..2).find(|&t| score[t] > started[t])),
+        bans: picks.into_iter().filter(|p| p.2).map(|p| Ban { attacker: p.1, operator: operator_name(p.0).to_string(), by: None }).collect(),
+        live: false,
+        ..Default::default()
+    };
+    past.tell(&damage);
+    let mut damage = damage;
+    damage.map = past.map.clone();
+    damage.attack = past.attack.map(|t| t == mine.team);
+    damage.won = past.won.map(|t| t == mine.team);
     Some(Round {
         id,
-        map: fact("worldid").and_then(|v| v.parse().ok()).unwrap_or(0),
-        kind: number("matchtype").unwrap_or(0),
-        number: number("roundnumber").unwrap_or(0),
-        rounds: [number("roundspermatch")?, number("roundspermatchovertime").unwrap_or(0)],
+        map,
+        kind,
+        number: which,
+        rounds,
         score,
         team: mine.team,
         kills: mine.after[0],
@@ -265,7 +296,82 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
         survived: rose(1) == 0,
         clutch: if won { left_alone(&seats, &kills, me) } else { 0 },
         damage,
+        past,
     })
+}
+
+/// What is said of an operator when both sides have chosen: that it is one, for which side, and
+/// the number of its picture. Of one who is banned, the side is said again soon after.
+const PICK: [u8; 5] = [0xB3, 0x6F, 0x6A, 0x4A, 1];
+const PORTRAIT: [u8; 6] = [0x22, 0x21, 0x13, 0xA4, 0x79, 8];
+const BANNED: [u8; 5] = [0x18, 0xFF, 0xCA, 0x5E, 4];
+/// How near that is, and how far into the round any of it can be.
+const PICK_LONG: usize = 180;
+const PICKS_BY: usize = 4 << 20;
+
+/// The operators in a round: the number of the picture, whether it is an attacker, and whether
+/// it is banned. Each once, in the order the game has them.
+fn picks(b: &[u8]) -> Vec<(u64, bool, bool)> {
+    let b = &b[..b.len().min(PICKS_BY)];
+    let mut found: Vec<(u64, bool, bool)> = Vec::new();
+    let places: Vec<usize> = memchr::memmem::find_iter(b, &PICK).filter(|&p| b.get(p + 6..p + 12) == Some(&PORTRAIT)).collect();
+    for (n, &p) in places.iter().enumerate() {
+        let Some(portrait) = b.get(p + 12..p + 20).and_then(|v| v.try_into().ok()).map(u64::from_le_bytes) else { continue };
+        let end = b.len().min(p + PICK_LONG).min(places.get(n + 1).copied().unwrap_or(usize::MAX));
+        let banned = find(&b[..end], &BANNED, p + 20).and_then(|i| b.get(i + 5)).is_some_and(|side| [1, 2].contains(side));
+        let one = (portrait, b[p + 5] == 1, banned);
+        if !found.contains(&one) {
+            found.push(one);
+        }
+    }
+    found
+}
+
+/// The team whose operators are attackers.
+fn attacking(picks: &[(u64, bool, bool)], seats: &[Seat]) -> Option<usize> {
+    let mut said = [0i32; 2];
+    for s in seats {
+        // An operator who plays on both sides says nothing.
+        let sides: Vec<bool> = picks.iter().filter(|p| p.0 == s.portrait).map(|p| p.1).collect();
+        if !sides.is_empty() && sides.iter().all(|a| *a == sides[0]) {
+            said[s.team] += if sides[0] { 1 } else { -1 };
+        }
+    }
+    match (said[0] - said[1]).signum() {
+        1 => Some(0),
+        -1 => Some(1),
+        _ => None,
+    }
+}
+
+/// Everybody's part of a round.
+fn lines(seats: &[Seat], kills: &[Kill], damage: &Report, me: usize, won: Option<usize>) -> Vec<Line> {
+    let there = (0..seats.len()).filter(|&i| seats[i].row.is_some());
+    let first = kills.iter().find(|k| matches!((k.of, k.credit), (Some(of), Some(by)) if seats[of].team != seats[by].team));
+    there
+        .enumerate()
+        .map(|(place, i)| {
+            let s = &seats[i];
+            let rose = |k: usize| s.after[k].saturating_sub(s.before[k].unwrap_or(0));
+            Line {
+                id: s.id.to_lowercase(),
+                name: if i == me { s.name.clone() } else { s.shown.clone() },
+                hidden: i != me && s.shown != s.name,
+                team: s.team,
+                you: i == me,
+                operator: s.operator.clone(),
+                sums: [s.after[3], s.after[0], s.after[1], s.after[2]],
+                kills: rose(0),
+                assists: rose(2),
+                dealt: damage.tally(place).dealt,
+                died: rose(1) > 0,
+                opened: first.is_some_and(|k| k.credit == Some(i)),
+                fell: first.is_some_and(|k| k.of == Some(i)),
+                clutch: won == Some(s.team) && left_alone(seats, kills, i) > 0,
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// The round's damage, as far as the replay gives it away: how much between whom and when, not
@@ -276,12 +382,12 @@ fn damage(body: &[u8], seats: &[Seat], kills: &[Kill], me: usize, mut report: Re
     let there: Vec<usize> = (0..seats.len()).filter(|&i| seats[i].row.is_some()).collect();
     let place = |seat: usize| there.iter().position(|&i| i == seat);
     let when = |at: usize| (clock.at(at).map_or(0, |c| c.1), clock.at(at).map(|c| c.0));
-    report.players = there.iter().map(|&i| Someone { name: seats[i].shown.clone(), operator: seats[i].operator.clone(), you: i == me, mate: seats[i].team == seats[me].team, guns: Vec::new() }).collect();
+    report.players = there.iter().map(|&i| Someone { id: seats[i].id.to_lowercase(), name: seats[i].shown.clone(), operator: seats[i].operator.clone(), you: i == me, mate: seats[i].team == seats[me].team, ..Default::default() }).collect();
     report.hits = crate::damage::hurts(body, &clock, seats, kills)
         .into_iter()
         .filter_map(|h| Some(Hit { by: h.by.and_then(place), of: place(h.of)?, lost: h.lost, left: h.left, when: when(h.at).0, clock: when(h.at).1, ..Default::default() }))
         .collect();
-    report.kills = kills.iter().filter_map(|k| Some(Death { by: k.credit.and_then(place), of: k.of.and_then(place)?, headshot: k.headshot, when: when(k.at).0, clock: when(k.at).1 })).collect();
+    report.kills = kills.iter().filter_map(|k| Some(Death { by: k.credit.and_then(place), of: k.of.and_then(place)?, headshot: k.headshot, when: when(k.at).0, clock: when(k.at).1, ..Default::default() })).collect();
     report
 }
 
@@ -457,6 +563,93 @@ pub fn kind_name(kind: u32) -> &'static str {
     }
 }
 
+/// The operators, by the number of their picture, as the game writes them.
+const OPERATORS: &[(u64, &str)] = &[
+    (27880706723, "ASH"),
+    (27880706734, "BANDIT"),
+    (27880706745, "BLITZ"),
+    (27880706756, "CASTLE"),
+    (27880706765, "DOC"),
+    (27880706776, "FUZE"),
+    (27880706788, "GLAZ"),
+    (27880706800, "IQ"),
+    (27880706811, "JÄGER"),
+    (27880706822, "KAPKAN"),
+    (27880706833, "MONTAGNE"),
+    (27880706844, "MUTE"),
+    (27880706855, "PULSE"),
+    (27880706877, "ROOK"),
+    (27880706888, "SLEDGE"),
+    (27880706910, "THATCHER"),
+    (27880706920, "THERMITE"),
+    (27880706932, "TWITCH"),
+    (27880743670, "SMOKE"),
+    (27880747285, "BLACKBEARD"),
+    (27880747293, "VALKYRIE"),
+    (27880782933, "FROST"),
+    (27880839652, "BUCK"),
+    (34075810140, "CAVEIRA"),
+    (34075810152, "CAPITÃO"),
+    (39149215361, "HIBANA"),
+    (39149215397, "ECHO"),
+    (39149215433, "JACKAL"),
+    (39149215469, "MIRA"),
+    (39149215505, "YING"),
+    (39149215541, "LESION"),
+    (39149215577, "ZOFIA"),
+    (39149215613, "ELA"),
+    (39149215649, "DOKKAEBI"),
+    (39149215685, "VIGIL"),
+    (104189661822, "LION"),
+    (104189661978, "FINKA"),
+    (104189662084, "ALIBI"),
+    (104189662136, "MAESTRO"),
+    (104189662241, "CLASH"),
+    (104189662397, "MAVERICK"),
+    (104189662868, "WARDEN"),
+    (104189663037, "NØKK"),
+    (104189663516, "AMARU"),
+    (104189663659, "GOYO"),
+    (104189663764, "WAMAI"),
+    (104189663933, "KALI"),
+    (104189664051, "IANA"),
+    (104189664234, "MELUSI"),
+    (104189664403, "ACE"),
+    (104189664665, "ARUNI"),
+    (161289666206, "KAID"),
+    (161289666212, "NOMAD"),
+    (174977498146, "GRIDLOCK"),
+    (174977498152, "MOZZIE"),
+    (258649622576, "ORYX"),
+    (288200866808, "BRAVA"),
+    (288200867326, "FENRIR"),
+    (288200867431, "OSA"),
+    (288200867536, "TUBARÃO"),
+    (288200867539, "THORN"),
+    (291191151574, "ZERO"),
+    (291437347636, "TACHANKA"),
+    (328397386983, "FLORES"),
+    (362035202835, "THUNDERBIRD"),
+    (374667786359, "DEIMOS"),
+    (374667788040, "GRIM"),
+    (374667788145, "SOLIS"),
+    (378305072064, "AZAMI"),
+    (384797789368, "SENS"),
+    (386098331668, "SKOPÓS"),
+    (386098331878, "RAUORA"),
+    (395943091067, "RAM"),
+    (409899350358, "SENTRY"),
+    (409899350418, "STRIKER"),
+    (424122422946, "DENARI"),
+    (433090053400, "SOLID SNAKE"),
+    (456757348567, "NOOR"),
+];
+
+/// An operator by the number of the picture; one not listed goes without a name.
+fn operator_name(portrait: u64) -> &'static str {
+    OPERATORS.binary_search_by_key(&portrait, |o| o.0).map_or("", |n| OPERATORS[n].1)
+}
+
 // ---- the folder ----
 
 /// The folder the replays are in, beside the game.
@@ -479,6 +672,13 @@ fn matches(folder: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("Match-")).map(|e| e.path()).collect();
     found.sort_unstable_by(|a, b| b.cmp(a));
     found
+}
+
+/// When the round began that Siege is taking down right now, by the file it has for that in the
+/// folder beside its replays. There is none between rounds, nor outside of a match.
+pub fn recording(folder: &Path) -> Option<std::time::SystemTime> {
+    let there = std::fs::read_dir(folder.with_file_name("DissectTmp")).ok()?.flatten();
+    there.filter(|e| e.file_name().to_string_lossy().ends_with("_StreamInfo.tmprec")).filter_map(|e| e.metadata().ok()?.created().ok()).max()
 }
 
 /// A match's rounds, in order.
@@ -509,6 +709,26 @@ fn id_of(file: &Path) -> Option<String> {
 /// Whether a game is the one that saves these replays.
 pub fn is_siege(game: &str) -> bool {
     game.to_lowercase().contains("rainbow six")
+}
+
+/// Who was in the matches whose replays are there, oldest first: read off the front of each
+/// one's first round, the side of whoever played on this PC first.
+pub fn line_ups(folder: &Path) -> Vec<crate::board::known::Met> {
+    let one = |dir: PathBuf| {
+        let rounds = rounds_in(&dir);
+        let facts = facts_of(rounds.first()?);
+        let fact = |name: &str| facts.iter().find(|f| f.0 == name).map(|f| f.1.as_str());
+        let (playing, seats) = (fact("recordingprofileid")?, seats_in(&facts)?);
+        let team = seats.iter().find(|s| s.id == playing)?.team;
+        let side = |mine: bool| seats.iter().filter(|s| (s.team == team) == mine && !s.id.is_empty()).map(|s| s.id.to_lowercase()).collect();
+        let last = rounds.last()?;
+        let written = std::fs::metadata(last).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        // The score is yours first; a match given up has nobody who won it.
+        let won = score_after(&facts_of(last)).filter(|s| s.1 && s.0[0] != s.0[1]).map(|s| s.0[0] > s.0[1]);
+        let map = fact("worldid").and_then(|v| v.parse().ok()).map_or("", map_name).to_string();
+        Some(crate::board::known::Met { id: fact("id")?.to_string(), sides: [side(true), side(false)], map, when: written.map_or(0, |d| d.as_secs()), won, you: playing.to_lowercase(), ..Default::default() })
+    };
+    matches(folder).into_iter().rev().filter_map(one).collect()
 }
 
 /// How the match being played stands, yours first, going by the last round Siege saved. None
@@ -628,6 +848,11 @@ pub fn damage_in(dir: &Path) -> Vec<Report> {
     rounds_in(dir).iter().filter_map(|f| read(&std::fs::read(f).ok()?, &Player::default())).map(|r| r.damage).collect()
 }
 
+/// Dev aid: every round in a match's folder as the scoreboard has it.
+pub fn rounds_of(dir: &Path) -> Vec<Past> {
+    rounds_in(dir).iter().filter_map(|f| read(&std::fs::read(f).ok()?, &Player::default())).map(|r| r.past).collect()
+}
+
 /// Dev aid: what a folder of replays says, a match a line, newest first: from the `from`th on,
 /// `most` of them.
 pub fn report(folder: &Path, who: &Player, from: usize, most: usize) {
@@ -726,6 +951,22 @@ mod tests {
     use super::*;
 
     const ME: &str = "0000000a-0000-4000-8000-00000000000a";
+
+    #[test]
+    fn a_round_being_taken_down_is_seen_beside_the_replays() {
+        let root = std::env::temp_dir().join(format!("padloom-recording-{}", std::process::id()));
+        let (saved, there) = (root.join("MatchReplay"), root.join("DissectTmp"));
+        std::fs::create_dir_all(&saved).unwrap();
+        assert_eq!(recording(&saved), None);
+        std::fs::create_dir_all(&there).unwrap();
+        assert_eq!(recording(&saved), None);
+        std::fs::write(there.join("P1_2_Y2026_StaticData.tmprec"), b"x").unwrap();
+        assert_eq!(recording(&saved), None);
+        // Nothing is in it while the round is on, and that is enough.
+        std::fs::write(there.join("P1_1_Y2026_StreamInfo.tmprec"), b"").unwrap();
+        assert!(recording(&saved).is_some_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(60))));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A made-up round in the game's own form: two teams of two, the first of them on this PC.
     struct Made {
@@ -894,6 +1135,27 @@ mod tests {
     }
 
     #[test]
+    fn the_operators_say_who_attacks_and_who_is_banned() {
+        let pick = |portrait: u64, attacker: u8, banned: Option<u8>| {
+            let mut b = [&PICK[..], &[attacker], &PORTRAIT, &portrait.to_le_bytes()].concat();
+            b.extend([0; 30]);
+            b.extend(banned.iter().flat_map(|side| [&BANNED[..], &[*side]].concat()));
+            b.extend([0; 200]);
+            b
+        };
+        let file = [pick(11, 1, None), pick(12, 1, Some(1)), pick(13, 0, None), pick(13, 0, None), pick(14, 0, Some(2)), pick(15, 1, None), pick(15, 0, None)].concat();
+        let found = picks(&file);
+        assert_eq!(found, [(11, true, false), (12, true, true), (13, false, false), (14, false, true), (15, true, false), (15, false, false)]);
+        let seat = |team: usize, portrait: u64| Seat { team, portrait, ..Default::default() };
+        assert_eq!(attacking(&found, &[seat(0, 13), seat(1, 11)]), Some(1));
+        // One who plays on both sides doesn't tell which this was.
+        assert_eq!((attacking(&found, &[seat(0, 15), seat(1, 15)]), attacking(&found, &[seat(0, 15), seat(0, 11)])), (None, Some(0)));
+        // The list is looked up by halves, so it has to be in order; one not in it has no name.
+        assert!(OPERATORS.windows(2).all(|o| o[0].0 < o[1].0));
+        assert_eq!((operator_name(OPERATORS[5].0), operator_name(1)), (OPERATORS[5].1, ""));
+    }
+
+    #[test]
     fn the_damage_goes_to_whoever_fired_just_before_it() {
         let mut r = Made::new(3, [1, 2], [1, 3], [[4, 2, 1, 1500], [1, 1, 0, 400], [3, 2, 0, 900], [2, 2, 2, 800]]);
         r.at(180_000);
@@ -940,9 +1202,9 @@ mod tests {
         let file = r.file();
 
         let me = read(&file, &who("nordwind", "")).unwrap();
-        let foe = |r: &Round, name: &str| r.damage.fights().iter().find(|f| r.damage.players[f.who].name == name).map(|f| (f.out.lost, f.into.lost, f.out.killed, f.into.killed, f.died)).unwrap();
+        let foe = |r: &Round, name: &str| r.damage.fights().iter().find(|f| r.damage.players[f.b].name == name).map(|f| (f.out.lost, f.into.lost, f.out.killed, f.into.killed, f.died)).unwrap();
         // The fights in the order they began, and what became of them.
-        assert_eq!(me.damage.fights().iter().map(|f| me.damage.players[f.who].name.as_str()).collect::<Vec<_>>(), ["Rook1", "Pawn2"]);
+        assert_eq!(me.damage.fights().iter().map(|f| me.damage.players[f.b].name.as_str()).collect::<Vec<_>>(), ["Rook1", "Pawn2"]);
         assert_eq!(foe(&me, "Rook1"), (40, 0, false, false, false));
         assert_eq!(foe(&me, "Pawn2"), (90, 30, false, false, true));
         assert_eq!((me.damage.id.as_str(), me.damage.number, me.damage.other(), me.damage.exact), (me.id.as_str(), me.number, 15, false));
@@ -953,8 +1215,8 @@ mod tests {
         assert_eq!(hits[3..], [(Some(0), 3, 30, 115, 89_980), (Some(0), 3, 30, 85, 89_480), (Some(0), 3, 30, 55, 88_980), (Some(1), 3, 55, 0, 88_500)]);
         assert!(me.damage.hits.is_sorted_by_key(|h| h.when) && me.damage.hits[1].when - me.damage.hits[0].when == 996);
         // Where a hit landed isn't in a replay, and isn't made up.
-        assert!(me.damage.hits.iter().all(|h| h.limb.is_none() && h.with.is_empty() && h.far.is_none()));
-        let lobby: Vec<_> = me.damage.players.iter().enumerate().map(|(i, p)| (p.you, p.mate, me.damage.sums(i))).collect();
+        assert!(me.damage.hits.iter().all(|h| h.zone.is_none() && h.with.is_empty() && h.far.is_none()));
+        let lobby: Vec<_> = me.damage.players.iter().enumerate().map(|(i, p)| { let t = me.damage.tally(i); (p.you, p.mate, [t.dealt, t.taken, t.kills]) }).collect();
         assert_eq!(lobby, [(true, true, [130, 45, 0]), (false, true, [55, 0, 1]), (false, false, [0, 40, 0]), (false, false, [30, 145, 0])]);
         let birch = read(&file, &who("Birch", "")).unwrap();
         assert_eq!((foe(&birch, "Pawn2"), birch.damage.other(), birch.damage.converted()), ((55, 0, true, false, true), 0, Some(100)));

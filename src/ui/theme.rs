@@ -232,6 +232,48 @@ pub fn sync(ctx: &egui::Context, mode: ThemeMode, accent: AccentColour, glow: In
     ctx.request_repaint();
 }
 
+/// Other colours, for as long as this is kept: for the pass of a window that has its own. The
+/// app's are back when it is dropped.
+pub struct Worn {
+    ctx: egui::Context,
+    was: Palette,
+    style: std::sync::Arc<egui::Style>,
+}
+
+/// `tip` is the ground of tooltips and lists that drop down. The letters can be heavier, and
+/// what drops down can go without its shadow.
+pub fn wear(ctx: &egui::Context, p: Palette, tip: Color32, [bold, shadow]: [bool; 2]) -> Worn {
+    type Made = (Palette, Color32, [bool; 2], std::sync::Arc<egui::Style>);
+    thread_local!(static MADE: std::cell::RefCell<Option<Made>> = const { std::cell::RefCell::new(None) });
+    let (was, style) = (pal(), ctx.style());
+    *PALETTE.write().unwrap_or_else(|e| e.into_inner()) = p;
+    MADE.with_borrow_mut(|made| match made {
+        Some(m) if (m.0, m.1, m.2) == (p, tip, [bold, shadow]) => ctx.set_style(m.3.clone()),
+        _ => {
+            apply_style(ctx);
+            let mut own = (*ctx.style()).clone();
+            own.visuals.window_fill = tip;
+            if !shadow {
+                (own.visuals.popup_shadow, own.visuals.window_shadow) = Default::default();
+            }
+            if bold {
+                own.text_styles.values_mut().filter(|f| f.family == FontFamily::Proportional).for_each(|f| f.family = semibold());
+            }
+            let own = std::sync::Arc::new(own);
+            ctx.set_style(own.clone());
+            *made = Some((p, tip, [bold, shadow], own));
+        }
+    });
+    Worn { ctx: ctx.clone(), was, style }
+}
+
+impl Drop for Worn {
+    fn drop(&mut self) {
+        *PALETTE.write().unwrap_or_else(|e| e.into_inner()) = self.was;
+        self.ctx.set_style(self.style.clone());
+    }
+}
+
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }

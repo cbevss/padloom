@@ -4,9 +4,13 @@
 use super::marks;
 use super::theme::{display, ghost_button, lerp_color, pal, primary_button, rt, segmented, semibold, ts, tx};
 use super::tracker_look::*;
+use super::tracker_nav::Place;
 use super::tracker_page::{best_queue, encounters_path, waiting, PLATFORMS};
+use super::tracker_peak::{highest, season_high, Held};
 use super::App;
+use super::veil;
 use crate::model::{Config, Player, TrackerCfg};
+use crate::siege::cfg::Platform;
 use crate::tracker::Answer;
 use crate::{avatars, tracker};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Order, Rect, Rounding, Sense, Stroke};
@@ -27,15 +31,17 @@ pub(super) fn portrait(ui: &egui::Ui, r: Rect, who: &Player, frame: Option<Color
     }
     let inner = r.shrink(edge);
     let inside = Rounding::same((round - edge).max(2.0));
-    match avatars::get(ui.ctx(), &who.user_id, inner.width()) {
+    let hidden = veil::hidden(who);
+    match avatars::get(ui.ctx(), if hidden { "" } else { &who.user_id }, inner.width()) {
         Some(texture) => egui::Image::from_texture((texture.id(), inner.size())).rounding(inside).paint_at(ui, inner),
         None => {
             p.rect_filled(inner, inside, lerp_color(pal().card_hi, accent(), 0.10));
-            let first: String = who.username.chars().take(1).flat_map(char::to_uppercase).collect();
+            // What stands in for them begins alike for everyone.
+            let first: String = if hidden { "?".into() } else { who.username.chars().take(1).flat_map(char::to_uppercase).collect() };
             p.text(inner.center() - vec2(0.0, r.height() * 0.05), Align2::CENTER_CENTER, first, FontId::new(r.height() * 0.44, display()), muted());
         }
     }
-    if who.level > 0 {
+    if who.level > 0 && !veil::hides(|h| h.stats) {
         let size = (r.width() * 0.145).clamp(10.5, 16.0);
         let text = p.layout_no_wrap(who.level.to_string(), FontId::new(size, display()), Color32::WHITE);
         let plate = Rect::from_center_size(pos2(r.center().x, r.bottom() - size * 0.22), text.size() + vec2(size * 0.75, size * 0.18));
@@ -65,6 +71,8 @@ pub(super) enum Found {
 pub(super) struct Finder {
     pub query: String,
     pub platform: usize,
+    /// The platform the settings last had it search on.
+    usual: Option<Platform>,
     /// What stats.cc was last asked for: which platform, and a part of the name.
     pub asked: Option<(usize, String)>,
     /// The last of those that was answered, whose players stay up while the next is asked.
@@ -75,6 +83,34 @@ pub(super) struct Finder {
     pub platforms: bool,
     /// It was just brought up, and wants what is typed.
     pub focus: bool,
+    /// It stands on a bar, where there is less room for it.
+    pub low: bool,
+    /// The row the arrow keys are on, and how many there are to move over.
+    at: Option<usize>,
+    rows: usize,
+    /// The keys have just moved, so the row is to be scrolled to.
+    moved: bool,
+}
+
+/// What was done with a row of the list.
+#[derive(Clone, Copy, PartialEq)]
+enum Did {
+    Nothing,
+    Open,
+    Compare,
+    /// It is to be taken off the players looked at lately.
+    Drop,
+}
+
+/// The row the arrow keys move to: down from the box to the first, and up past it to the box.
+fn moved(at: Option<usize>, rows: usize, down: bool) -> Option<usize> {
+    match (at, down) {
+        _ if rows == 0 => None,
+        (None, true) => Some(0),
+        (None, false) => Some(rows - 1),
+        (Some(i), true) => Some((i + 1).min(rows - 1)),
+        (Some(i), false) => i.checked_sub(1),
+    }
 }
 
 /// How little of a name is worth asking for: a letter or two would match half the game.
@@ -108,42 +144,82 @@ fn sheet() -> egui::Frame {
 }
 
 /// One player in a list: who they are, and nothing of how they play, which is only asked for
-/// once they are chosen. Says whether the row was clicked, and whether its Compare was.
-fn person(ui: &mut egui::Ui, config: Option<&Value>, who: &Player, says: &str, compare: bool) -> (bool, bool) {
+/// once they are chosen. Someone whose page was open before has their highest rank beside them,
+/// as it is known already. `lit` is the row the keys are on, and `drop` offers to take it off.
+///
+/// Of the players that weren't looked for, streamer mode hides the names. The ones that were
+/// found by what is typed have that name in the box over them already.
+#[allow(clippy::too_many_arguments)]
+fn person(ui: &mut egui::Ui, config: Option<&Value>, who: &Player, says: &str, compare: bool, lit: bool, drop: bool, named: bool) -> Did {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if ui.rect_contains_pointer(r) {
+    if lit || ui.rect_contains_pointer(r) {
         ui.painter().rect_filled(r, Rounding::same(8.0), pal().card_hi);
+    }
+    if lit {
+        ui.painter().rect_stroke(r.shrink(0.5), Rounding::same(8.0), Stroke::new(1.0_f32, accent()));
     }
     let picture = Rect::from_center_size(pos2(r.left() + 32.0, r.center().y - 1.0), vec2(44.0, 44.0));
     portrait(ui, picture, who, None);
 
-    let end = ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, ts(says), FontId::proportional(12.5), faint());
+    let mut did = Did::Nothing;
+    let mut edge = r.right() - 12.0;
+    if drop {
+        let at = pos2(edge - 6.0, r.center().y);
+        let wipe = ui.interact(Rect::from_center_size(at, vec2(26.0, 26.0)), ui.id().with(("drop", &who.platform, &who.id, &who.username)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx("Take this one off the list"));
+        cross(ui.painter(), at, 3.5, if wipe.hovered() { ink() } else { faint() });
+        if wipe.clicked() {
+            did = Did::Drop;
+        }
+        edge -= 26.0;
+    }
+    let end = ui.painter().text(pos2(edge, r.center().y), Align2::RIGHT_CENTER, ts(says), FontId::proportional(12.5), faint());
     let mut right = end.left() - 10.0;
-    let mut compared = false;
     if compare {
         let words = ui.painter().layout_no_wrap(ts("Compare"), FontId::new(12.5, semibold()), Color32::PLACEHOLDER);
         let key = Rect::from_min_size(pos2(right - words.size().x - 20.0, r.center().y - 14.0), vec2(words.size().x + 20.0, 28.0));
         let pressed = ui.interact(key, ui.id().with(("compare", &who.id, &who.username)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx("Their stats beside yours"));
         let hot = pressed.hovered();
-        ui.painter().rect(key, Rounding::same(7.0), if hot { accent() } else { pal().accent_dim }, Stroke::new(1.0_f32, accent()));
+        ui.painter().rect(key, Rounding::same(7.0), if hot { pal().accent_dim } else { pal().card }, Stroke::new(1.0_f32, if hot { accent() } else { line() }));
         let words_at = key.center() - words.size() / 2.0;
-        ui.painter().galley(words_at, words, if hot { pal().on_accent } else { ink() });
-        compared = pressed.clicked();
+        ui.painter().galley(words_at, words, if hot { ink() } else { muted() });
+        if pressed.clicked() {
+            did = Did::Compare;
+        }
         right = key.left() - 8.0;
+    }
+    if let Some(held) = tracker::kept(&tracker::path_of(who)).and_then(|p| highest(config, &p)) {
+        let badge = Rect::from_center_size(pos2(right - 17.0, r.center().y), vec2(34.0, 34.0));
+        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(badge));
+        held.badge(&mut b, 34.0);
+        right = badge.left() - 6.0;
     }
     let area = Rect::from_min_max(pos2(picture.right() + 12.0, r.top()), pos2(right, r.bottom()));
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
     c.set_clip_rect(area.intersect(ui.clip_rect()));
     let under = plain(tracker::name(config, "platforms", &who.platform)).size(12.0).color(muted());
-    two_lines(&mut c, bold(plain(who.username.as_str())).size(14.5).color(ink()), under);
-    (response.clicked() && !compared, compared)
+    two_lines(&mut c, bold(plain(if named { who.username.clone() } else { veil::called(who) })).size(14.5).color(ink()), under);
+    if did == Did::Nothing && response.clicked() { Did::Open } else { did }
+}
+
+/// A small cross, for taking something away.
+fn cross(painter: &egui::Painter, at: egui::Pos2, half: f32, colour: Color32) {
+    for way in [1.0, -1.0] {
+        painter.line_segment([at + vec2(-half, -half * way), at + vec2(half, half * way)], Stroke::new(1.5_f32, colour));
+    }
 }
 
 impl Finder {
     /// Starts again, for the next time it is wanted.
     pub fn done(&mut self) {
-        *self = Finder { platform: self.platform, ..Default::default() };
+        *self = Finder { platform: self.platform, usual: self.usual, low: self.low, ..Default::default() };
+    }
+
+    /// Turns to the platform the settings have: the first time, and when they change.
+    fn settle(&mut self, to: Platform) {
+        if self.usual.replace(to) != Some(to) {
+            self.platform = to.place();
+        }
     }
 
     /// Puts the box in the row, `width` wide, and says who was chosen in it. `not` is someone
@@ -151,15 +227,17 @@ impl Finder {
     pub fn show(&mut self, ui: &mut egui::Ui, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, width: f32) -> Option<Found> {
         let ctx = ui.ctx().clone();
         let id = ui.id().with(("finder", what as u8));
-        let (all, _) = ui.allocate_exact_size(vec2(width, TALL), Sense::hover());
-        let tile = Rect::from_min_size(all.min, vec2(TALL + 8.0, TALL));
+        self.settle(crate::siege::now().people.platform);
+        let (tall, round) = if self.low { (30.0, 7.0) } else { (TALL, 10.0) };
+        let (all, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
+        let tile = Rect::from_min_size(all.min, vec2(tall + if self.low { 14.0 } else { 8.0 }, tall));
         let field = Rect::from_min_max(pos2(tile.right() + 6.0, all.top()), all.max);
         let mut mine = vec![tile, field];
 
         // The platform chosen, and under it the others to choose from.
         let press = ui.interact(tile, id.with("platform"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(PLATFORMS[self.platform.min(2)].1);
         let lit = self.platforms || press.hovered();
-        ui.painter().rect(tile, Rounding::same(10.0), if lit { pal().card_hi } else { pal().inset }, Stroke::new(1.0_f32, if self.platforms { accent() } else { line() }));
+        ui.painter().rect(tile, Rounding::same(round), if lit { pal().card_hi } else { pal().inset }, Stroke::new(1.0_f32, if self.platforms { accent() } else { line() }));
         marks::platform(ui.painter(), Rect::from_center_size(tile.center() - vec2(5.0, 0.0), vec2(18.0, 18.0)), accent(), PLATFORMS[self.platform.min(2)].0);
         let tip = tile.right_center() - vec2(11.0, 0.0);
         let way = if self.platforms { -1.0 } else { 1.0 };
@@ -198,7 +276,7 @@ impl Finder {
         }
 
         // The name.
-        ui.painter().rect(field, Rounding::same(10.0), pal().inset, Stroke::new(1.0_f32, if self.open { accent() } else { line() }));
+        ui.painter().rect(field, Rounding::same(round), pal().inset, Stroke::new(1.0_f32, if self.open { accent() } else { line() }));
         let glass = field.left_center() + vec2(18.0, -1.0);
         ui.painter().circle_stroke(glass, 4.8, Stroke::new(1.5_f32, muted()));
         ui.painter().line_segment([glass + vec2(3.6, 3.6), glass + vec2(7.0, 7.0)], Stroke::new(1.8_f32, muted()));
@@ -207,16 +285,22 @@ impl Finder {
             For::Against => "Search a player to compare with",
             For::Claim => "Your Ubisoft name",
         };
+        // The arrow keys move over the list. They are taken before the box sees them, where
+        // they would jump to either end of what is typed.
+        if self.open && ctx.memory(|m| m.has_focus(id.with("name"))) {
+            for (key, down) in [(Key::ArrowDown, true), (Key::ArrowUp, false)] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                    (self.at, self.moved) = (moved(self.at, self.rows, down), true);
+                }
+            }
+        }
         let inside = Rect::from_min_max(pos2(field.left() + 34.0, field.top()), pos2(field.right() - if self.query.is_empty() { 10.0 } else { 34.0 }, field.bottom()));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(Layout::left_to_right(Align::Center)));
         let typed = c.add(egui::TextEdit::singleline(&mut self.query).id(id.with("name")).frame(false).hint_text(rt(hint).color(faint())).desired_width(inside.width()).char_limit(32));
         if !self.query.is_empty() {
             let at = pos2(field.right() - 18.0, field.center().y);
             let wipe = ui.interact(Rect::from_center_size(at, vec2(24.0, 24.0)), id.with("wipe"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tx("Clear"));
-            let colour = if wipe.hovered() { ink() } else { muted() };
-            for way in [1.0, -1.0] {
-                ui.painter().line_segment([at + vec2(-4.0, -4.0 * way), at + vec2(4.0, 4.0 * way)], Stroke::new(1.5_f32, colour));
-            }
+            cross(ui.painter(), at, 4.0, if wipe.hovered() { ink() } else { muted() });
             if wipe.clicked() {
                 self.query.clear();
                 self.focus = true;
@@ -233,6 +317,7 @@ impl Finder {
         if typed.changed() {
             self.typed_at = now;
             self.open = true;
+            self.at = None;
         }
         let name = tracker::clean_name(&self.query);
         let enter = typed.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
@@ -255,12 +340,15 @@ impl Finder {
                     dress(ui);
                     ui.set_width(field.width() - 12.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if name.len() >= LEAST { self.answers(ui, &ctx, config, cfg, what, not, &name, enter) } else { self.lately(ui, config, cfg, what, not, &name) }
+                    if name.len() >= LEAST { self.answers(ui, &ctx, config, cfg, what, not, &name, enter) } else { self.lately(ui, config, cfg, what, not, &name, enter) }
                 })
                 .inner
             });
             mine.push(shown.response.rect);
             found = shown.inner;
+            self.moved = false;
+        } else {
+            self.at = None;
         }
         if enter && found.is_none() {
             // The keyboard stays with the box: another Enter opens the first one found.
@@ -282,14 +370,62 @@ impl Finder {
         })
     }
 
+    /// Players to choose from, in a list that scrolls, with the one the keys are on lit. Enter
+    /// chooses that one. `lately` are those looked at before, which can be taken off the list.
+    #[allow(clippy::too_many_arguments)]
+    fn listing(&mut self, ui: &mut egui::Ui, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, list: &[Player], high: f32, lately: bool, enter: bool) -> Option<Found> {
+        self.rows = list.len();
+        self.at = self.at.filter(|i| *i < list.len());
+        let me = cfg.me();
+        let mut found = self.at.filter(|_| enter).map(|i| Found::This(list[i].clone()));
+        let mut drop = None;
+        egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
+            for (i, p) in list.iter().enumerate() {
+                let own = me.as_ref().is_some_and(|m| m.is(p));
+                let lit = self.at == Some(i);
+                if lit && self.moved {
+                    ui.scroll_to_rect(Rect::from_min_size(ui.cursor().min, vec2(10.0, 60.0)), None);
+                }
+                let kept = lately && cfg.recent.iter().any(|r| r.is(p));
+                match person(ui, config, p, if own { "You" } else { says(what) }, what == For::Look && me.is_some() && !own, lit, kept, !lately) {
+                    Did::Open => found = Some(Found::This(p.clone())),
+                    Did::Compare => found = Some(Found::Compare(p.clone())),
+                    Did::Drop => drop = Some(p.clone()),
+                    Did::Nothing => {}
+                }
+            }
+        });
+        if let Some(p) = drop {
+            cfg.recent.retain(|r| !r.is(&p));
+        }
+        found
+    }
+
+    /// The players found by the last part of a name that was answered, and whether that is all
+    /// there is to wait for. An answer that comes in late, to a name typed since, is not looked
+    /// at: only what was asked last counts, and until it is in what it follows on from.
+    fn hits(&mut self, answer: &Answer, name: &str, not: Option<&Player>) -> (Vec<Player>, bool) {
+        if answer.ready().is_some() {
+            self.listed = self.asked.clone();
+        }
+        let done = answer.ready().is_some() && self.settled(name);
+        let from = self.listed.as_ref().filter(|(p, _)| *p == self.platform);
+        let shown = from.and_then(|(p, part)| tracker::kept(&search_path(*p, part)));
+        // Asked for exactly this, all of them count, whatever stats.cc went by.
+        let whole = from.is_some_and(|(_, part)| part.eq_ignore_ascii_case(name));
+        let players = shown.as_deref().and_then(Value::as_array).into_iter().flatten().filter_map(|hit| tracker::player_of(&hit["profile"])).filter(|p| (whole || fits(&p.username, name)) && not.is_none_or(|n| !n.is(p))).collect();
+        (players, done)
+    }
+
     /// Before there are players to list: those looked at lately whose names fit what is typed.
-    fn lately(&mut self, ui: &mut egui::Ui, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, name: &str) -> Option<Found> {
-        let mut found = None;
+    #[allow(clippy::too_many_arguments)]
+    fn lately(&mut self, ui: &mut egui::Ui, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, name: &str, enter: bool) -> Option<Found> {
         let me = cfg.me();
         let fitting = |p: &&Player| not.is_none_or(|n| !n.is(p)) && fits(&p.username, name);
         // To compare a third player with, you come first.
         let list: Vec<Player> = me.iter().filter(|_| what == For::Against).chain(cfg.recent.iter()).filter(fitting).cloned().collect();
         if list.is_empty() {
+            (self.rows, self.at) = (0, None);
             if name.len() < LEAST {
                 ui.add_space(4.0);
                 egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 6.0)).show(ui, |ui| note(ui, "Type at least 3 letters of a name.", muted()));
@@ -307,17 +443,7 @@ impl Finder {
             });
         });
         ui.add_space(2.0);
-        egui::ScrollArea::vertical().max_height(372.0).min_scrolled_height(372.0).show(ui, |ui| {
-            for p in &list {
-                let own = me.as_ref().is_some_and(|m| m.is(p));
-                let (opened, compared) = person(ui, config, p, if own { "You" } else { says(what) }, what == For::Look && me.is_some());
-                if compared {
-                    found = Some(Found::Compare(p.clone()));
-                } else if opened {
-                    found = Some(Found::This(p.clone()));
-                }
-            }
-        });
+        let found = self.listing(ui, config, cfg, what, &list, 372.0, true, enter);
         if clear {
             cfg.recent.clear();
         }
@@ -330,38 +456,18 @@ impl Finder {
     fn answers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, cfg: &mut TrackerCfg, what: For, not: Option<&Player>, name: &str, enter: bool) -> Option<Found> {
         let platform = PLATFORMS[self.platform.min(2)].0;
         let answer = self.asked.as_ref().map_or(Answer::Loading, |(p, part)| tracker::get(ctx, &search_path(*p, part)));
-        if answer.ready().is_some() {
-            self.listed = self.asked.clone();
-        }
-        let done = answer.ready().is_some() && self.settled(name);
-        let from = self.listed.as_ref().filter(|(p, _)| *p == self.platform);
-        let shown = from.and_then(|(p, part)| tracker::kept(&search_path(*p, part)));
-        // Asked for exactly this, all of them count, whatever stats.cc went by.
-        let whole = from.is_some_and(|(_, part)| part.eq_ignore_ascii_case(name));
-        let players: Vec<Player> = shown.as_deref().and_then(Value::as_array).into_iter().flatten().filter_map(|hit| tracker::player_of(&hit["profile"])).filter(|p| (whole || fits(&p.username, name)) && not.is_none_or(|n| !n.is(p))).collect();
+        let (players, done) = self.hits(&answer, name, not);
         if !done && (players.is_empty() || matches!(answer, Answer::Problem(_))) {
             let state = if matches!(answer, Answer::Problem(_)) { &answer } else { &Answer::Loading };
             egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 8.0)).show(ui, |ui| waiting(ui, state));
-            return self.lately(ui, config, cfg, what, not, name);
+            return self.lately(ui, config, cfg, what, not, name, enter);
         }
-        let mut found = None;
-        let me = cfg.me();
-        egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(420.0).show(ui, |ui| {
-            for p in &players {
-                let own = me.as_ref().is_some_and(|m| m.is(p));
-                let (opened, compared) = person(ui, config, p, if own { "You" } else { says(what) }, what == For::Look && me.is_some() && !own);
-                if compared {
-                    found = Some(Found::Compare(p.clone()));
-                } else if opened {
-                    found = Some(Found::This(p.clone()));
-                }
-            }
-        });
+        let mut found = self.listing(ui, config, cfg, what, &players, 420.0, false, enter);
         if !done {
             return found;
         }
         let exact = players.iter().find(|p| p.username.eq_ignore_ascii_case(name));
-        if enter {
+        if enter && found.is_none() {
             found = exact.or(players.first()).map(|p| Found::This(p.clone()));
         }
         // stats.cc may never have seen a player, and then goes and asks Ubisoft for the exact name.
@@ -413,17 +519,27 @@ fn lines(config: Option<&Value>, both: [&Value; 2], season: Option<&str>, playli
         let seasons = season.map_or_else(|| tracker::seasons_of(config, p), |s| vec![s.to_string()]);
         seasons.iter().fold(tracker::Totals::default(), |sum, s| sum.and(&tracker::totals(config, p, s, playlist)))
     });
+    // Somebody who played nothing has counts of nought, but no rates, and nothing to win or lose by.
     let line = |name: &'static str, best: i8, value: &dyn Fn(&tracker::Totals) -> f64, say: &dyn Fn(f64) -> String| {
         let of = [value(&totals[0]), value(&totals[1])];
-        Line { name, of, said: of.map(|v| say(v)), best }
+        let idle = |side: usize| best != 0 && totals[side].matches == 0.0;
+        Line { name, of, said: [0, 1].map(|side| if idle(side) { "\u{2013}".into() } else { say(of[side]) }), best: if idle(0) || idle(1) { 0 } else { best } }
     };
     let whole = |v: f64| num(v);
     let two = |v: f64| format!("{v:.2}");
     let one = |v: f64| format!("{v:.1}");
+    // Without a count of headshots there is nothing to set beside the other's.
+    let mut heads = line("Headshots", 1, &|t| t.headshot_rate(), &pct);
+    if totals.iter().any(|t| t.aimed == 0.0) {
+        heads.best = 0;
+        for (said, _) in heads.said.iter_mut().zip(&totals).filter(|(_, t)| t.aimed == 0.0) {
+            *said = "\u{2013}".into();
+        }
+    }
     let mut out = Vec::new();
-    if let Some(s) = season {
-        let of = both.map(|p| best_queue(p, s).map_or(0.0, |(r, _)| tracker::n(&r["rank_points"])));
-        out.push(Line { name: "Rank points", of, said: of.map(num), best: 1 });
+    if let Some(s) = season.filter(|_| !no_ranks()) {
+        let of = both.map(|p| best_queue(p, s).map(|(r, _)| tracker::n(&r["rank_points"])));
+        out.push(Line { name: "Rank points", of: of.map(Option::unwrap_or_default), said: of.map(|v| v.map_or_else(|| "\u{2013}".into(), num)), best: of.iter().all(Option::is_some) as i8 });
     }
     out.extend([
         line("Win rate", 1, &|t| t.win_rate(), &pct),
@@ -431,7 +547,7 @@ fn lines(config: Option<&Value>, both: [&Value; 2], season: Option<&str>, playli
         line("KDA", 1, &|t| tracker::ratio(t.kills + t.assists, t.deaths), &two),
         line("Kills per match", 1, &|t| tracker::ratio(t.kills, t.matches), &one),
         line("Assists per match", 1, &|t| tracker::ratio(t.assists, t.matches), &one),
-        line("Headshots", 1, &|t| t.headshot_rate(), &pct),
+        heads,
         line("Matches left early", -1, &|t| tracker::share(t.abandons, t.matches), &pct),
         line("Matches played", 0, &|t| t.matches, &whole),
         line("Wins", 0, &|t| t.wins, &whole),
@@ -443,6 +559,30 @@ fn lines(config: Option<&Value>, both: [&Value; 2], season: Option<&str>, playli
 /// The two sides' colours.
 fn sides() -> [Color32; 2] {
     [accent(), gold()]
+}
+
+/// The two players' highest ranks at either end of a row, with what they are of between them.
+/// `when` says when each was reached as well, where that isn't one and the same season.
+fn held_row(ui: &mut egui::Ui, ranks: &[Option<Held>; 2], title: &str, under: &str, colour: Color32, when: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if when { 60.0 } else { 50.0 }), Sense::hover());
+    let size = if when { 48.0 } else { 38.0 };
+    for side in 0..2 {
+        let left = side == 0;
+        let badge = Rect::from_center_size(pos2(if left { r.left() + size / 2.0 } else { r.right() - size / 2.0 }, r.center().y), vec2(size, size));
+        let (at, by) = if left { (badge.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER) } else { (badge.left_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER) };
+        let Some(held) = &ranks[side] else {
+            ui.painter().text(at, by, ts("Not ranked"), FontId::proportional(12.5), faint());
+            continue;
+        };
+        held.badge(&mut ui.new_child(egui::UiBuilder::new().max_rect(badge)), size);
+        let ahead = ranks[1 - side].as_ref().is_none_or(|other| held.beats(other));
+        ui.painter().text(at - vec2(0.0, 8.0), by, &held.name, FontId::new(if when { 15.0 } else { 14.0 }, if ahead { semibold() } else { egui::FontFamily::Proportional }), if ahead { ink() } else { muted() });
+        let points = tf!("{} RP", num(held.points));
+        let said = if when { format!("{points}, {}", held.said()) } else { points };
+        ui.painter().text(at + vec2(0.0, 9.0), by, said, FontId::proportional(12.0), if ahead { legible(sides()[side]) } else { faint() });
+    }
+    ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, title, FontId::new(13.5, semibold()), colour);
+    ui.painter().text(r.center() + vec2(0.0, 9.0), Align2::CENTER_CENTER, under, FontId::proportional(12.0), faint());
 }
 
 impl App {
@@ -470,9 +610,7 @@ impl App {
         // The two of them, face to face.
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 172.0), Sense::hover());
         let tints = both.map(|p| current.as_deref().and_then(|s| best_queue(p, s)).and_then(|(r, _)| r["rank"].as_str()).map_or_else(faint, |r| rank_tint(config, r)));
-        let card = pal().card;
-        gradient(ui.painter(), rect, 14.0, |x, _| if x < 0.5 { lerp_color(card, tints[0], 0.26 * (1.0 - x / 0.5)) } else { lerp_color(card, tints[1], 0.26 * (x - 0.5) / 0.5) });
-        ui.painter().rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.0_f32, line()));
+        ui.painter().rect(rect, Rounding::same(12.0), pal().card, Stroke::new(1.0_f32, line()));
         let mid = rect.center();
         for side in 0..2 {
             let left = side == 0;
@@ -483,26 +621,27 @@ impl App {
             c.set_clip_rect(area.intersect(ui.clip_rect()));
             c.spacing_mut().item_spacing.y = 4.0;
             c.add_space(48.0);
-            c.add(egui::Label::new(din(plain(known[side].username.as_str())).size(25.0).color(ink())).truncate());
+            if linked(&mut c, din(plain(veil::called(&known[side]))).size(25.0), ink()).on_hover_text(tx("Open their profile")).clicked() {
+                self.tracker.next = Some(Place::page_of(known[side].clone()));
+            }
             let best = current.as_deref().and_then(|s| best_queue(both[side], s));
-            let said = best.map_or_else(|| ts("No ranked matches this season."), |(r, _)| format!("{}   {}", tracker::name(config, "ranks", r["rank"].as_str().unwrap_or("")), tf!("{} RP", num(tracker::n(&r["rank_points"])))));
+            let said = best.map_or_else(|| ts("No ranked matches this season."), |(r, _)| rank_line(config, r["rank"].as_str().unwrap_or(""), tracker::n(&r["rank_points"])));
             c.add(egui::Label::new(bold(plain(said)).size(14.0).color(if best.is_some() { legible(tints[side]) } else { muted() })).truncate());
             c.add(egui::Label::new(plain(tracker::name(config, "platforms", &known[side].platform)).size(12.5).color(muted())).truncate());
         }
-        // Who is ahead in how many, between them.
+        // Who is ahead in how many, between them. There is no telling where one shows nothing.
         let p = ui.painter();
         p.text(mid - vec2(0.0, 32.0), Align2::CENTER_CENTER, "VS", FontId::new(15.0, display()), muted());
-        for side in 0..2 {
-            let way = if side == 0 { -1.0 } else { 1.0 };
-            let more = score(side) > score(1 - side);
-            p.text(mid + vec2(way * 24.0, 0.0), Align2::CENTER_CENTER, score(side).to_string(), FontId::new(38.0, display()), if more { legible(sides()[side]) } else { muted() });
+        if hidden.is_none() {
+            for side in 0..2 {
+                let way = if side == 0 { -1.0 } else { 1.0 };
+                let more = score(side) > score(1 - side);
+                p.text(mid + vec2(way * 24.0, 0.0), Align2::CENTER_CENTER, score(side).to_string(), FontId::new(38.0, display()), if more { legible(sides()[side]) } else { muted() });
+            }
+            p.text(mid, Align2::CENTER_CENTER, "\u{2013}", FontId::new(22.0, display()), faint());
+            p.text(mid + vec2(0.0, 32.0), Align2::CENTER_CENTER, ts("Categories won"), FontId::proportional(12.0), faint());
         }
-        p.text(mid, Align2::CENTER_CENTER, "\u{2013}", FontId::new(22.0, display()), faint());
-        p.text(mid + vec2(0.0, 32.0), Align2::CENTER_CENTER, ts("Categories won"), FontId::proportional(12.0), faint());
         ui.add_space(GAP);
-        if hidden.is_some() {
-            return note(ui, "This player has hidden their stats.", muted());
-        }
 
         ui.horizontal(|ui| {
             segmented(ui, &mut self.tracker.versus_all, &[(false, "This season"), (true, "Every season")]);
@@ -521,6 +660,10 @@ impl App {
         ui.add_space(GAP);
         if self.tracker.picking {
             self.versus_picker(ui, cfg, config, &a);
+        }
+        if let Some(who) = hidden {
+            note(ui, tf!("{} has hidden their stats.", veil::called(&known[who])), muted());
+            return ui.add_space(GAP);
         }
 
         panel().show(ui, |ui| {
@@ -556,7 +699,7 @@ impl App {
 
         // How often they met, when who the first one plays with is known already.
         let met = [("team", "with"), ("enemy", "against")].map(|(kind, _)| tracker::kept(&encounters_path(&known[0].id, kind)).and_then(|v| v.as_array().and_then(|l| l.iter().find(|e| e["profile"]["id"].as_str() == Some(&known[1].id)).map(|e| tracker::n(&e["count"])))));
-        if met.iter().any(Option::is_some) {
+        if met.iter().any(Option::is_some) && !veil::hides(|h| h.met) {
             boxed(ui, "Matches together", Some(ts("over the last 90 days")), |ui| {
                 stats(ui, 2, &[("On the same team", met[0].map_or_else(|| "\u{2013}".to_string(), num), String::new(), ink()), ("Against each other", met[1].map_or_else(|| "\u{2013}".to_string(), num), String::new(), ink())]);
             });
@@ -567,36 +710,15 @@ impl App {
         let started = |s: &String| config.and_then(|c| c["seasons"][s.as_str()]["started_at"].as_str()).unwrap_or("").to_string();
         seasons.sort_by_key(|s| std::cmp::Reverse(started(s)));
         seasons.dedup();
-        let peak = |p: &Value, s: &str| -> Option<(String, f64)> {
-            ["ranked_season_records", "ranked_solo_season_records", "legend_season_records"].iter().map(|k| &p[*k][s]).filter(|r| r["max_rank"].is_string() && tracker::n(&r["max_rank_points"]) > 0.0).max_by(|a, b| tracker::n(&a["max_rank_points"]).total_cmp(&tracker::n(&b["max_rank_points"]))).map(|r| (r["max_rank"].as_str().unwrap_or("").to_string(), tracker::n(&r["max_rank_points"])))
-        };
-        let rows: Vec<_> = seasons.iter().map(|s| (s, [peak(pa, s), peak(pb, s)])).filter(|(_, r)| r.iter().any(Option::is_some)).collect();
+        let rows: Vec<_> = seasons.iter().map(|s| (s, [pa, pb].map(|p| season_high(config, p, s, None)))).filter(|(_, r)| r.iter().any(Option::is_some)).collect();
         if !rows.is_empty() {
-            boxed(ui, "Highest rank, season by season", None, |ui| {
-                for (n, (season, ranks)) in rows.iter().enumerate() {
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-                    if n > 0 {
-                        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0_f32, line().gamma_multiply(0.6)));
-                    }
-                    let of = |i: usize| ranks[i].as_ref().map_or(0.0, |x| x.1);
-                    for side in 0..2 {
-                        let left = side == 0;
-                        let badge = Rect::from_center_size(pos2(if left { r.left() + 20.0 } else { r.right() - 20.0 }, r.center().y), vec2(38.0, 38.0));
-                        let (at, by) = if left { (badge.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER) } else { (badge.left_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER) };
-                        match &ranks[side] {
-                            Some((rank, points)) => {
-                                paint_rank(ui, badge, rank, Color32::WHITE);
-                                let ahead = of(side) > of(1 - side);
-                                ui.painter().text(at - vec2(0.0, 8.0), by, tracker::name(config, "ranks", rank), FontId::new(14.0, if ahead { semibold() } else { egui::FontFamily::Proportional }), if ahead { ink() } else { muted() });
-                                ui.painter().text(at + vec2(0.0, 9.0), by, tf!("{} RP", num(*points)), FontId::proportional(12.0), if ahead { legible(sides()[side]) } else { faint() });
-                            }
-                            None => {
-                                ui.painter().text(at, by, ts("Not ranked"), FontId::proportional(12.5), faint());
-                            }
-                        }
-                    }
-                    ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, tracker::name(config, "seasons", season), FontId::new(13.5, semibold()), legible(season_tint(config, season)));
-                    ui.painter().text(r.center() + vec2(0.0, 9.0), Align2::CENTER_CENTER, season_code(config, season), FontId::proportional(12.0), faint());
+            boxed(ui, "Highest rank", None, |ui| {
+                // The best of all seasons first, and then each season by itself.
+                held_row(ui, &[pa, pb].map(|p| highest(config, p)), &ts("Of all seasons"), &ts("Ranked 1.0, 2.0 and 3.0"), ink(), true);
+                for (season, ranks) in &rows {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0_f32, line().gamma_multiply(0.6)));
+                    held_row(ui, ranks, &tracker::name(config, "seasons", season), &season_code(config, season), legible(season_tint(config, season)), false);
                 }
             });
         }
@@ -609,7 +731,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.set_min_height(TALL);
-                ui.label(din(plain(tf!("Compare {} with", with.username))).size(super::theme::SECTION).color(ink()));
+                ui.label(din(plain(tf!("Compare {} with", veil::called(with)))).size(super::theme::SECTION).color(ink()));
                 ui.add_space(8.0);
                 let wide = (ui.available_width() - 110.0).clamp(220.0, 460.0);
                 if let Some(Found::This(p) | Found::Compare(p)) = self.tracker.pick.show(ui, config, &mut cfg.tracker, For::Against, Some(with), wide) {
@@ -628,13 +750,14 @@ impl App {
     }
 
     /// Asked once: which player is you. Everyone ranked stands under the question.
-    pub(super) fn tracker_who(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, still: bool) {
+    pub(super) fn tracker_who(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>) {
         use super::tracker_charts::{skyline, Crowd};
+        let still = self.snapshot.is_some();
         panel().inner_margin(egui::Margin::same(24.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(din(rt("Which player are you?")).size(27.0).color(ink()));
             ui.add_space(4.0);
-            note(ui, "Your Ubisoft name, as it shows in Siege. Padloom looks it up on stats.cc and remembers it as yours: one player, until you unclaim it. Nothing else about you is sent anywhere.", muted());
+            note(ui, "Your Ubisoft name, as it shows in Siege. Padloom looks it up on stats.cc and remembers it as yours, until you choose another. Nothing else about you is sent anywhere.", muted());
             ui.add_space(12.0);
             let wide = ui.available_width().min(460.0);
             if let Some(Found::This(p) | Found::Compare(p)) = self.tracker.claim.show(ui, config, &mut cfg.tracker, For::Claim, None, wide) {
@@ -653,7 +776,7 @@ impl App {
     }
 
     /// The top of the page: what it is, and looking a player up, at hand whatever tab is open.
-    pub(super) fn tracker_top(&mut self, ui: &mut egui::Ui, cfg: &mut Config, config: Option<&Value>) {
+    pub(super) fn tracker_top(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -670,18 +793,28 @@ impl App {
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                self.tracker.nav_buttons(ui, cfg);
+                ui.add_space(6.0);
                 let wide = (ui.available_width() - 20.0).clamp(260.0, 440.0);
-                match self.tracker.find.show(ui, config, &mut cfg.tracker, For::Look, None, wide) {
-                    Some(Found::This(p)) => self.tracker.show(cfg, p),
-                    Some(Found::Compare(p)) => {
-                        if let Some(me) = cfg.tracker.me() {
-                            self.tracker.compare(me, p);
-                        }
-                    }
-                    None => {}
-                }
+                self.tracker_search(ui, cfg, wide);
             });
         });
+    }
+
+    /// The box that finds any player, `width` wide, with its list under it. Whoever is chosen
+    /// in it is opened. It can be put into any row, in any window.
+    pub(super) fn tracker_search(&mut self, ui: &mut egui::Ui, cfg: &mut Config, width: f32) {
+        let config = tracker::kept("/config");
+        match self.tracker.find.show(ui, config.as_deref(), &mut cfg.tracker, For::Look, None, width) {
+            Some(Found::This(p)) => self.tracker.show(cfg, p),
+            Some(Found::Compare(p)) => {
+                if let Some(me) = cfg.tracker.me() {
+                    self.tracker.compare(me, p);
+                }
+            }
+            None => {}
+        }
     }
 
     /// The button beside a player's name that sets them beside another: you, when you are
@@ -709,20 +842,80 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn it_searches_on_the_platform_of_the_settings() {
+        let mut f = Finder::default();
+        f.settle(Platform::Xbox);
+        assert_eq!(f.platform, 2);
+        // Another one chosen in the box stays, after a search too.
+        f.platform = 1;
+        f.done();
+        f.settle(Platform::Xbox);
+        assert_eq!(f.platform, 1);
+        f.settle(Platform::Pc);
+        assert_eq!(f.platform, 0);
+    }
+
     fn player(wins: u32, matches: u32, kills: u32, deaths: u32, points: u32) -> Value {
         json!({ "ranked_season_records": { "s": { "rank": "v7-gold-iv", "rank_points": points } }, "season_mode_records": { "s": { "ranked-bomb": { "matches": matches, "wins": wins, "losses": matches - wins, "kills": kills, "deaths": deaths, "assists": 10, "headshots": kills / 2, "abandons": 0 } } } })
     }
 
     #[test]
+    fn who_played_nothing_is_not_beaten_by_it() {
+        let (some, none) = (player(6, 10, 50, 40, 2700), json!({}));
+        for both in [[&some, &none], [&none, &some]] {
+            let all = lines(None, both, Some("s"), None);
+            let side = usize::from(both[0] == &some);
+            for l in &all {
+                assert_eq!(l.ahead(), None, "{}", l.name);
+                let counts = ["Matches played", "Wins", "Kills"].contains(&l.name);
+                assert_eq!(l.said[side], if counts { "0" } else { "\u{2013}" }, "{}", l.name);
+            }
+            assert_eq!(all[0].said[1 - side], num(2700.0));
+        }
+        // Two who did play are told apart as ever.
+        let all = lines(None, [&some, &player(2, 10, 20, 40, 2500)], Some("s"), None);
+        assert_eq!((all[0].ahead(), all[1].ahead()), (Some(0), Some(0)));
+    }
+
+    #[test]
     fn a_short_list_answers_for_every_longer_name() {
-        // Three found by "kryq" are all there are, so "Kryqp" is among them. Ten may not be all.
-        assert!(holds("kryq", 3, "Kryqp") && holds("evs", 0, "cbevs9") && !holds("kry", MOST, "kryq"));
+        // Three found by "juni" are all there are, so "Juniper" is among them. Ten may not be all.
+        assert!(holds("juni", 3, "Juniper") && holds("rlow", 0, "Marlow9") && !holds("jun", MOST, "juni"));
         // Letters taken away or changed can find others.
-        assert!(!holds("kryqp", 1, "kryq") && !holds("kryqp", 1, "cbevs"));
+        assert!(!holds("junip", 1, "juni") && !holds("junip", 1, "marlow"));
         assert_eq!(search_path(2, "Some Name"), "/search?platform=xbox&username=some%20name");
-        let finder = Finder { asked: Some((0, "Kryq".into())), ..Default::default() };
-        assert!(finder.settled("kryq") && !finder.settled("kryqp"));
-        assert!(!Finder { platform: 1, ..finder }.settled("kryq"));
+        let finder = Finder { asked: Some((0, "Juni".into())), ..Default::default() };
+        assert!(finder.settled("juni") && !finder.settled("junip"));
+        assert!(!Finder { platform: 1, ..finder }.settled("juni"));
+    }
+
+    #[test]
+    fn an_answer_that_comes_late_is_not_shown() {
+        let hit = |name: &str| json!({ "profile": { "id": name, "platform": "pc", "username": name } });
+        let names = |of: (Vec<Player>, bool)| (of.0.into_iter().map(|p| p.username).collect::<Vec<_>>(), of.1);
+        let ready = |platform: usize, part: &str| tracker::kept(&search_path(platform, part)).map_or(Answer::Loading, Answer::Ready);
+        let mut finder = Finder { asked: Some((0, "kest".into())), ..Default::default() };
+        assert_eq!(names(finder.hits(&ready(0, "kest"), "kest", None)), (vec![], false));
+        // Another name was typed and asked for since. The first answer comes in only now.
+        finder.asked = Some((0, "vesp".into()));
+        tracker::pretend("/search?platform=pc&username=kest", json!([hit("Kestrel"), hit("Kestrel2")]));
+        assert_eq!(names(finder.hits(&ready(0, "vesp"), "vesp", None)), (vec![], false));
+        tracker::pretend("/search?platform=pc&username=vesp", json!([hit("Vesper"), hit("Vesper_x")]));
+        assert_eq!(names(finder.hits(&ready(0, "vesp"), "vesp", None)), (vec!["Vesper".into(), "Vesper_x".into()], true));
+        // A longer name that these hold already is answered from them.
+        assert_eq!(names(finder.hits(&ready(0, "vesp"), "vesper_", None)), (vec!["Vesper_x".into()], true));
+        // The same letters on another platform are another question.
+        finder.platform = 1;
+        assert_eq!(names(finder.hits(&Answer::Loading, "vesp", None)), (vec![], false));
+    }
+
+    #[test]
+    fn the_arrow_keys_stay_on_the_list() {
+        assert_eq!((moved(None, 3, true), moved(Some(0), 3, true), moved(Some(2), 3, true)), (Some(0), Some(1), Some(2)));
+        // Up past the first is back in the box, and from there to the last.
+        assert_eq!((moved(Some(1), 3, false), moved(Some(0), 3, false), moved(None, 3, false)), (Some(0), None, Some(2)));
+        assert_eq!((moved(None, 0, true), moved(Some(4), 0, false)), (None, None));
     }
 
     #[test]

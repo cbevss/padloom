@@ -117,7 +117,25 @@ fn sized(ctx: &egui::Context, id: String, size: f32) -> Option<TextureHandle> {
     Some(made)
 }
 
+/// A player's picture as dots of so many a side, for a panel that isn't drawn by egui. `came` is
+/// called when it wasn't there yet and is in.
+pub fn art(id: &str, side: u32, came: fn()) -> Option<crate::toast::Art> {
+    if !is_id(id) {
+        return None;
+    }
+    let picture = picture_for(&id.to_ascii_lowercase(), came)?;
+    let fitted = image::imageops::resize(&*picture, side, side, image::imageops::FilterType::Triangle);
+    let mut dots = fitted.into_raw();
+    dots.chunks_exact_mut(4).for_each(|d| (0..3).for_each(|k| d[k] = (d[k] as u32 * d[3] as u32 / 255) as u8));
+    Some(crate::toast::Art { side, dots })
+}
+
 fn picture(ctx: &egui::Context, id: &str) -> Option<Arc<image::RgbaImage>> {
+    let ctx = ctx.clone();
+    picture_for(id, move || crate::ui::wake(&ctx))
+}
+
+fn picture_for(id: &str, came: impl FnOnce() + Send + 'static) -> Option<Arc<image::RgbaImage>> {
     let mut guard = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
     let slots = guard.get_or_insert_with(HashMap::new);
     match slots.get_mut(id) {
@@ -146,14 +164,14 @@ fn picture(ctx: &egui::Context, id: &str) -> Option<Arc<image::RgbaImage>> {
         }
     }
     slots.insert(id.to_string(), Slot::Asking);
-    let (id, ctx) = (id.to_string(), ctx.clone());
+    let id = id.to_string();
     let started = std::thread::Builder::new().name("padloom-picture".into()).spawn({
         let id = id.clone();
         move || {
             let got = fetch(&id);
             let slot = got.map_or(Slot::Failed(Instant::now()), |p| Slot::Have(Arc::new(p), Instant::now()));
             SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, slot);
-            ctx.request_repaint();
+            came();
         }
     });
     if started.is_err() {

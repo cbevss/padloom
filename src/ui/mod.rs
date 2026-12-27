@@ -2,6 +2,7 @@ mod controller;
 mod designer;
 mod editor;
 mod guide;
+mod host;
 mod intro;
 mod scripts_page;
 mod test_page;
@@ -15,15 +16,30 @@ mod discord_page;
 mod clip_editor;
 mod clip_icons;
 mod clips_page;
+mod tracker_board;
 mod tracker_charts;
+mod tracker_claim;
+mod tracker_details;
+mod tracker_filters;
+mod tracker_home;
+mod tracker_live;
 mod tracker_look;
+mod tracker_match;
+mod tracker_met;
+mod tracker_nav;
 mod tracker_page;
+mod tracker_peak;
 mod tracker_people;
 mod tracker_profile;
+mod tracker_spans;
+mod tracker_sums;
 mod tracker_tables;
+mod veil;
+mod siege_settings;
 mod kbm_overlay;
 mod game_macros;
 mod macros;
+mod over;
 mod overlay;
 mod picture;
 mod controller_options;
@@ -38,6 +54,7 @@ mod admin_page;
 
 pub use overlay::run_overlay;
 pub use battery_dock::run as run_battery_dock;
+pub use host::{Host, wake};
 
 use crate::engine::{Shared, Status};
 use crate::model::*;
@@ -99,6 +116,9 @@ pub struct App {
     game_clock: Option<(Instant, crate::screenscore::Clock)>,
     games: discord_page::Games,
     tracker: tracker_page::Ui,
+    /// The application overlay: the same tracker in a window over the game.
+    over: over::Ui,
+    siege: siege_settings::Ui,
     admin: admin_page::Ui,
     tray_error: Option<String>,
     /// Driver install progress, and the last checked (ViGEmBus, HidHide) installed state.
@@ -114,6 +134,8 @@ pub struct App {
     selected_pad: usize,
     cap: Capture,
     dirty_since: Option<Instant>,
+    /// The settings changed and aren't written down yet: the mouse was still dragging something.
+    unsaved: bool,
     first_frame: bool,
     start_hidden: bool,
     /// Until this instant, keep the window hidden at startup (eframe re-shows it after the first paint).
@@ -329,6 +351,8 @@ impl App {
             game_clock: None,
             games: Default::default(),
             tracker: Default::default(),
+            over: Default::default(),
+            siege: Default::default(),
             admin: Default::default(),
             tray_error,
             drivers: Default::default(),
@@ -342,6 +366,7 @@ impl App {
             selected_pad: 0,
             cap: Capture::default(),
             dirty_since: None,
+            unsaved: false,
             first_frame: true,
             start_hidden,
             hide_until: None,
@@ -354,9 +379,23 @@ impl App {
         }
     }
 
+    /// Dev aid: whether this is only a picture of itself.
+    fn posing(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
     fn snapshot_step(&mut self, ctx: &egui::Context) {
         let Some(job) = self.snapshot.as_mut() else { return };
         job.frame += 1;
+        if let Some(wait) = std::env::var("PADLOOM_SNAPSHOT_FOR").ok().and_then(|v| v.parse().ok()) {
+            static SINCE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            if job.frame == 1 {
+                crate::siege::show::set_app(true);
+            }
+            if SINCE.get_or_init(Instant::now).elapsed() < Duration::from_secs(wait) {
+                job.frame = job.frame.min(2);
+            }
+        }
         let image = ctx.input(|i| {
             i.raw.events.iter().find_map(|e| match e {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -609,7 +648,22 @@ impl App {
         }
     }
 
+    /// Writes the settings down if they changed. What changes them counts at once, but while the
+    /// mouse is dragging a slider or a colour the disk is left alone until it lets go.
+    fn save_settings(&mut self) {
+        if !std::mem::take(&mut self.unsaved) || self.snapshot.is_some() {
+            return;
+        }
+        if let Err(e) = storage::save_config(&self.shared.config()) {
+            self.notify(tf!("Could not save settings: {e}"), true);
+        }
+    }
+
     fn flush_save(&mut self, force: bool) {
+        if force {
+            self.siege.leave(false);
+            self.save_settings();
+        }
         if let Some(t) = self.dirty_since {
             if force || t.elapsed() > Duration::from_millis(600) {
                 self.dirty_since = None;
@@ -2048,6 +2102,15 @@ impl eframe::App for App {
         crate::mice::set_look(cfg.keyboard_look);
         crate::keyboards::set_look(cfg.keyboard_look);
         crate::keyboards::set_choice(&cfg.keyboard_pic);
+        // Dev aid: PADLOOM_SNAPSHOT_OVER draws the application overlay in place of all this, as
+        // PADLOOM_SNAPSHOT_TRACKER poses it. Its words are what else is there: a menu that is
+        // open (account, bell), or a made-up match (regular, point, overtime, final).
+        if let Some(words) = std::env::var("PADLOOM_SNAPSHOT_OVER").ok().filter(|_| self.snapshot.is_some()) {
+            self.tracker_pose(&mut cfg);
+            self.over_posed(ctx, &mut cfg, &words);
+            self.snapshot_step(ctx);
+            return;
+        }
         self.title_bar(ctx);
         self.sidebar(ctx, &mut cfg, &status);
         self.page_fade(ctx);
@@ -2092,10 +2155,12 @@ impl eframe::App for App {
             self.notify(last.clone(), false);
         }
         if cfg != before {
-            if let Err(e) = storage::save_config(&cfg) {
-                self.notify(tf!("Could not save settings: {e}"), true);
-            }
             self.shared.set_config(cfg.clone());
+            self.unsaved = true;
+        }
+        self.siege.rest(false, false);
+        if self.siege.let_go() && !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings();
         }
         if let Some(t) = self.tray.as_mut() {
             t.sync_enabled(cfg.enabled);

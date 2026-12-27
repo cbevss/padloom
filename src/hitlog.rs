@@ -7,12 +7,14 @@
 //! The log is only read, never changed, and nothing from it leaves the PC. Of what it says while
 //! a round is still being played, only what the report needs once it is over is kept.
 
-use crate::fights::{Hit, Kill, Limb, Report, Someone, calm};
+use crate::board::live::{self as table, Table};
+use crate::fights::{Did, Hit, How, Kill, Report, Someone, Why, Zone, calm};
+use crate::siege::show::{self, Phase};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where the log is, from the folder programs keep their things in. A file a day.
 const FOLDER: &str = r"overlayed\apps\01JZE3KDF3S2F7WHZY787PDX8Z\logs";
@@ -21,9 +23,22 @@ const MOST: u64 = 48 << 20;
 /// What comes before each thing it tells of.
 const SIGN: &str = "[SetupPipeServer] {\"type\":\"";
 /// The things listened for.
-const KINDS: [&str; 7] = ["match_started", "player_joined", "player_died", "defuser_planted", "round_ended", "phase_changed", "match_ended"];
-/// The longest a report stays when nothing says that the next round is on.
-const STAYS: Duration = Duration::from_secs(150);
+const KINDS: [&str; 12] = [
+    "match_started",
+    "player_joined",
+    "player_died",
+    "player_downed",
+    "player_life_state_changed",
+    "player_assists_changed",
+    "defuser_planted",
+    "defuser_sabotaged",
+    "map_changed",
+    "round_ended",
+    "phase_changed",
+    "match_ended",
+];
+/// What the log last said is old news to the scoreboard after this long.
+const OLD: Duration = Duration::from_secs(20 * 60);
 /// A report from before Padloom looked still comes up if the round ended this short a while ago.
 const FRESH: Duration = Duration::from_secs(40);
 
@@ -123,16 +138,18 @@ const GUNS: &[(u64, &str)] = &[
     (449922733127, "MBZ-19"),
 ];
 
-fn limb(zone: &str) -> Option<Limb> {
-    Some(match zone {
-        "head" | "neck" => Limb::Head,
-        "upper_torso" | "lower_torso" | "crotch" | "clothing" => Limb::Body,
-        "left_upper_arm" | "left_forearm" | "left_hand" => Limb::LeftArm,
-        "right_upper_arm" | "right_forearm" | "right_hand" => Limb::RightArm,
-        "left_thigh" | "left_calf" | "left_foot" => Limb::LeftLeg,
-        "right_thigh" | "right_calf" | "right_foot" => Limb::RightLeg,
-        _ => return None,
-    })
+fn how(kind: &str) -> How {
+    match kind {
+        "bullet" => How::Shot,
+        "melee" | "melee-finisher" | "melee-pushback" | "breach-kick" => How::Melee,
+        "explosive" | "frag" | "contact-explosion" | "thermal_explosion" | "break-wall" => How::Blast,
+        "fire" | "gas-pipe-fire" => How::Fire,
+        "gas" | "toxic" => How::Gas,
+        "barbed_wire" | "area-control" | "laser" | "paralyzed" => How::Trap,
+        "falling" => How::Fall,
+        "" => How::Unknown,
+        _ => How::Gadget,
+    }
 }
 
 /// The gadgets anybody can carry that go off, as the game writes them.
@@ -143,7 +160,7 @@ fn with(hit: &Value, loadout: &Value) -> String {
     let own = |slot: &str| loadout[slot]["value"].as_str().unwrap_or("").to_string();
     let kind = match hit["damageType"].as_str().unwrap_or("") {
         "bullet" => return hit["damageItemId"].as_u64().and_then(|id| GUNS.iter().find(|g| g.0 == id)).map_or(String::new(), |g| calm(g.1)),
-        "melee" | "melee-finisher" | "melee-pushback" => "Melee",
+        "melee" | "melee-finisher" | "melee-pushback" | "breach-kick" => "Melee",
         "falling" => "Fall",
         "gas-pipe-fire" => "Fire",
         "barbed_wire" => return calm("BARBED WIRE"),
@@ -162,10 +179,16 @@ fn with(hit: &Value, loadout: &Value) -> String {
     crate::lang::tr(kind).to_string()
 }
 
-/// A room as the game writes it, the floor on a line before: "2F\nMain Stairs".
-fn room(place: &Value) -> String {
+/// A floor and a room as the game writes them, the floor on a line before: "2F\nMain Stairs".
+/// Outside it says only that.
+fn room(place: &Value) -> (String, String) {
     let all = place["roomName"]["value"].as_str().unwrap_or("");
-    all.lines().last().unwrap_or("").trim().to_string()
+    let mut lines = all.lines().map(str::trim).filter(|l| !l.is_empty());
+    match (lines.next(), lines.next_back()) {
+        (Some(floor), Some(room)) => (floor.to_string(), room.to_string()),
+        (Some(only), None) => (String::new(), only.to_string()),
+        _ => Default::default(),
+    }
 }
 
 fn guns(loadout: &Value) -> Vec<(String, String)> {
@@ -187,9 +210,42 @@ pub enum Heard {
 }
 
 struct Who {
+    id: String,
     name: String,
     team: u64,
+    life: Life,
+    assists: u64,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Life {
+    #[default]
+    Up,
+    Down,
+    Dead,
+}
+
+fn life(word: &str) -> Life {
+    match word {
+        "dead" => Life::Dead,
+        "downed" => Life::Down,
+        _ => Life::Up,
+    }
+}
+
+/// Somebody's death as it was told: who, by whom, whether by a shot to the head, when, and who
+/// was given an assist for it.
+struct Death {
+    of: u64,
+    /// Nobody for a fall, say, or where the log doesn't tell.
+    by: Option<u64>,
+    headshot: bool,
+    when: i64,
+    assists: Vec<u64>,
+}
+
+/// An assist is told of just after the death it is for.
+const HELPED: i64 = 2500;
 
 /// The clock of a round, and what it is set to when the defuser is planted.
 const ROUND: i64 = 180_000;
@@ -201,53 +257,125 @@ pub struct Match {
     id: String,
     me: Option<u64>,
     players: HashMap<u64, Who>,
-    /// Who died this round, by whom, whether by a shot to the head, and when.
-    deaths: Vec<(u64, u64, bool, i64)>,
-    /// When the round got going, and when the defuser was planted.
+    deaths: Vec<Death>,
+    /// Who was knocked down, by whom, and who got up again.
+    downs: Vec<(u64, Option<u64>, i64)>,
+    ups: Vec<(u64, i64)>,
+    /// When the round got going, and when and by whom the defuser was planted and disabled.
     began: Option<i64>,
-    planted: Option<i64>,
+    planted: Option<(i64, Option<u64>)>,
+    disabled: Option<(i64, Option<u64>)>,
+    /// Where it stands now, and whether the player is out of it, for what is shown over it.
+    pub phase: Phase,
+    pub dead: bool,
+    map: String,
+    /// The same for the scoreboard, which goes on during the round.
+    pub table: Table,
 }
 
 impl Match {
     pub fn take(&mut self, line: &str) -> Option<Heard> {
         let at = line.find(SIGN)?;
         let kind = line[at + SIGN.len()..].split('"').next()?;
-        if !KINDS.contains(&kind) {
+        let (ours, theirs) = (KINDS.contains(&kind), table::KINDS.contains(&kind));
+        if !ours && !theirs {
             return None;
         }
         let v: Value = serde_json::from_str(&line[at + SIGN.len() - "{\"type\":\"".len()..]).ok()?;
         let (c, when) = (&v["content"], v["creationTime"].as_i64());
+        if theirs {
+            self.table.take(kind, c);
+        }
+        if !ours {
+            return None;
+        }
         let number = |v: &Value| v.as_u64();
         match kind {
             // Everybody joins after this, the player too.
-            "match_started" => *self = Match { id: c["matchId"].as_str()?.to_string(), ..Default::default() },
+            "match_started" => *self = Match { id: c["matchId"].as_str()?.to_string(), map: calm(c["map"]["name"]["value"].as_str().unwrap_or("")), table: std::mem::take(&mut self.table), phase: Phase::Picks, ..Default::default() },
+            "map_changed" => self.map = calm(c["map"]["name"]["value"].as_str().unwrap_or("")),
             "player_joined" => {
                 let id = number(&c["playerId"])?;
                 if c["isLocalPlayer"] == true {
                     self.me = Some(id);
                 }
-                self.players.insert(id, Who { name: c["username"].as_str().unwrap_or("").to_string(), team: number(&c["team"])? });
+                let who = Who {
+                    id: c["profileId"].as_str().unwrap_or("").to_lowercase(),
+                    name: c["username"].as_str().unwrap_or("").to_string(),
+                    team: number(&c["team"])?,
+                    life: life(c["lifeState"].as_str().unwrap_or("")),
+                    assists: number(&c["matchStats"]["assists"]).unwrap_or(0),
+                };
+                self.players.insert(id, who);
             }
-            "player_died" => self.deaths.push((number(&c["playerId"])?, number(&c["instigatorPlayerId"])?, c["headshot"] == true, when?)),
-            "defuser_planted" => self.planted = when,
-            "phase_changed" => {
-                match c["phase"].as_str()? {
-                    "prep" => (self.began, self.planted) = (None, None),
-                    "action" => (self.began, self.planted) = (when, None),
-                    _ => return None,
+            "player_died" => {
+                let of = number(&c["playerId"])?;
+                self.dead |= Some(of) == self.me;
+                self.deaths.push(Death { of, by: number(&c["instigatorPlayerId"]), headshot: c["headshot"] == true, when: when?, assists: Vec::new() });
+            }
+            "player_downed" => self.downs.push((number(&c["playerId"])?, number(&c["instigatorPlayerId"]), when?)),
+            "player_life_state_changed" => {
+                let id = number(&c["playerId"])?;
+                let now = life(c["lifeState"].as_str()?);
+                let was = std::mem::replace(&mut self.players.get_mut(&id)?.life, now);
+                if (was, now) == (Life::Down, Life::Up) {
+                    self.ups.push((id, when?));
                 }
+            }
+            "player_assists_changed" => {
+                let (id, sum) = (number(&c["playerId"])?, number(&c["assists"])?);
+                let p = self.players.get_mut(&id)?;
+                let more = sum > std::mem::replace(&mut p.assists, sum);
+                let team = p.team;
+                let (players, when) = (&self.players, when?);
+                let foe = |d: &Death| players.get(&d.of).is_some_and(|p| p.team != team);
+                if let Some(d) = self.deaths.iter_mut().rfind(|d| more && foe(d) && d.by != Some(id) && (when - d.when).abs() <= HELPED && !d.assists.contains(&id)) {
+                    d.assists.push(id);
+                }
+            }
+            "defuser_planted" => self.planted = Some((when?, number(&c["playerId"]))),
+            "defuser_sabotaged" => self.disabled = Some((when?, number(&c["playerId"]))),
+            "phase_changed" => {
+                self.phase = match c["phase"].as_str()? {
+                    "intro" | "planning" => Phase::Picks,
+                    "prep" => Phase::Prep,
+                    "action" => Phase::Action,
+                    "results" => Phase::Between,
+                    _ => return None,
+                };
+                if matches!(self.phase, Phase::Prep | Phase::Action) {
+                    self.fresh(if self.phase == Phase::Action { when } else { None });
+                    return Some(Heard::Next);
+                }
+            }
+            "match_ended" => {
+                self.phase = Phase::Over;
                 return Some(Heard::Next);
             }
-            "match_ended" => return Some(Heard::Next),
             _ => {
-                let deaths = std::mem::take(&mut self.deaths);
-                return self.report(c, &deaths).map(|r| Heard::Ended(Box::new(r)));
+                let r = self.report(c, when);
+                if let Some(r) = &r {
+                    self.table.tell(r);
+                }
+                self.phase = Phase::Between;
+                self.fresh(None);
+                return r.map(|r| Heard::Ended(Box::new(r)));
             }
         }
         None
     }
 
-    fn report(&self, c: &Value, deaths: &[(u64, u64, bool, i64)]) -> Option<Report> {
+    /// Nothing of the round before is part of the one that begins.
+    fn fresh(&mut self, began: Option<i64>) {
+        (self.began, self.planted, self.disabled, self.dead) = (began, None, None, false);
+        self.deaths.clear();
+        self.downs.clear();
+        self.ups.clear();
+        self.players.values_mut().for_each(|p| p.life = Life::Up);
+    }
+
+    fn report(&self, c: &Value, over: Option<i64>) -> Option<Report> {
+        let deaths = &self.deaths;
         let me = self.me?;
         let my_team = self.players.get(&me)?.team;
         if self.id.is_empty() {
@@ -260,7 +388,7 @@ impl Match {
         let hits = c["damageEvents"].as_array()?;
         let named = listed.iter().map(|p| p["playerId"].as_u64());
         let met = hits.iter().flat_map(|h| [h["instigatorPlayerId"].as_u64(), h["receiverPlayerId"].as_u64()]);
-        for id in named.chain(met).flatten().chain(deaths.iter().flat_map(|d| [d.0, d.1])) {
+        for id in named.chain(met).flatten().chain(deaths.iter().flat_map(|d| [Some(d.of), d.by]).flatten()) {
             if self.players.contains_key(&id) && !ids.contains(&id) {
                 ids.push(id);
             }
@@ -269,7 +397,7 @@ impl Match {
         let place = |id: u64| ids.iter().position(|i| *i == id);
         // What the clock had left: it runs down from three minutes, and from less after a plant.
         let clock = |when: i64| match (self.began, self.planted) {
-            (_, Some(p)) if when >= p => Some(PLANTED - (when - p)),
+            (_, Some((p, _))) if when >= p => Some(PLANTED - (when - p)),
             (Some(b), _) => Some(ROUND - (when - b)),
             _ => None,
         };
@@ -280,6 +408,7 @@ impl Match {
                 let when = h["damageTime"].as_i64()?;
                 let by = h["instigatorPlayerId"].as_u64();
                 let (a, b) = (&h["damageSourceLocation"], &h["damageHitLocation"]);
+                let ([room_a, room_b], kind) = ([room(a), room(b)], how(h["damageType"].as_str().unwrap_or("")));
                 let away = |axis: &str| Some((b[axis].as_f64()? - a[axis].as_f64()?) as f32);
                 let far = || Some((away("x")?.powi(2) + away("y")?.powi(2) + away("z")?.powi(2)).sqrt());
                 Some(Hit {
@@ -289,33 +418,63 @@ impl Match {
                     left: h["remainingHealth"].as_u64().unwrap_or(0) as u32,
                     when: when - from,
                     clock: clock(when),
-                    limb: limb(h["damageHitZone"].as_str().unwrap_or("")),
+                    // Fire and gas are said to hit somewhere, but it means nothing.
+                    zone: Zone::of(h["damageHitZone"].as_str().unwrap_or("")).filter(|_| matches!(kind, How::Shot | How::Melee)),
+                    lying: h["healthState"] == "downed" && self.downs.iter().any(|d| Some(d.0) == h["receiverPlayerId"].as_u64() && d.2 < when - 50),
+                    theirs: h["instigatorHealth"].as_u64().map(|v| v as u32),
                     with: with(h, &about(by.unwrap_or(u64::MAX))["loadout"]),
-                    gadget: !matches!(h["damageType"].as_str(), Some("bullet" | "melee" | "melee-finisher" | "melee-pushback")),
+                    how: kind,
                     far: far(),
                     higher: away("z"),
-                    rooms: [room(a), room(b)],
+                    rooms: [room_a.1, room_b.1],
+                    floors: [room_a.0, room_b.0],
                 })
             })
             .filter(|h| h.lost > 0)
             .collect();
         made.sort_by_key(|h| h.when);
-        let mut kills: Vec<Kill> = deaths.iter().filter_map(|d| Some(Kill { by: place(d.1).filter(|_| d.0 != d.1), of: place(d.0)?, headshot: d.2, when: d.3 - from, clock: clock(d.3) })).collect();
+        let mut kills: Vec<Kill> = deaths.iter().filter_map(|d| Some(Kill { by: d.by.filter(|by| *by != d.of).and_then(place), of: place(d.of)?, headshot: d.headshot, when: d.when - from, clock: clock(d.when), assists: d.assists.iter().filter_map(|a| place(*a)).collect() })).collect();
         // Now and then the log has the hit that left nothing, but not the death.
         for h in made.iter().filter(|h| h.left == 0) {
             if !kills.iter().any(|k| k.of == h.of) {
-                kills.push(Kill { by: h.by.filter(|by| *by != h.of), of: h.of, headshot: h.limb == Some(Limb::Head), when: h.when, clock: h.clock });
+                kills.push(Kill { by: h.by.filter(|by| *by != h.of), of: h.of, headshot: h.zone == Some(Zone::Head), when: h.when, clock: h.clock, assists: Vec::new() });
             }
         }
         kills.sort_by_key(|k| k.when);
+        let did = |by: Option<u64>, of: Option<u64>, when: i64| Did { by: by.and_then(place), of: of.and_then(place), when: when - from, clock: clock(when) };
+        // How a round was won, as the log puts it: 2 is a round lost, and above it are the ways.
+        let round = &c["roundData"];
+        let [mine, theirs] = [my_team, 1 - my_team.min(1)].map(|t| &round[if t == 0 { "team0" } else { "team1" }]);
+        let state = |t: &Value| t["state"].as_u64().filter(|s| *s >= 2);
+        let won = match (state(mine), state(theirs)) {
+            (Some(2), _) => Some(false),
+            (_, Some(2)) => Some(true),
+            _ => None,
+        };
+        let why = match won.and_then(|w| state(if w { mine } else { theirs })) {
+            Some(3) => Some(Why::Kills),
+            Some(4) => Some(Why::Goal),
+            Some(5) => Some(Why::Time),
+            _ => None,
+        };
         Some(Report {
+            map: self.map.clone(),
+            long: over.zip(self.began).map(|(o, b)| o - b).filter(|l| *l > 0),
+            attack: mine["role"].as_str().map(|r| r == "attacker"),
+            won,
+            why,
+            planted: self.planted.map(|(t, by)| did(by, None, t)),
+            disabled: self.disabled.map(|(t, by)| did(by, None, t)),
+            downs: self.downs.iter().map(|d| did(d.1, Some(d.0), d.2)).collect(),
+            ups: self.ups.iter().map(|u| did(None, Some(u.0), u.1)).collect(),
             id: self.id.clone(),
             number: c["roundData"]["index"].as_u64()? as u32,
             players: ids
                 .iter()
                 .map(|id| {
                     let (who, p) = (&self.players[id], about(*id));
-                    Someone { name: who.name.clone(), operator: p["operatorName"]["value"].as_str().unwrap_or("").to_string(), you: *id == me, mate: who.team == my_team, guns: guns(&p["loadout"]) }
+                    let left = p["finalHealth"].as_u64().filter(|_| p["finalLifeState"] != "dead").map(|v| v as u32);
+                    Someone { id: who.id.clone(), name: who.name.clone(), operator: p["operatorName"]["value"].as_str().unwrap_or("").to_string(), you: *id == me, mate: who.team == my_team, guns: guns(&p["loadout"]), left }
                 })
                 .collect(),
             hits: made,
@@ -365,7 +524,8 @@ impl Tail {
     }
 }
 
-/// Starts looking for the log while Siege runs, the first time the report is wanted.
+/// Starts looking for the log while Siege runs, the first time the report or the scoreboard is
+/// wanted.
 pub fn start() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
@@ -373,18 +533,32 @@ pub fn start() {
     });
 }
 
+/// Whether the log told of the game in the last while: then it is what says how far a match is.
+pub fn live() -> bool {
+    HEARD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_secs(240))
+}
+
+static HEARD: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+fn heard() {
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
 fn follow() {
     let Some(folder) = std::env::var_os("APPDATA").map(|a| Path::new(&a).join(FOLDER)) else { return };
     let mut tail: Option<(Tail, Match)> = None;
+    let mut played = false;
     loop {
-        let playing = crate::fights::wanted() && crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || g.1.to_lowercase().contains("rainbow six"));
+        let playing = (crate::fights::wanted() || crate::board::wanted()) && crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || g.1.to_lowercase().contains("rainbow six"));
         if !playing {
-            if tail.take().is_some() {
-                crate::fights::hide();
+            tail = None;
+            if std::mem::take(&mut played) {
+                show::game_over();
             }
             std::thread::sleep(Duration::from_secs(3));
             continue;
         }
+        played = true;
         let there = files(&folder);
         let Some(newest) = there.last() else {
             std::thread::sleep(Duration::from_secs(5));
@@ -412,22 +586,53 @@ fn follow() {
                 let fresh = std::fs::metadata(newest).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t < FRESH);
                 let last = if fresh && !next { ended.pop() } else { None };
                 ended.into_iter().for_each(crate::fights::keep);
+                if fresh {
+                    heard();
+                    show::set_phase(game.phase);
+                    show::set_dead(game.dead);
+                }
+                // Of a match that is long over nothing is shown.
+                let age = std::fs::metadata(newest).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or(OLD);
+                let past = game.table.ended();
+                if let Some(now) = game.table.news().filter(|_| age < OLD) {
+                    let id = now.id.clone();
+                    crate::board::stands(now, age);
+                    past.into_iter().filter(|p| p.id == id).for_each(|p| crate::board::round(p, None));
+                }
                 if let Some(r) = last {
-                    crate::fights::put(r, STAYS);
+                    crate::fights::put(r);
                 }
                 tail = now.map(|t| (t, game));
             }
             Some((t, game)) => {
-                let mut hear = |line: &str| match game.take(line) {
-                    Some(Heard::Ended(r)) => crate::fights::put(*r, STAYS),
-                    Some(Heard::Next) => crate::fights::hide(),
-                    None => {}
+                let mut hear = |line: &str| {
+                    let (id, was) = (game.id.clone(), (game.phase, game.dead));
+                    let told = game.take(line);
+                    heard();
+                    if game.id != id {
+                        crate::fights::new_match(&game.id);
+                        show::new_match();
+                    }
+                    // First that the round is over, then its report: it comes up for the end.
+                    if (game.phase, game.dead) != was {
+                        show::set_phase(game.phase);
+                        show::set_dead(game.dead);
+                    }
+                    if let Some(Heard::Ended(r)) = told {
+                        crate::fights::put(*r);
+                    }
                 };
                 t.more(&mut hear);
                 // A new day has a new file.
                 if t.file != *newest {
                     *t = Tail { file: newest.clone(), at: 0, rest: Vec::new() };
                     t.more(&mut hear);
+                }
+                for p in game.table.ended() {
+                    crate::board::round(p, Some(Duration::ZERO));
+                }
+                if let Some(now) = game.table.news() {
+                    crate::board::stands(now, Duration::ZERO);
                 }
             }
         }
@@ -448,6 +653,51 @@ pub fn all(folder: &Path) -> Vec<Report> {
     found
 }
 
+/// Dev aid: every round in a folder of these logs as the scoreboard has it.
+pub fn rounds(folder: &Path) -> Vec<crate::board::Past> {
+    let mut game = Match::default();
+    for file in files(folder) {
+        Tail::new(file).more(|line| {
+            game.take(line);
+        });
+    }
+    game.table.ended()
+}
+
+/// Dev aid: how one match stood after so many rounds, or, `playing`, as the next was going on: a
+/// moment before that one ended.
+pub fn stages(folder: &Path, id: &str, rounds: u32, playing: bool) -> Vec<(crate::board::Now, Vec<crate::board::Past>)> {
+    let mut game = Match::default();
+    let (mut told, mut ended, mut now) = (Vec::new(), Vec::new(), None);
+    let mut done = false;
+    for file in files(folder) {
+        Tail::new(file).more(|line| {
+            if done {
+                return;
+            }
+            let over = line.contains(r#"{"type":"round_ended""#);
+            let before = if over && playing { game.table.news() } else { None };
+            game.take(line);
+            let past: Vec<_> = game.table.ended().into_iter().filter(|p| p.id.starts_with(id)).collect();
+            if past.iter().any(|p| p.number >= rounds) {
+                now = before.or(now.take());
+                done = true;
+                return;
+            }
+            let last = past.last().is_some_and(|p| p.number + 1 == rounds);
+            ended.extend(past);
+            if let Some(n) = game.table.news().filter(|n| n.id.starts_with(id)) {
+                now = Some(n);
+            }
+            done = last && !playing;
+        });
+    }
+    if let Some(n) = now {
+        told.push((n, ended));
+    }
+    told
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,13 +715,13 @@ mod tests {
     }
 
     fn player(id: u64, operator: &str, gun: &str, gadgets: [&str; 2]) -> Value {
-        json!({"playerId": id, "operatorName": {"value": operator}, "loadout": {"primaryWeapon": {"name": {"value": gun}, "sight": {"value": "RED DOT A"}, "barrel": {"value": "MUZZLE BRAKE"}},
+        json!({"playerId": id, "finalHealth": if id == 21 { 0 } else { 30 }, "finalLifeState": if id == 21 { "dead" } else { "normal" }, "operatorName": {"value": operator}, "loadout": {"primaryWeapon": {"name": {"value": gun}, "sight": {"value": "RED DOT A"}, "barrel": {"value": "MUZZLE BRAKE"}},
             "primaryGadget": {"value": gadgets[0]}, "secondaryGadget": {"value": gadgets[1]}}})
     }
 
     fn begun() -> Match {
         let mut m = Match::default();
-        m.take(&line("match_started", 0, json!({"matchId": "made-up-match"})));
+        m.take(&line("match_started", 0, json!({"matchId": "made-up-match", "map": {"name": {"value": "COASTLINE"}}})));
         for (id, name, team, you) in [(11, "Nordwind", 0, true), (12, "Birch", 0, false), (21, "Rook1", 1, false), (22, "Pawn2", 1, false)] {
             assert_eq!(m.take(&line("player_joined", 1, json!({"playerId": id, "username": name, "team": team, "isLocalPlayer": you}))), None);
         }
@@ -480,7 +730,7 @@ mod tests {
 
     fn ended(m: &mut Match, number: u32, hits: Vec<Value>) -> Report {
         let players = json!([player(11, "ASH", "R4-C", ["BREACHING ROUND", "FRAG GRENADE"]), player(12, "THERMITE", "556XI", ["EXOTHERMIC CHARGE", "CLAYMORE"]), player(21, "SMOKE", "M590A1", ["REMOTE GAS GRENADE", "BARBED WIRE"]), player(22, "JÄGER", "416-C CARBINE", ["ACTIVE DEFENSE", "IMPACT GRENADE"])]);
-        match m.take(&line("round_ended", 200_000, json!({"roundData": {"index": number}, "players": players, "damageEvents": hits}))) {
+        match m.take(&line("round_ended", 200_000, json!({"roundData": {"index": number, "team0": {"role": "attacker", "state": 4}, "team1": {"role": "defender", "state": 2}}, "players": players, "damageEvents": hits}))) {
             Some(Heard::Ended(r)) => *r,
             other => panic!("{other:?}"),
         }
@@ -493,7 +743,16 @@ mod tests {
         assert_eq!(m.take(&line("phase_changed", 40_000, json!({"phase": "prep"}))), Some(Heard::Next));
         assert_eq!(m.take(&line("phase_changed", 100_000, json!({"phase": "action"}))), Some(Heard::Next));
         m.take(&line("player_died", 131_000, json!({"playerId": 21, "instigatorPlayerId": 11, "headshot": true})));
+        // The assist comes a moment later; told again, or to the one who made the kill, it is none.
+        for id in [12, 12, 11] {
+            m.take(&line("player_assists_changed", 131_400, json!({"playerId": id, "assists": 1})));
+        }
         m.take(&line("defuser_planted", 140_000, json!({"playerId": 11})));
+        m.take(&line("player_downed", 146_500, json!({"playerId": 12, "instigatorPlayerId": 22})));
+        for (when, state) in [(146_500, "downed"), (152_000, "low_health"), (153_000, "normal")] {
+            m.take(&line("player_life_state_changed", when, json!({"playerId": 12, "lifeState": state})));
+        }
+        assert!(!m.dead && m.phase == Phase::Action);
         // In the order they were written, which needn't be the order they were made.
         let r = ended(&mut m, 4, vec![
             hit(11, 21, [80, 0], "bullet", "neck", 131_000),
@@ -506,21 +765,27 @@ mod tests {
         assert_eq!((r.id.as_str(), r.number, r.exact, r.me()), ("made-up-match", 4, true, Some(0)));
         assert_eq!(r.players.iter().map(|p| (p.name.as_str(), p.operator.as_str(), p.you, p.mate)).collect::<Vec<_>>(), [("Nordwind", "ASH", true, true), ("Birch", "THERMITE", false, true), ("Rook1", "SMOKE", false, false), ("Pawn2", "JÄGER", false, false)]);
         assert_eq!(r.players[0].guns, [("R4-C".to_string(), "Red Dot A, Muzzle Brake".to_string())]);
-        let hits: Vec<_> = r.hits.iter().map(|h| (h.by.unwrap(), h.of, h.lost, h.left, h.limb.unwrap(), h.clock.unwrap())).collect();
+        let hits: Vec<_> = r.hits.iter().map(|h| (h.by.unwrap(), h.of, h.lost, h.left, h.zone, h.clock.unwrap())).collect();
         // Three minutes from when the round gets going, and three quarters of one after a plant.
         assert_eq!(hits, [
-            (0, 2, 40, 80, Limb::LeftArm, 149_500),
-            (0, 2, 80, 0, Limb::Head, 149_000),
-            (2, 0, 15, 95, Limb::Body, 145_000),
-            (3, 0, 60, 35, Limb::Body, 40_000),
-            (1, 0, 5, 30, Limb::RightLeg, 39_000),
+            (0, 2, 40, 80, Some(Zone::LeftForearm), 149_500),
+            (0, 2, 80, 0, Some(Zone::Neck), 149_000),
+            (2, 0, 15, 95, None, 145_000),
+            (3, 0, 60, 35, None, 40_000),
+            (1, 0, 5, 30, Some(Zone::RightFoot), 39_000),
         ]);
         let h = &r.hits[1];
-        assert_eq!((h.far, h.higher, h.rooms.clone(), h.gadget), (Some(5.0), Some(4.0), ["West Hall".to_string(), "Study".to_string()], false));
+        assert_eq!((h.far, h.higher, h.rooms.clone(), h.floors.clone(), h.how), (Some(5.0), Some(4.0), ["West Hall".to_string(), "Study".to_string()], ["1F".to_string(), "2F".to_string()], How::Shot));
         assert_eq!(r.hits.iter().map(|h| h.with.as_str()).collect::<Vec<_>>()[2..], ["Remote Gas Grenade", "Impact Grenade", "Melee"]);
-        assert!(!r.hits[0].with.is_empty() && r.hits[2].gadget && !r.hits[4].gadget);
-        assert_eq!(r.kills, [Kill { by: Some(0), of: 2, headshot: true, when: 31_000, clock: Some(149_000) }]);
+        assert!(!r.hits[0].with.is_empty() && r.hits[2].gadget() && !r.hits[4].gadget());
+        assert_eq!(r.kills, [Kill { by: Some(0), of: 2, headshot: true, when: 31_000, clock: Some(149_000), assists: vec![1] }]);
         assert_eq!(r.converted(), Some(100));
+        assert_eq!((r.attack, r.won, r.why, r.long, r.map.as_str()), (Some(true), Some(true), Some(Why::Goal), Some(100_000), "Coastline"));
+        assert_eq!((r.planted, r.disabled), (Some(Did { by: Some(0), of: None, when: 40_000, clock: Some(45_000) }), None));
+        assert_eq!((r.players[0].left, r.players[2].left), (Some(30), None));
+        // Knocked down by one, picked up again, and the time it happened.
+        assert_eq!(r.downs, [Did { by: Some(3), of: Some(1), when: 46_500, clock: Some(38_500) }]);
+        assert_eq!(r.ups, [Did { by: None, of: Some(1), when: 52_000, clock: Some(33_000) }]);
 
         // The next round knows nothing of this one's deaths, nor of its plant.
         m.take(&line("phase_changed", 240_000, json!({"phase": "prep"})));
@@ -530,7 +795,12 @@ mod tests {
         // A death the log left out is known by the hit that left nothing.
         m.take(&line("phase_changed", 300_000, json!({"phase": "action"})));
         let quiet = ended(&mut m, 6, vec![hit(11, 22, [125, 0], "bullet", "head", 310_000)]);
-        assert_eq!(quiet.kills, [Kill { by: Some(0), of: 3, headshot: true, when: 10_000, clock: Some(170_000) }]);
+        assert_eq!(quiet.kills, [Kill { by: Some(0), of: 3, headshot: true, when: 10_000, clock: Some(170_000), assists: vec![] }]);
+        // A fall has nobody behind it, and is a death all the same.
+        m.take(&line("phase_changed", 400_000, json!({"phase": "action"})));
+        m.take(&line("player_died", 420_000, json!({"playerId": 22, "headshot": false})));
+        let fell = ended(&mut m, 7, vec![]);
+        assert_eq!(fell.kills, [Kill { by: None, of: 3, headshot: false, when: 20_000, clock: Some(160_000), assists: vec![] }]);
         // Nor the next match of this one's players.
         m.take(&line("match_started", 900_000, json!({"matchId": "another"})));
         assert_eq!(m.take(&line("round_ended", 990_000, json!({"roundData": {"index": 0}, "players": [], "damageEvents": []}))), None);

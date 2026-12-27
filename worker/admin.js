@@ -1,9 +1,12 @@
 // What an admin signed in to Padloom can do: find a Siege player or a Padloom account, and choose
-// what happens with them. Everyone else is told there is nothing here.
+// what happens with them, settle who owns a Siege profile, and
+// sign in the Ubisoft account that friend requests go to. Everyone else is told there is
+// nothing here.
 //
 // Who is an admin is set with the key on the maker's own PC (tools/accounts.mjs), never from here.
 
 import { accounts, adminOf, treat } from "./accounts.js";
+import { uuid } from "./links.js";
 import { AT_ONCE, LEAST, closest, people, players, recheck } from "./players.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -25,11 +28,14 @@ export async function admin(request, env, url, look) {
 
   if (request.method === "GET" && url.pathname === "/api/admin") return json({ players: await known.about(), accounts: await accounts(env).count() });
   if (request.method === "GET" && url.pathname === "/api/admin/search") return json(await search(url, env, known, look));
+  if (request.method === "GET" && url.pathname === "/api/admin/claims") return json({ disputes: await accounts(env).disputes(who.id), ubisoft: await accounts(env).ubisoft() });
   if (request.method !== "POST") return json({ kind: "not_found" }, 404);
 
   let ask = {};
   try { ask = (await request.json()) || {}; } catch {}
   if (url.pathname === "/api/admin/account") return json({ ok: await treat(env, who, ask.id, ask.do) });
+  if (url.pathname === "/api/admin/claims" && ask.do === "ubisoft") return json(await accounts(env).setUbisoft(who.id, ask));
+  if (url.pathname === "/api/admin/claims") return json({ ok: await rule(env, who, ask) });
   if (url.pathname === "/api/admin/gather") return json(await gather(ask.platform === "console" ? "console" : "pc", known, look));
   if (url.pathname !== "/api/admin/player" || !UUID.test(ask.id)) return json({ kind: "not_found" }, 404);
   const id = ask.id.toLowerCase();
@@ -50,6 +56,12 @@ export async function admin(request, env, url, look) {
   const found = people(await answer.json()).filter((p) => p.id === id);
   await known.learn(found);
   return json({ ok: true, player: found[0] ? (await told(known, found))[0] : null });
+}
+
+/** Closes a dispute about who owns a Siege profile (claims.js), or takes a claim away. */
+async function rule(env, who, ask) {
+  if (ask.do === "close") return Number.isSafeInteger(ask.id) && accounts(env).close(who.id, ask.id);
+  return ask.do === "release" && uuid(ask.user) !== null && accounts(env).release(who.id, uuid(ask.user), Number.isSafeInteger(ask.claimed_at) ? ask.claimed_at : null);
 }
 
 /** Reads on in the ranked leaderboards until about a hundred new players are known. */

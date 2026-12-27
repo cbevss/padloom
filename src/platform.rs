@@ -501,6 +501,18 @@ pub fn style_window(hwnd: isize, border_rgb: [u8; 3]) {
     }
 }
 
+/// For a window that draws its own round corners and edge, with what is behind it between them:
+/// Windows adds neither of its own.
+pub fn bare_window(hwnd: isize) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+    const NO_COLOUR: u32 = 0xFFFF_FFFE;
+    unsafe {
+        let corner = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hwnd as HWND, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const _ as *const _, std::mem::size_of_val(&corner) as u32);
+        DwmSetWindowAttribute(hwnd as HWND, DWMWA_BORDER_COLOR as u32, &NO_COLOUR as *const _ as *const _, 4);
+    }
+}
+
 pub fn hide_window(hwnd: isize) {
     if hwnd != 0 {
         unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
@@ -632,6 +644,35 @@ pub fn copy_file(path: &std::path::Path) -> bool {
     }
 }
 
+/// Puts words on the clipboard. Says whether it worked.
+pub fn copy_text(text: &str) -> bool {
+    use windows_sys::Win32::System::DataExchange::*;
+    use windows_sys::Win32::System::Memory::*;
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().filter(|c| *c != 0).chain([0]).collect();
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+        if h.is_null() {
+            return false;
+        }
+        let p = GlobalLock(h) as *mut u16;
+        if p.is_null() || OpenClipboard(std::ptr::null_mut()) == 0 {
+            GlobalFree(h);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+        GlobalUnlock(h);
+        EmptyClipboard();
+        // Once the clipboard has it, it is the clipboard's to free.
+        let taken = !SetClipboardData(CF_UNICODETEXT, h).is_null();
+        if !taken {
+            GlobalFree(h);
+        }
+        CloseClipboard();
+        taken
+    }
+}
+
 /// Text currently on the clipboard.
 pub fn clipboard_text() -> Option<String> {
     use windows_sys::Win32::System::DataExchange::*;
@@ -710,6 +751,17 @@ pub fn save_backup_dialog(owner: isize, default_name: &str) -> Option<std::path:
 
 pub fn open_backup_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Padloom backup (*.padloom-backup)\0*.padloom-backup\0All files (*.*)\0*.*\0\0", "padloom-backup")
+}
+
+/// A set of the settings of what is shown over Siege.
+const SIEGE_SET: &str = "Padloom Siege settings (*.padloom-siege)\0*.padloom-siege\0";
+
+pub fn save_siege_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {
+    file_dialog(true, owner, default_name, &format!("{SIEGE_SET}\0"), "padloom-siege")
+}
+
+pub fn open_siege_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", &format!("{SIEGE_SET}All files (*.*)\0*.*\0\0"), "padloom-siege")
 }
 
 pub fn save_padloom_dialog(owner: isize, default_name: &str) -> Option<std::path::PathBuf> {

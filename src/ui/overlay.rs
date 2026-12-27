@@ -519,7 +519,9 @@ impl App {
                 ui.add_space(12.0);
                 match_card_settings(ui, &mut cfg.match_card, &mut cfg.discord);
                 ui.add_space(12.0);
-                damage_report_settings(ui, &mut cfg.match_card);
+                if siege_settings(ui, &mut cfg.siege) {
+                    self.open_siege_settings();
+                }
                 ui.add_space(12.0);
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -680,12 +682,19 @@ mod tests {
     }
 }
 
-/// The card after a match, for every game but Siege, whose own is in the Tracker tab.
-fn damage_report_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg) {
+/// The three panels over Siege in short; all there is to set about them is with the tracker.
+/// Says whether that is asked for.
+fn siege_settings(ui: &mut egui::Ui, c: &mut crate::siege::cfg::Cfg) -> bool {
+    let mut more = false;
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        toggle_row(ui, "Damage report", "In Rainbow Six Siege: who you hurt and who hurt you, from the end of each round until the next one starts. Match Replay has to be on in the game's settings.", &mut m.damage);
+        toggle_row(ui, "Siege damage report", "In Rainbow Six Siege: who you hurt and who hurt you, from the end of each round until the next one starts. Match Replay has to be on in the game's settings.", &mut c.report.on);
+        toggle_row(ui, "Siege scoreboard", "Careers, stats, bans and every round so far, while you hold its key.", &mut c.board.on);
+        toggle_row(ui, "Siege tracker over the game", "Home, leaderboards, your profile and the live match, without leaving the game.", &mut c.app.on);
+        ui.add_space(4.0);
+        more = ui.add(ghost_button("All Siege settings")).on_hover_text(tx("Keys, places, columns, colours and more")).clicked();
     });
+    more
 }
 
 fn match_card_settings(ui: &mut egui::Ui, m: &mut MatchCardCfg, discord: &mut crate::model::DiscordCfg) {

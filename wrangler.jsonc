@@ -9,17 +9,23 @@
   // And how often it may start or send a report: 6 times a minute. And how often it may search for
   // a player by name, which is mostly answered here: 120 times a minute, so the names kept here
   // can't be copied out in bulk, which stats.cc doesn't allow. And how often it may ask for a page
-  // or an answer of signing in, which takes three: 20 times a minute.
+  // or an answer of signing in, which takes three: 20 times a minute. That is also how often one
+  // account may try to claim a Siege profile. And how often it may ask about claims at all: 60 times
+  // a minute. And how often it may say it is in a match, which each Padloom does four times a
+  // minute: 120 times, so a house full of players still can.
   "ratelimits": [
     { "name": "ASKS", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
     { "name": "TICKETS", "namespace_id": "1002", "simple": { "limit": 6, "period": 60 } },
     { "name": "SEARCHES", "namespace_id": "1003", "simple": { "limit": 120, "period": 60 } },
-    { "name": "SIGNINS", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } }
+    { "name": "SIGNINS", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } },
+    { "name": "CLAIMS", "namespace_id": "1005", "simple": { "limit": 60, "period": 60 } },
+    { "name": "BEATS", "namespace_id": "1006", "simple": { "limit": 120, "period": 60 } }
   ],
   // Where reports (worker/reports.js), the names of Siege players (worker/players.js) and the accounts
-  // of people who signed in (worker/accounts.js) are kept. Cloudflare makes them by itself on the next deploy.
-  "durable_objects": { "bindings": [{ "name": "REPORTS", "class_name": "Reports" }, { "name": "PLAYERS", "class_name": "Players" }, { "name": "ACCOUNTS", "class_name": "Accounts" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Reports"] }, { "tag": "v2", "new_sqlite_classes": ["Players"] }, { "tag": "v3", "new_sqlite_classes": ["Accounts"] }],
+  // of people who signed in (worker/accounts.js) are kept. Who uses Padloom in a match (worker/presence.js)
+  // is only held in memory there. Cloudflare makes them by itself on the next deploy.
+  "durable_objects": { "bindings": [{ "name": "REPORTS", "class_name": "Reports" }, { "name": "PLAYERS", "class_name": "Players" }, { "name": "ACCOUNTS", "class_name": "Accounts" }, { "name": "PRESENCE", "class_name": "Presence" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Reports"] }, { "tag": "v2", "new_sqlite_classes": ["Players"] }, { "tag": "v3", "new_sqlite_classes": ["Accounts"] }, { "tag": "v4", "new_sqlite_classes": ["Presence"] }],
   // REPORTS_TO is where the BEV Discord bot is told of a new report. Empty means it isn't told.
   // REPORTS_READER is the public half of the key that may read reports. It can check a signature,
   // not make one, so it is fine for anyone to see. Empty means nobody can read them.
@@ -27,6 +33,12 @@
   // stats.cc's terms want players who hide their profile gone within 24 hours; it agreed to longer
   // for this list in December 2026.
   // DISCORD_APP is Padloom's application at Discord, which people sign in with. It is no secret.
+  // PLATFORM_LINKS isn't set: it is the address of a service that can be trusted to know which
+  // Ubisoft account a PlayStation or Xbox account is linked to, with its key in the secret
+  // PLATFORM_LINKS_KEY. worker/links.js says what it has to answer. Without it nobody can claim a
+  // Siege profile with a console account.
+  // The other way, a friend request at Ubisoft, needs nothing here: Padloom's maker signs in to the
+  // account the requests go to on Padloom's Admin page (worker/ubisoft.js).
   "vars": {
     "NAMES_KEPT_HOURS": "720",
     "DISCORD_APP": "1584395015256412223",

@@ -19,6 +19,7 @@
 // has said the report is posted. While BEV can't take one, it is tried again for a week.
 
 import { DurableObject } from "cloudflare:workers";
+import { comes } from "./accounts.js";
 
 const HOUR = 3600e3, DAY = 24 * HOUR;
 /** How long a ticket waits to be used. */
@@ -181,7 +182,7 @@ const sendPicture = (pic) => (pic ? new Response(pic.bytes, { headers: { "conten
 /** Whether an address may ask again so soon. */
 async function allowed(request, env) {
   if (!env.TICKETS) return true;
-  return (await env.TICKETS.limit({ key: request.headers.get("cf-connecting-ip") || "unknown" })).success;
+  return (await env.TICKETS.limit({ key: comes(request) })).success;
 }
 
 /** Whether a request to read was signed by the reader's key in the last five minutes. */

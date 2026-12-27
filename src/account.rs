@@ -105,7 +105,7 @@ fn ask(token: &str, path: &str, body: Option<Value>) -> Result<Value, Failed> {
     let request = if token.is_empty() { request } else { request.set("authorization", &format!("Bearer {token}")) };
     match body.map_or_else(|| request.clone().call(), |b| request.clone().send_json(b)) {
         Ok(r) => r.into_json().map_err(|_| (500, String::new())),
-        Err(ureq::Error::Status(status, r)) => Err((status, r.into_json::<Value>().ok().and_then(|v| v["kind"].as_str().map(str::to_string)).unwrap_or_default())),
+        Err(ureq::Error::Status(status, r)) => Err((status, r.into_json::<Value>().ok().and_then(|v| v["kind"].as_str().or(v["error"].as_str()).map(str::to_string)).unwrap_or_default())),
         Err(_) => Err((0, String::new())),
     }
 }
@@ -114,6 +114,11 @@ fn ask(token: &str, path: &str, body: Option<Value>) -> Result<Value, Failed> {
 pub fn call(path: &str, body: Option<Value>) -> Result<Value, Failed> {
     let token = state().token.clone();
     ask(&token, path, body)
+}
+
+/// Asks padloom.app for something anyone may have, without saying who asks.
+pub fn ask_openly(path: &str) -> Result<Value, Failed> {
+    ask("", path, None)
 }
 
 /// When Padloom starts: whoever was signed in still is, unless the site says otherwise.
@@ -155,7 +160,7 @@ pub fn freshen(ctx: &egui::Context) {
             // Without the internet, they stay signed in.
             Err(_) => {}
         }
-        ctx.request_repaint();
+        crate::ui::wake(&ctx);
     });
 }
 
@@ -169,10 +174,17 @@ fn secret() -> Option<String> {
 
 /// Opens Discord's page in the browser and waits for the answer.
 pub fn sign_in(ctx: &egui::Context) {
-    sign_in_with(ctx, |url| crate::platform::open_url(url));
+    sign_in_with(ctx, "", |url| crate::platform::open_url(url), |_| {});
 }
 
-fn sign_in_with(ctx: &egui::Context, open: impl FnOnce(&str) + Send + 'static) {
+/// The same to claim a Siege profile: Discord also asks whether padloom.app may see which other
+/// accounts are linked there. It says how that went once it is over.
+/// Without `linked` it asks for no more than any other sign-in.
+pub fn sign_in_to_claim(ctx: &egui::Context, linked: bool, then: impl FnOnce(bool) + Send + 'static) {
+    sign_in_with(ctx, if linked { "&for=claim" } else { "" }, |url| crate::platform::open_url(url), then);
+}
+
+fn sign_in_with(ctx: &egui::Context, more: &'static str, open: impl FnOnce(&str) + Send + 'static, then: impl FnOnce(bool) + Send + 'static) {
     let turn = {
         let mut s = state();
         s.turn += 1;
@@ -182,23 +194,29 @@ fn sign_in_with(ctx: &egui::Context, open: impl FnOnce(&str) + Send + 'static) {
     };
     let ctx = ctx.clone();
     let _ = std::thread::Builder::new().name("padloom-sign-in".into()).spawn(move || {
-        let done = wait_for_browser(turn, open);
+        let done = wait_for_browser(turn, more, open);
         let mut s = state();
         if s.turn != turn {
             return;
         }
         s.look.waiting = false;
+        let (well, mut before) = (done.is_ok(), String::new());
         match done {
             Ok((token, account)) => {
                 keep(&token, &account);
-                s.token = token;
+                before = std::mem::replace(&mut s.token, token);
                 s.asked = Some(Instant::now());
                 s.look.account = Some(account);
             }
             Err(why) => s.look.problem = Some(why.into()),
         }
         drop(s);
-        ctx.request_repaint();
+        then(well);
+        crate::ui::wake(&ctx);
+        // The session there was before this one isn't used any more, so it ends.
+        if !before.is_empty() {
+            let _ = ask(&before, "/api/account/leave", Some(json!({})));
+        }
     });
 }
 
@@ -211,13 +229,13 @@ pub fn cancel() {
 
 const FAILED: &str = "Signing in didn't work. Try again.";
 
-fn wait_for_browser(turn: u32, open: impl FnOnce(&str)) -> Result<(String, Account), &'static str> {
+fn wait_for_browser(turn: u32, more: &str, open: impl FnOnce(&str)) -> Result<(String, Account), &'static str> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| FAILED)?;
     let port = listener.local_addr().map_err(|_| FAILED)?.port();
     listener.set_nonblocking(true).map_err(|_| FAILED)?;
     let secret = secret().ok_or(FAILED)?;
     let site = site();
-    open(&format!("{site}/signin?port={port}&secret={}", crate::updater::sha256_hex(secret.as_bytes())));
+    open(&format!("{site}/signin?port={port}&secret={}{more}", crate::updater::sha256_hex(secret.as_bytes())));
     let since = Instant::now();
     while since.elapsed() < WAITS && state().turn == turn {
         let Ok((mut stream, _)) = listener.accept() else {
@@ -302,7 +320,7 @@ pub fn delete(ctx: &egui::Context) {
             }
             Err(_) => state().look.problem = Some("Couldn't delete the account. Check the internet connection and try again.".into()),
         }
-        ctx.request_repaint();
+        crate::ui::wake(&ctx);
     });
 }
 
@@ -315,6 +333,15 @@ pub fn pose() {
         "problem" => s.look.problem = Some(FAILED.into()),
         _ => s.look.account = Some(Account { id: "111111111111111111".into(), name: "nordwind".into(), shown: "Nordwind".into(), avatar: String::new(), admin: pose == "admin" }),
     }
+}
+
+/// For a test: is somebody a padloom.app on this PC knows.
+#[cfg(test)]
+pub fn enter(id: &str, token: &str) {
+    assert!(site().starts_with("http://127.0.0.1:"));
+    let mut s = state();
+    s.token = token.into();
+    s.look.account = Some(Account { id: id.into(), ..Default::default() });
 }
 
 #[cfg(test)]
@@ -380,7 +407,7 @@ mod tests {
                 std::fs::write(std::env::var("APPDATA").unwrap() + "/ended.txt", &at).unwrap();
             });
         };
-        sign_in_with(&ctx, browse);
+        sign_in_with(&ctx, "", browse, |_| {});
         assert!(look().waiting);
         until(&|l| l.account.is_some());
         let ended = || std::fs::read_to_string(std::env::var("APPDATA").unwrap() + "/ended.txt").unwrap();
@@ -411,10 +438,10 @@ mod tests {
         assert!(look().problem.is_some() && !file().exists());
 
         // Changing one's mind.
-        sign_in_with(&ctx, |_| {});
+        sign_in_with(&ctx, "", |_| {}, |_| {});
         cancel();
         assert!(!look().waiting);
-        sign_in_with(&ctx, browse);
+        sign_in_with(&ctx, "", browse, |_| {});
         until(&|l| l.account.is_some());
         delete(&ctx);
         until(&|l| l.account.is_none());

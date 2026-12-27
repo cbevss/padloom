@@ -305,12 +305,8 @@ pub fn historical_rank_metadata(rank: Rank, year: u8, season: u8) -> Option<Meta
     })
 }
 
-/// The picture for a rank as stats.cc names it: "gold-iv" and "champion" are the old badges,
-/// "v7-gold-iv" the Ranked 3.0 ones, "legend-division" the Legend emblem.
-pub fn icon_for_slug(slug: &str) -> Option<&'static str> {
-    if slug == "legend-division" {
-        return Some(LEGEND_ICON);
-    }
+/// The rank stats.cc means by a name, and whether it is one of Ranked 3.0.
+pub fn of_slug(slug: &str) -> Option<(Rank, bool)> {
     let (new, rest) = match slug.strip_prefix("v7-") {
         Some(rest) => (true, rest),
         None => (false, slug),
@@ -320,8 +316,22 @@ pub fn icon_for_slug(slug: &str) -> Option<&'static str> {
         None => (rest, 0),
     };
     let tier = [Tier::Unranked, Tier::Copper, Tier::Bronze, Tier::Silver, Tier::Gold, Tier::Platinum, Tier::Emerald, Tier::Diamond, Tier::Champion].into_iter().find(|t| t.slug() == tier)?;
+    Some((Rank::new(tier, division), new))
+}
+
+/// The picture a rank had in the season somebody was in it, by the name stats.cc has for it.
+pub fn icon_in(slug: &str, year: u8, season: u8) -> Option<&'static str> {
+    of_slug(slug).filter(|(_, new)| ranking_system(year, season).is_some_and(|e| (e.generation == Generation::Ranked3) == *new)).and_then(|(rank, _)| rank_icon(rank, year, season)).or_else(|| icon_for_slug(slug))
+}
+
+/// The picture for a rank as stats.cc names it: "gold-iv" and "champion" are the old badges,
+/// "v7-gold-iv" the Ranked 3.0 ones, "legend-division" the Legend emblem.
+pub fn icon_for_slug(slug: &str) -> Option<&'static str> {
+    if slug == "legend-division" {
+        return Some(LEGEND_ICON);
+    }
     // Its picture is the one it had in the newest season of its kind that had it.
-    let rank = Rank::new(tier, division);
+    let (rank, new) = of_slug(slug)?;
     ERAS.iter().rev().filter(|e| (e.generation == Generation::Ranked3) == new).find_map(|e| rank_icon(rank, e.from.0, e.from.1))
 }
 

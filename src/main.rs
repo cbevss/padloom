@@ -7,6 +7,8 @@ mod amgp;
 mod battery;
 mod bundle;
 mod design;
+mod board;
+mod claims;
 mod damage;
 mod fights;
 mod hitlog;
@@ -42,6 +44,7 @@ mod toast;
 mod tracker;
 mod scoreboard;
 mod screenscore;
+mod siege;
 mod mice;
 mod mapping;
 mod matches;
@@ -58,6 +61,7 @@ mod report;
 mod storage;
 mod switches;
 mod tray;
+mod ubisoft;
 mod ui;
 mod updater;
 
@@ -74,6 +78,7 @@ pub const APP_NAME: &str = "Padloom";
 pub fn exit_without_saving(shared: &Shared) -> ! {
     output::cancel_all_and_wait(std::time::Duration::from_millis(300));
     shared.stop.store(true, Ordering::Relaxed);
+    siege::presence::close();
     let t = Instant::now();
     while shared.status().running && t.elapsed() < Duration::from_millis(800) {
         std::thread::sleep(Duration::from_millis(5));
@@ -92,6 +97,7 @@ pub fn shutdown_and_exit(shared: &Shared) -> ! {
         let _ = storage::save_macros(&m);
     }
     shared.stop.store(true, Ordering::Relaxed);
+    siege::presence::close();
     let t = Instant::now();
     while shared.status().running && t.elapsed() < Duration::from_millis(800) {
         std::thread::sleep(Duration::from_millis(5));
@@ -220,7 +226,7 @@ fn main() -> eframe::Result<()> {
             .with_active(false);
         let options = eframe::NativeOptions { viewport, ..Default::default() };
         let job = ui::SnapshotJob::new(path.into(), &view);
-        return eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::App::new_snapshot(cc, shared, job)))));
+        return eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::Host::new(ui::App::new_snapshot(cc, shared, job))))));
     }
 
     // What the "not recognised" report would say, without opening the browser.
@@ -376,6 +382,28 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some(i) = args.iter().position(|a| a == "--siege-rounds") {
+        // Dev aid: every round as the scoreboard has it, a player to a line, from a folder of
+        // logs or of matches' replays, to hold one against the other.
+        board::list(std::path::Path::new(&args.get(i + 1).cloned().unwrap_or_default()));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--siege-arrange") {
+        // Dev aid: draws the arranging of the panels: --siege-arrange OUT LOOK WIDE HIGH, see
+        // `siege::editor::save`.
+        lang::set(storage::load_config().language);
+        let arg = |n: usize| args.get(i + n).cloned().unwrap_or_default();
+        println!("{}", siege::editor::save(&arg(2), arg(3).parse().unwrap_or(1920), arg(4).parse().unwrap_or(1080), std::path::Path::new(&arg(1))));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--siege-board") {
+        // Dev aid: draws the scoreboard of a match: --siege-board OUT FOLDER ROUND [LOOK [HEIGHT]],
+        // see `board::try_out`.
+        lang::set(storage::load_config().language);
+        let arg = |n: usize| args.get(i + n).cloned().unwrap_or_default();
+        println!("{}", board::try_out(std::path::Path::new(&arg(2)), &arg(3), &arg(4), arg(5).parse().unwrap_or(1080.0), std::path::Path::new(&arg(1))));
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--damage-report") {
         // Dev aid: draws the damage report of a round: --damage-report OUT FOLDER ROUND [LOOK [SCALE]].
         lang::set(storage::load_config().language);
@@ -396,15 +424,17 @@ fn main() -> eframe::Result<()> {
         // What everybody did in each round, to hold one source against the other.
         for r in &rounds {
             for (p, who) in r.players.iter().enumerate() {
-                println!("sums {} {} {:?} {:?} {}", r.id, r.number, who.operator, r.sums(p), who.you);
+                println!("sums {} {} {:?} {:?} {}", r.id, r.number, who.operator, { let t = r.tally(p); [t.dealt, t.taken, t.kills] }, who.you);
             }
         }
         if std::env::var("PADLOOM_NOTE_SHOW").is_ok() {
-            // For real as well: the earlier rounds to look back at, and this one for six seconds.
+            // For real as well: the earlier rounds to look back at, and this one for so long.
             fights::set(true);
             let last = rounds.swap_remove(picked);
             rounds.into_iter().for_each(fights::keep);
-            fights::put(last, std::time::Duration::from_secs(6));
+            siege::keys::look(&siege::now(), true);
+            siege::show::set_phase(siege::show::Phase::Between);
+            fights::put(last);
             std::thread::sleep(std::time::Duration::from_secs(8));
         }
         return Ok(());
@@ -671,5 +701,5 @@ fn main() -> eframe::Result<()> {
         .with_icon(egui::IconData { rgba: icon::render(icon_size), width: icon_size, height: icon_size });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
 
-    eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, shared, start_hidden)))))
+    eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(ui::Host::new(ui::App::new(cc, shared, start_hidden))))))
 }

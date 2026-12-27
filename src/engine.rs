@@ -676,6 +676,18 @@ fn run(shared: Arc<Shared>) {
         last = now_i;
         let now = now_i.duration_since(start).as_secs_f64();
 
+        // Something dragged or a key pressed over the game changes settings too.
+        let mut mine = None;
+        if crate::siege::waiting() {
+            let mut c = shared.config();
+            if crate::siege::changes(&mut c.siege) {
+                mine = Some(c);
+            }
+        }
+        if let Some(c) = mine {
+            let _ = crate::storage::save_config(&c);
+            shared.set_config(c);
+        }
         let gen_now = shared.generation.load(Ordering::Relaxed);
         if gen_now != last_gen {
             let was_virtual = config.virtual_pad;
@@ -716,6 +728,7 @@ fn run(shared: Arc<Shared>) {
             // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
             fg_padloom = fg.as_deref() == Some("padloom.exe");
             fg_game = platform::foreground_is_game();
+            crate::siege::keys::look(&config.siege, crate::fights::siege_in_front());
             if fg_game {
                 crate::kbm::GAME_ADMIN.store(platform::foreground_blocks_kbm(), std::sync::atomic::Ordering::Relaxed);
             }
@@ -782,13 +795,18 @@ fn run(shared: Arc<Shared>) {
             // Clips: the recorder is told the settings, and its keys are looked at.
             crate::clips::sync(&config.clips);
             let clip_keys = crate::clips::has_keys(&config.clips);
-            if clip_keys {
+            let siege_keys = crate::siege::keys::wanted(&config.siege);
+            if clip_keys || siege_keys {
                 crate::kbm::observe();
             }
             let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
             let inp = crate::scripts::Inputs { key: &key, pad: prev_snap };
             if clip_keys {
                 crate::clips::poll_keys(&config.clips, &inp, fg_padloom);
+            }
+            if siege_keys {
+                // In Padloom's own window a key is being chosen, or something written.
+                crate::siege::keys::poll(&config.siege, &inp, fg_padloom && !crate::siege::show::app_open());
             }
             if config.clips.on_score || clip_score_on {
                 clip_score_on = config.clips.on_score;

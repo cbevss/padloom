@@ -15,12 +15,24 @@ const RELAY: &str = "https://padloom.app/api/r6";
 /// Where a player's page is on stats.cc, for the credit's link.
 pub const SITE: &str = "https://stats.cc";
 
-/// How long an answer is shown before it is asked for again.
-const FRESH: Duration = Duration::from_secs(5 * 60);
+/// How long an answer is shown before it is asked for again: as the settings of the Siege section
+/// have it, for leaderboards and for everything else.
+fn fresh(path: &str) -> Duration {
+    fresh_by(&crate::siege::now().speed, path)
+}
+
+fn fresh_by(speed: &crate::siege::cfg::Speed, path: &str) -> Duration {
+    Duration::from_secs_f32(60.0 * if path.starts_with("/leaderboard/") { speed.boards_min } else { speed.stats_min })
+}
+
 /// The game's own names and lists change only when the game gets new content.
 const FRESH_CONFIG: Duration = Duration::from_secs(6 * 3600);
 /// A problem is tried again sooner, but not at once: a look-up that fails mustn't be repeated every frame.
 const FRESH_PROBLEM: Duration = Duration::from_secs(20);
+/// With an older answer still on the page there is less of a hurry.
+const FRESH_AGED: Duration = Duration::from_secs(60);
+/// The most answers kept at once. The one asked for longest ago goes first.
+const MOST_KEPT: usize = 400;
 
 /// What is known about one question.
 #[derive(Clone)]
@@ -40,10 +52,63 @@ impl Answer {
     }
 }
 
+/// Why there is no answer: said plainly, and whether that is about what was asked for (a player
+/// nobody knows) and so replaces an older answer, or only about the moment (no internet).
+struct Failure {
+    said: String,
+    lasting: bool,
+}
+
+/// What is kept about one question: the last good answer with when it came, and what went wrong
+/// the last time it was asked.
+struct Kept {
+    asked: Instant,
+    /// To be asked again at the next look, whatever its age.
+    due: bool,
+    good: Option<(Instant, Arc<Value>)>,
+    problem: Option<String>,
+}
+
+impl Kept {
+    /// How long this stands before it is asked for again.
+    fn stands(&self, path: &str) -> Duration {
+        match (&self.good, &self.problem) {
+            (None, _) => FRESH_PROBLEM,
+            (Some(_), Some(_)) => FRESH_AGED,
+            // How many stand in each rank is worked out anew only now and then.
+            _ if path == "/config" || path.starts_with("/distribution/") => FRESH_CONFIG,
+            _ if path.starts_with("/match/") => Duration::from_secs(24 * 3600),
+            _ => fresh(path),
+        }
+    }
+
+    fn answer(&self) -> Option<Answer> {
+        self.good.as_ref().map(|(_, v)| Answer::Ready(v.clone())).or_else(|| self.problem.clone().map(Answer::Problem))
+    }
+}
+
 #[derive(Default)]
 struct State {
-    kept: HashMap<String, (Instant, Result<Arc<Value>, String>)>,
+    kept: HashMap<String, Kept>,
     asking: HashSet<String>,
+}
+
+impl State {
+    /// Takes an answer in. When asking went wrong only for the moment, the answer from before
+    /// stays, and what went wrong is kept beside it.
+    fn keep(&mut self, path: &str, got: Result<Arc<Value>, Failure>) {
+        let was = self.kept.remove(path).and_then(|k| k.good);
+        let now = Instant::now();
+        let kept = match got {
+            Ok(v) => Kept { asked: now, due: false, good: Some((now, v)), problem: None },
+            Err(f) => Kept { asked: now, due: false, good: was.filter(|_| !f.lasting), problem: Some(f.said) },
+        };
+        if self.kept.len() >= MOST_KEPT {
+            let oldest = self.kept.iter().filter(|(p, _)| *p != "/config").min_by_key(|(_, k)| k.asked).map(|(p, _)| p.clone());
+            oldest.and_then(|p| self.kept.remove(&p));
+        }
+        self.kept.insert(path.to_string(), kept);
+    }
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -66,6 +131,10 @@ fn problem(status: u16, kind: &str) -> String {
     }
 }
 
+fn failure(status: u16, kind: &str) -> Failure {
+    Failure { said: problem(status, kind), lasting: matches!(status, 403 | 404) || matches!(kind, "profile_not_allowed" | "unknown_profile") }
+}
+
 /// What asks padloom.app for things, saying which Padloom it is.
 pub(crate) fn site_agent() -> Result<ureq::Agent, String> {
     Ok(ureq::AgentBuilder::new()
@@ -84,73 +153,154 @@ pub(crate) fn site_agent() -> Result<ureq::Agent, String> {
         .build())
 }
 
-fn fetch(path: &str) -> Result<Value, String> {
+/// Whether padloom.app answered the last time it was asked for anything: 0 is not known yet.
+static REACH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn reached(there: bool) {
+    let was = REACH.swap(1 + there as u8, std::sync::atomic::Ordering::AcqRel);
+    if was != 1 + there as u8 && (was != 0 || !there) {
+        crate::siege::notes::reach(there);
+    }
+}
+
+pub fn reach() -> Option<bool> {
+    match REACH.load(std::sync::atomic::Ordering::Acquire) {
+        0 => None,
+        n => Some(n == 2),
+    }
+}
+
+fn fetch(path: &str) -> Result<Value, Failure> {
     // Dev aid: PADLOOM_TRACKER_FILES names a folder of saved answers (profile.json, matches.json
     // and so on), read in place of asking, so a page can be drawn without the internet.
     if let Some(dir) = std::env::var_os("PADLOOM_TRACKER_FILES") {
-        let file = ["config", "operators", "maps", "matches", "sessions", "summary", "encounters", "leaderboard", "distribution", "search"].into_iter().find(|n| path.contains(&format!("/{n}"))).unwrap_or(if path.starts_with("/match/") { "match" } else { "profile" });
+        let file = ["config", "operators", "maps", "matches", "sessions", "summary", "encounters", "leaderboard", "distribution", "search", "lobby"].into_iter().find(|n| path.contains(&format!("/{n}"))).unwrap_or(if path.starts_with("/match/") { "match" } else { "profile" });
         let dir = std::path::Path::new(&dir);
         // One player's own file, where there is one, comes before the one that stands for everybody.
         let own = path.rsplit('/').next().filter(|_| file == "profile").map(|who| dir.join(format!("profile-{who}.json"))).filter(|p| p.is_file());
-        return std::fs::read(own.unwrap_or_else(|| dir.join(format!("{file}.json")))).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| problem(404, ""));
+        return std::fs::read(own.unwrap_or_else(|| dir.join(format!("{file}.json")))).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| failure(404, ""));
     }
-    let agent = site_agent()?;
+    let agent = site_agent().map_err(|said| Failure { said, lasting: false })?;
     // Dev aid: PADLOOM_TRACKER_RELAY names another relay to ask, such as one on this PC.
     let relay = std::env::var("PADLOOM_TRACKER_RELAY").unwrap_or_else(|_| RELAY.to_string());
-    match agent.get(&format!("{relay}{path}")).call() {
-        Ok(r) => r.into_json::<Value>().map_err(|_| problem(500, "")),
+    let answer = agent.get(&format!("{relay}{path}")).call();
+    reached(!matches!(answer, Err(ureq::Error::Transport(_))));
+    match answer {
+        Ok(r) => r.into_json::<Value>().map_err(|_| failure(500, "")),
         Err(ureq::Error::Status(status, r)) => {
             let kind = r.into_json::<Value>().ok().and_then(|v| v["kind"].as_str().map(str::to_string)).unwrap_or_default();
-            Err(problem(status, &kind))
+            Err(failure(status, &kind))
         }
         Err(e) => {
             if std::env::var_os("PADLOOM_SNAPSHOT_TRACKER").is_some() {
                 eprintln!("tracker: {path}: {e}");
             }
-            Err(problem(0, ""))
+            Err(failure(0, ""))
         }
     }
+}
+
+/// Where the questions a page asks while it is drawn are noted, so it can be refreshed alone.
+fn noted() -> eframe::egui::Id {
+    eframe::egui::Id::new("tracker-asked")
+}
+
+/// Starts noting what a page asks for.
+pub fn begin(ctx: &eframe::egui::Context) {
+    ctx.data_mut(|d| d.insert_temp::<Vec<String>>(noted(), Vec::new()));
+}
+
+/// What has been asked for since [`begin`].
+pub fn asked(ctx: &eframe::egui::Context) -> Vec<String> {
+    ctx.data(|d| d.get_temp::<Vec<String>>(noted())).unwrap_or_default()
 }
 
 /// The answer to a question of the relay, such as `/profile/pc/Nordwind`. The first call
 /// starts asking and says Loading; the window is drawn again when the answer is in.
 pub fn get(ctx: &eframe::egui::Context, path: &str) -> Answer {
-    let mut s = state();
-    if let Some((at, kept)) = s.kept.get(path) {
-        let fresh = match kept {
-            // How many stand in each rank is worked out anew only now and then.
-            Ok(_) if path == "/config" || path.starts_with("/distribution/") => FRESH_CONFIG,
-            Ok(_) if path.starts_with("/match/") => Duration::from_secs(24 * 3600),
-            Ok(_) => FRESH,
-            Err(_) => FRESH_PROBLEM,
-        };
-        if at.elapsed() < fresh {
-            return match kept {
-                Ok(v) => Answer::Ready(v.clone()),
-                Err(why) => Answer::Problem(why.clone()),
-            };
+    ctx.data_mut(|d| {
+        let noted = d.get_temp_mut_or_default::<Vec<String>>(noted());
+        if !noted.iter().any(|p| p == path) {
+            noted.push(path.to_string());
         }
+    });
+    let mut s = state();
+    let again = s.kept.get(path).is_some_and(|k| k.due && k.good.is_some());
+    if let Some(answer) = s.kept.get(path).filter(|k| !k.due && k.asked.elapsed() < k.stands(path)).and_then(Kept::answer) {
+        return answer;
     }
     // Dev aid: a snapshot is one picture, so it waits for its answers.
     if std::env::var_os("PADLOOM_SNAPSHOT_TRACKER").is_some() {
-        let got = fetch(path).map(Arc::new);
-        s.kept.insert(path.to_string(), (Instant::now(), got.clone()));
-        return got.map_or_else(Answer::Problem, Answer::Ready);
+        s.keep(path, fetch(path).map(Arc::new));
+        return s.kept.get(path).and_then(Kept::answer).unwrap_or(Answer::Loading);
     }
     // While a newer answer is fetched, the one already shown stays.
-    let shown = s.kept.get(path).and_then(|(_, k)| k.as_ref().ok().cloned());
+    let shown = s.kept.get(path).and_then(|k| k.good.as_ref().map(|g| g.1.clone()));
     if s.asking.insert(path.to_string()) {
         let (path, ctx) = (path.to_string(), ctx.clone());
         let _ = std::thread::Builder::new().name("padloom-tracker".into()).spawn(move || {
             let got = fetch(&path).map(Arc::new);
             let mut s = state();
             s.asking.remove(&path);
-            s.kept.insert(path, (Instant::now(), got));
+            let there = got.as_ref().ok().cloned();
+            s.keep(&path, got);
             drop(s);
-            ctx.request_repaint();
+            if let Some(got) = there {
+                came(&path, &got, again);
+            }
+            crate::ui::wake(&ctx);
         });
     }
     shown.map_or(Answer::Loading, Answer::Ready)
+}
+
+/// The answer to a question of the relay, waited for unless it is already here. Not for the
+/// window's own thread.
+pub fn ask(path: &str) -> Result<Arc<Value>, String> {
+    if let Some(there) = kept(path) {
+        return Ok(there);
+    }
+    let got = fetch(path).map(Arc::new);
+    let said = got.as_ref().map(Arc::clone).map_err(|f| f.said.clone());
+    state().keep(path, got);
+    said
+}
+
+/// The same, but what is kept only does while it is fresh.
+pub fn ask_again(path: &str) -> Result<Arc<Value>, String> {
+    if let Some((at, there)) = state().kept.get(path).filter(|k| !k.due).and_then(|k| k.good.as_ref())
+        && at.elapsed() < fresh(path)
+    {
+        return Ok(there.clone());
+    }
+    let got = fetch(path).map(Arc::new);
+    let said = got.as_ref().map(Arc::clone).map_err(|f| f.said.clone());
+    state().keep(path, got);
+    if let Ok(got) = &said {
+        came(path, got, false);
+    }
+    said
+}
+
+/// Your own profile, for news of your rank: its id, or its name where that isn't known yet.
+static ME: Mutex<Option<Player>> = Mutex::new(None);
+
+/// An answer came in. Your own profile may say that your rank has changed; one that was asked
+/// for again by hand is there now.
+fn came(path: &str, got: &Value, again: bool) {
+    use crate::siege::notes;
+    let me = ME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mine = |p: &Value| me.as_ref().is_some_and(|m| player_of(p).is_some_and(|p| m.is(&p)));
+    let own = if path.starts_with("/lobby?") { got.as_array().and_then(|all| all.iter().find(|p| mine(p))) } else { Some(got).filter(|p| path.starts_with("/profile/") && p["username"].is_string()) };
+    let Some(p) = own else { return };
+    if again && !path.starts_with("/lobby?") {
+        notes::tell(notes::About::Fresh, crate::lang::tr("The profile is up to date"), crate::siege::names::on_page(&crate::siege::now(), p["username"].as_str().unwrap_or(""), mine(p)));
+    }
+    if mine(p) {
+        let config = kept("/config");
+        let (now, peak) = crate::board::known::ranks(config.as_deref(), p);
+        notes::profile(p["id"].as_str().unwrap_or(""), now, peak);
+    }
 }
 
 /// Where the relay has a player: by their id when it is known, which outlives a change of name.
@@ -170,7 +320,77 @@ pub fn player_of(profile: &Value) -> Option<Player> {
 
 /// An answer already here, without asking for it.
 pub fn kept(path: &str) -> Option<Arc<Value>> {
-    state().kept.get(path).and_then(|(_, k)| k.as_ref().ok().cloned())
+    state().kept.get(path).and_then(|k| k.good.as_ref().map(|g| g.1.clone()))
+}
+
+/// Has these asked for again at the next look. What is there stays up until the new answer is in.
+pub fn renew(paths: &[String]) {
+    let mut s = state();
+    for path in paths.iter().filter(|p| *p != "/config") {
+        if let Some(k) = s.kept.get_mut(path) {
+            k.due = true;
+        }
+    }
+}
+
+/// How long after a match it takes stats.cc to have it.
+const TOLD_AFTER: Duration = Duration::from_secs(120);
+
+/// A match somebody was in ended at a time: what these say of them is asked for again, once
+/// stats.cc knows of it, unless it was asked for since. What a match or a leaderboard was is left.
+pub fn renew_after(paths: &[String], ended: Instant) {
+    let since = ended + TOLD_AFTER;
+    if Instant::now() < since {
+        return;
+    }
+    let mut s = state();
+    for path in paths.iter().filter(|p| p.starts_with("/profile/")) {
+        if let Some(k) = s.kept.get_mut(path).filter(|k| k.asked < since) {
+            k.due = true;
+        }
+    }
+}
+
+/// What a page that was closed asked for, while that is to be kept up to date.
+static LEFT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The page over the game was closed, or with nothing opened again.
+pub fn leave(paths: Vec<String>) {
+    *LEFT.lock().unwrap_or_else(|e| e.into_inner()) = paths;
+}
+
+/// Asks again for whatever has got old of the page that was left. Called now and then, by
+/// something that can wait for the answers.
+pub fn keep_up() {
+    let paths = LEFT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for path in paths {
+        let old = state().kept.get(&path).is_some_and(|k| k.due || k.asked.elapsed() >= k.stands(&path));
+        // Opened again meanwhile, it asks by itself.
+        if old && !LEFT.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && state().asking.insert(path.clone()) {
+            let got = fetch(&path).map(Arc::new);
+            let mut s = state();
+            s.asking.remove(&path);
+            s.keep(&path, got);
+        }
+    }
+}
+
+/// Has everything that went wrong asked for again at the next look. Says how much there was.
+pub fn retry() -> usize {
+    state().kept.values_mut().filter(|k| k.problem.is_some()).map(|k| k.due = true).count()
+}
+
+/// Of the answers a page shows, the oldest that couldn't be brought up to date: how old it is,
+/// and why.
+pub fn aged(paths: &[String]) -> Option<(Duration, String)> {
+    let s = state();
+    paths.iter().filter_map(|p| s.kept.get(p)).filter_map(|k| Some((k.good.as_ref()?.0.elapsed(), k.problem.clone()?))).max_by_key(|a| a.0)
+}
+
+/// Puts an answer there as if it had been asked for.
+#[cfg(test)]
+pub fn pretend(path: &str, answer: Value) {
+    state().keep(path, Ok(Arc::new(answer)));
 }
 
 /// Forgets what is kept about one player, so the next look asks again.
@@ -187,6 +407,37 @@ pub fn forget_searches() {
 /// Whether anything is being asked right now.
 pub fn busy() -> bool {
     !state().asking.is_empty()
+}
+
+/// How things stand with the answers, for the list of facts on the settings page: no path and no
+/// name is in it.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Sum {
+    pub answers: usize,
+    pub failed: usize,
+    pub asking: usize,
+    /// How long ago the last answer came.
+    pub last: Option<Duration>,
+    /// What went wrong last, if anything that was asked is still without an answer.
+    pub problem: Option<String>,
+}
+
+pub fn all_kept() -> Sum {
+    let s = state();
+    let ready = s.kept.values().filter_map(|k| k.good.as_ref()).map(|g| g.0);
+    let failed = s.kept.values().filter_map(|k| k.problem.as_ref().map(|why| (k.asked, why)));
+    Sum {
+        answers: ready.clone().count(),
+        failed: failed.clone().count(),
+        asking: s.asking.len(),
+        last: ready.max().map(|t| t.elapsed()),
+        problem: failed.max_by_key(|f| f.0).map(|f| f.1.clone()),
+    }
+}
+
+/// Forgets every answer: whatever is shown next is looked up anew.
+pub fn forget_all() {
+    state().kept.clear();
 }
 
 /// A name as an address takes it: Siege names are letters, digits, dots, dashes and
@@ -212,6 +463,7 @@ const LINGER: Duration = Duration::from_secs(8 * 60);
 
 /// Told the setting, every so often: starts the watching the first time it is wanted.
 pub fn watch(cfg: &crate::model::TrackerCfg) {
+    *ME.lock().unwrap_or_else(|e| e.into_inner()) = cfg.me();
     let wanted = cfg.card && !cfg.username.is_empty();
     let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     let same = match &*w {
@@ -236,17 +488,23 @@ pub fn follow_rounds() {
 }
 
 /// How long after a round the next one begins, at the least: with operators to ban, and without.
-/// A damage report is gone by then, when nothing says more exactly that the next round is on.
+/// Only where nothing says more exactly that the next round is on.
 const NEXT_ROUND: [Duration; 2] = [Duration::from_secs(61), Duration::from_secs(38)];
 /// The game saves a round this long after it ended.
 const SAVED_AFTER: Duration = Duration::from_millis(10_500);
-/// How long the last round's damage report has before the match's card takes its place.
+/// How long the last round's damage report is up before the match's card comes as well.
 const REPORT_FIRST: Duration = Duration::from_secs(12);
 
-/// How much longer a round's damage report may stay, that long after the game saved the round.
-fn report_stays(round: &crate::replay::Round, ago: Duration) -> Duration {
+/// How much longer the time between two rounds lasts, that long after the game saved the first.
+fn between(round: &crate::replay::Round, ago: Duration) -> Duration {
     let quick = round.kind == 1 || crate::replay::over(round.score, round.rounds);
     NEXT_ROUND[quick as usize].saturating_sub(SAVED_AFTER + ago)
+}
+
+/// Whether no round is on, as far as is known.
+fn idle() -> bool {
+    use crate::siege::show::{Phase, phase};
+    matches!(phase(), Phase::Nothing | Phase::Over)
 }
 
 fn told(id: &str) -> bool {
@@ -257,9 +515,9 @@ fn tell(id: &str) {
     TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(id.to_string());
 }
 
-/// Watches the replay Siege saves as each round ends. A round that leaves the match going shows
-/// your figures so far as a strip, and a match's last one its card: everything on them is worked
-/// out here, nothing is asked of stats.cc.
+/// Watches the replay Siege saves as each round ends, for the damage report and the scoreboard,
+/// and for the card after a match's last one: everything on them is worked out here, nothing is
+/// asked of stats.cc.
 fn follow_replays() {
     // Reading a round is a moment's work, and it is done behind whatever the game is doing.
     unsafe {
@@ -267,43 +525,77 @@ fn follow_replays() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
     let mut reader = crate::replay::Reader::default();
-    // The round whose strip was the last one shown.
-    let mut shown: Option<(String, u32)> = None;
+    let mut met = false;
+    // Until when it is certain that no round is on, going by the last one saved.
+    let mut quiet: Option<Instant> = None;
+    // When the last round of a match that is over was saved.
+    let mut over: Option<std::time::SystemTime> = None;
     loop {
         std::thread::sleep(Duration::from_millis(1000));
         let player = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let strip = crate::matches::want().is_some_and(|w| w.cfg.during != crate::model::During::Off);
-        let report = crate::fights::wanted();
-        if player.is_none() && !strip && !report {
+        let (report, board) = (crate::fights::wanted(), crate::board::wanted());
+        if !crate::hitlog::live() && quiet.is_some_and(|q| q <= Instant::now()) {
+            quiet = None;
+            // After a match no round follows until another one has begun.
+            use crate::siege::show::{Phase, phase, set_phase};
+            if phase() != Phase::Over {
+                set_phase(Phase::Prep);
+            }
+        }
+        if player.is_none() && !report && !board {
             continue;
         }
         let Some(folder) = crate::replay::folder(true) else { continue };
+        // Where nothing tells of a match as it goes on, a round being taken down says there is one.
+        if !crate::hitlog::live() && let Some(began) = Some(()).filter(|_| idle()).and_then(|_| crate::replay::recording(&folder)) {
+            if over.take_if(|o| *o < began).is_some() {
+                crate::fights::new_match("");
+                crate::board::another();
+                crate::siege::show::new_match();
+            }
+            if over.is_none() {
+                quiet = None;
+                crate::siege::show::set_phase(crate::siege::show::Phase::Prep);
+            }
+        }
         // With no name given, it is whoever plays on this PC.
         let who = player.clone().unwrap_or_default();
         let ended = player.and_then(|p| reader.look(&folder, &p, told));
-        let last = if strip || report { reader.just_played(&folder, &who) } else { None };
-        if let Some((round, ago)) = last.as_ref().filter(|_| report) {
-            // Again and again: only a round there was no report of yet changes anything.
-            crate::fights::put(round.damage.clone(), report_stays(round, *ago));
+        if board && !met {
+            // Who you have played with, from the matches still there.
+            met = true;
+            crate::board::known::remember_all(crate::replay::line_ups(&folder));
+        }
+        let last = if report || board { reader.just_played(&folder, &who) } else { None };
+        if let Some((round, ago)) = &last {
+            // Again and again: only a round there was nothing of yet changes anything.
+            crate::board::round(round.past.clone(), Some(SAVED_AFTER + *ago));
+            if crate::replay::over(round.score, round.rounds) {
+                over = std::time::SystemTime::now().checked_sub(*ago);
+            }
+            let left = between(round, *ago);
+            if left.is_zero() {
+                crate::fights::keep(round.damage.clone());
+            } else {
+                if !crate::hitlog::live() && quiet.is_none() {
+                    use crate::siege::show::{Phase, set_phase};
+                    set_phase(if crate::replay::over(round.score, round.rounds) { Phase::Over } else { Phase::Between });
+                    quiet = Some(Instant::now() + left);
+                }
+                crate::fights::put(round.damage.clone());
+            }
             if let Some(before) = reader.earlier(&folder) {
+                crate::board::round(before.past, None);
                 crate::fights::keep(before.damage);
             }
         }
         if let Some(m) = ended {
             tell(&m.id);
-            // The two are never up together: the round's damage first, then how the match went.
-            while crate::fights::up_for().is_some_and(|t| t < REPORT_FIRST) {
-                std::thread::sleep(Duration::from_millis(200));
+            // The last round's damage first, then how the match went.
+            if crate::siege::show::up().report {
+                std::thread::sleep(REPORT_FIRST);
             }
-            crate::fights::hide();
             crate::toast::card(played_card(&m, None, &Value::Null), CARD_STAYS);
-        } else if let Some((round, ago)) = last.filter(|(r, _)| strip && !crate::replay::over(r.score, r.rounds)) {
-            use crate::matches::News;
-            let figures = crate::matches::siege_strip(&round);
-            let this = Some((round.id, round.number));
-            let news = if shown != this && ago < Duration::from_secs(30) { News::Moment(figures) } else { News::Now(figures) };
-            shown = this;
-            crate::matches::tell("Rainbow Six Siege", news);
         }
     }
 }
@@ -412,6 +704,10 @@ pub fn outcome_colour(outcome: &str) -> [u8; 3] {
 /// What stats.cc says the match did to the player's rank, and the credit that goes with it.
 fn put_rank(card: &mut crate::toast::Card, config: Option<&Value>, m: &Value) {
     card.credit = tf!("Powered by stats.cc");
+    let hide = &crate::siege::now().hide;
+    if hide.streamer && hide.ranks {
+        return;
+    }
     card.art = card_art(m);
     if let Some(s) = ["ranked_session", "ranked_solo_session", "legend_session"].iter().map(|k| &m[*k]).find(|s| s.is_object()) {
         let rank = s["rank"].as_str().unwrap_or("");
@@ -615,12 +911,14 @@ pub struct Totals {
     pub deaths: f64,
     pub assists: f64,
     pub headshots: f64,
+    /// The kills of which it is known how many were headshots.
+    pub aimed: f64,
 }
 
 impl Totals {
     /// These and those, together.
     pub fn and(&self, o: &Totals) -> Totals {
-        Totals { matches: self.matches + o.matches, wins: self.wins + o.wins, losses: self.losses + o.losses, abandons: self.abandons + o.abandons, kills: self.kills + o.kills, deaths: self.deaths + o.deaths, assists: self.assists + o.assists, headshots: self.headshots + o.headshots }
+        Totals { matches: self.matches + o.matches, wins: self.wins + o.wins, losses: self.losses + o.losses, abandons: self.abandons + o.abandons, kills: self.kills + o.kills, deaths: self.deaths + o.deaths, assists: self.assists + o.assists, headshots: self.headshots + o.headshots, aimed: self.aimed + o.aimed }
     }
     pub fn win_rate(&self) -> f64 {
         share(self.wins, self.matches)
@@ -629,7 +927,7 @@ impl Totals {
         ratio(self.kills, self.deaths)
     }
     pub fn headshot_rate(&self) -> f64 {
-        share(self.headshots, self.kills)
+        share(self.headshots, self.aimed)
     }
 }
 
@@ -646,7 +944,12 @@ pub fn totals(config: Option<&Value>, profile: &Value, season: &str, playlist: O
         t.kills += n(&rec["kills"]);
         t.deaths += n(&rec["deaths"]);
         t.assists += n(&rec["assists"]);
-        t.headshots += n(&rec["headshots"]);
+        // Of some only the share is known, and of others not even that.
+        let kills = n(&rec["kills"]);
+        if let Some(heads) = rec["headshots"].as_f64().or_else(|| Some(kills * rec["hs"].as_f64()? / 100.0)) {
+            t.headshots += heads;
+            t.aimed += kills;
+        }
     }
     t
 }
@@ -667,7 +970,7 @@ pub fn seconds_of(stamp: &str) -> Option<i64> {
 }
 
 /// How far this PC's clock is from the time stats.cc writes, in seconds.
-fn clock_offset() -> i64 {
+pub fn clock_offset() -> i64 {
     use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
     let (here, there) = unsafe { (GetLocalTime(), GetSystemTime()) };
     let minutes = |t: &windows::Win32::Foundation::SYSTEMTIME| t.wHour as i64 * 60 + t.wMinute as i64;
@@ -691,18 +994,38 @@ pub fn local_time(seconds: i64) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }
 
-/// A day such as 2026-12-23 in the chosen language: its weekday, and the day and month.
-pub fn day_words(day: &str) -> (String, String) {
+/// How the chosen language writes days, for Windows.
+fn day_locale() -> windows::core::HSTRING {
+    windows::core::HSTRING::from(match crate::lang::now().code() { "en" | "" => "en-GB", code => code })
+}
+
+/// A day such as 2026-12-23 in the chosen language, by one of Windows's patterns for dates:
+/// "MMMM yyyy" is "December 2026".
+pub fn date_as(day: &str, pattern: &str) -> String {
     use windows::core::{HSTRING, PCWSTR};
     let part = |a: usize, b: usize| day.get(a..b).and_then(|t| t.parse::<u16>().ok()).unwrap_or(1);
     let date = windows::Win32::Foundation::SYSTEMTIME { wYear: part(0, 4), wMonth: part(5, 7), wDay: part(8, 10), ..Default::default() };
-    let locale = HSTRING::from(match crate::lang::now().code() { "en" | "" => "en-GB", code => code });
-    let say = |format: &str| {
-        let mut buffer = [0u16; 80];
-        let format = HSTRING::from(format);
-        let long = unsafe { windows::Win32::Globalization::GetDateFormatEx(&locale, windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0), Some(&date), &format, Some(&mut buffer), PCWSTR::null()) };
-        String::from_utf16_lossy(&buffer[..(long.max(1) - 1) as usize])
-    };
+    let mut buffer = [0u16; 80];
+    let pattern = HSTRING::from(pattern);
+    let long = unsafe { windows::Win32::Globalization::GetDateFormatEx(&day_locale(), windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0), Some(&date), &pattern, Some(&mut buffer), PCWSTR::null()) };
+    String::from_utf16_lossy(&buffer[..(long.max(1) - 1) as usize])
+}
+
+/// A day such as 2026-12-23 in full, the way the chosen language writes one with its year.
+pub fn long_day(day: &str) -> String {
+    use windows::core::PCWSTR;
+    let part = |a: usize, b: usize| day.get(a..b).and_then(|t| t.parse::<u16>().ok()).unwrap_or(1);
+    let date = windows::Win32::Foundation::SYSTEMTIME { wYear: part(0, 4), wMonth: part(5, 7), wDay: part(8, 10), ..Default::default() };
+    let mut buffer = [0u16; 120];
+    const DATE_LONGDATE: u32 = 2;
+    let long = unsafe { windows::Win32::Globalization::GetDateFormatEx(&day_locale(), windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(DATE_LONGDATE), Some(&date), PCWSTR::null(), Some(&mut buffer), PCWSTR::null()) };
+    String::from_utf16_lossy(&buffer[..(long.max(1) - 1) as usize])
+}
+
+/// A day such as 2026-12-23 in the chosen language: its weekday, and the day and month.
+pub fn day_words(day: &str) -> (String, String) {
+    let locale = day_locale();
+    let say = |format: &str| date_as(day, format);
     // How the language writes a day of a month: "d MMMM", or the month first, or with its own signs.
     const LOCALE_SMONTHDAY: u32 = 0x78;
     let mut pattern = [0u16; 80];
@@ -752,6 +1075,17 @@ mod tests {
         let small = super::rank_card(None, &listed).unwrap();
         assert_eq!((small.score.as_str(), small.rank.as_str(), small.change.as_str(), small.figures.len()), ("4 \u{2013} 2", "Gold IV", "+36 RP", 0));
         assert!(small.credit.contains("stats.cc"));
+        // Streamer mode keeps the rank off it, and off the one that would only tell of the rank.
+        {
+            let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = crate::siege::cfg::Cfg::default();
+            (c.hide.streamer, c.hide.ranks) = (true, true);
+            crate::siege::set(&c);
+            let hidden = super::played_card(&m, None, &listed);
+            assert!(hidden.rank.is_empty() && hidden.points.is_empty() && hidden.change.is_empty() && hidden.art.is_none());
+            assert_eq!((hidden.figures.len(), super::rank_card(None, &listed).is_none()), (10, true));
+            crate::siege::set(&crate::siege::cfg::Cfg::default());
+        }
         // Each of them is drawn, the ones with nothing said of a rank too: up to 2.14.1 that
         // closed Padloom.
         for c in [&card, &whole, &small, &crate::toast::Card::default()] {
@@ -863,11 +1197,72 @@ mod tests {
     }
 
     #[test]
+    fn how_long_an_answer_stands_is_what_the_settings_say() {
+        let mut speed = crate::siege::cfg::Speed::default();
+        let of = |s: &crate::siege::cfg::Speed| [fresh_by(s, "/leaderboard/ranked").as_secs(), fresh_by(s, "/profile/pc/x").as_secs()];
+        assert_eq!(of(&speed), [600, 300]);
+        (speed.stats_min, speed.boards_min) = (12.0, 45.0);
+        assert_eq!(of(&speed), [2700, 720]);
+    }
+
+    #[test]
+    fn after_a_match_a_profile_is_asked_for_once_more() {
+        let paths = ["/profile/pc/renewed-a", "/match/renewed-b"].map(String::from);
+        let Some(ended) = Instant::now().checked_sub(Duration::from_secs(600)) else { return };
+        paths.iter().for_each(|p| state().keep(p, Ok(Arc::new(json!({})))));
+        let due = |i: usize| state().kept[&paths[i]].due;
+        // stats.cc doesn't know of a match that has only just ended, and what was asked for since
+        // has it already.
+        renew_after(&paths, Instant::now());
+        renew_after(&paths, ended);
+        assert!(!due(0));
+        state().kept.get_mut(&paths[0]).unwrap().asked = ended;
+        state().kept.get_mut(&paths[1]).unwrap().asked = ended;
+        renew_after(&paths, ended);
+        // What a match was doesn't change.
+        assert!(due(0) && !due(1));
+    }
+
+    #[test]
     fn problems_are_said_plainly() {
         assert!(problem(403, "profile_not_allowed").contains("allowed"));
         assert!(problem(404, "unknown_profile").contains("doesn't know"));
         assert!(problem(429, "quota_exceeded").contains("used up"));
         assert!(problem(0, "").contains("padloom.app"));
+    }
+
+    #[test]
+    fn an_older_answer_stays_while_there_is_no_internet() {
+        let mut s = State::default();
+        s.keep("/a", Ok(Arc::new(json!({ "n": 1 }))));
+        s.keep("/a", Err(failure(0, "")));
+        assert!(matches!(s.kept["/a"].answer(), Some(Answer::Ready(v)) if v["n"] == 1) && s.kept["/a"].problem.is_some());
+        assert_eq!(s.kept["/a"].stands("/a"), FRESH_AGED);
+        // A player who is gone or hidden is no longer shown from before.
+        s.keep("/a", Err(failure(404, "unknown_profile")));
+        assert!(matches!(s.kept["/a"].answer(), Some(Answer::Problem(_))));
+        // A good answer again clears what went wrong.
+        s.keep("/a", Ok(Arc::new(json!({ "n": 2 }))));
+        assert!(s.kept["/a"].problem.is_none() && s.kept["/a"].good.is_some());
+    }
+
+    #[test]
+    fn only_so_many_answers_are_kept() {
+        let mut s = State::default();
+        s.keep("/config", Ok(Arc::new(json!({}))));
+        (0..MOST_KEPT + 20).for_each(|i| s.keep(&format!("/{i}"), Ok(Arc::new(json!(i)))));
+        assert!(s.kept.len() <= MOST_KEPT && s.kept.contains_key("/config") && !s.kept.contains_key("/3"));
+        assert!(s.kept.contains_key(&format!("/{}", MOST_KEPT + 19)));
+    }
+
+    #[test]
+    fn a_page_is_refreshed_alone() {
+        pretend("/page/one", json!(1));
+        pretend("/page/two", json!(2));
+        renew(&["/page/one".to_string(), "/config".to_string()]);
+        assert!(state().kept["/page/one"].due && !state().kept["/page/two"].due);
+        // It is still there to be shown until the new one is in.
+        assert!(kept("/page/one").is_some() && aged(&["/page/one".to_string()]).is_none());
     }
 }
 

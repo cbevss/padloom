@@ -77,10 +77,11 @@ pub fn sync(config: &Config) {
     if !same {
         *want = config.match_card.on.then(|| Want { cfg: config.match_card.clone(), names: names().map(str::to_string).collect() });
     }
-    if config.match_card.on && config.match_card.during != During::Off {
-        crate::tracker::follow_rounds();
-    }
-    crate::fights::set(config.match_card.damage);
+    crate::siege::set(&config.siege);
+    // The page of the match in the application overlay needs both, whatever else is shown.
+    let (s, live) = (&config.siege, config.siege.app.on && config.siege.live.on);
+    crate::fights::set(s.general.on && (s.report.on || live && s.live.report));
+    crate::board::set(s.general.on && (s.board.on || live));
     if config.match_card.on && config.match_card.boards {
         crate::scoreboard::start();
     }
@@ -692,12 +693,6 @@ pub fn board_strip(row: &crate::scoreboard::Row) -> Card {
     strip(BLUE, card.figures)
 }
 
-/// The strip for a Siege match, as its last round left your row of the scoreboard.
-pub fn siege_strip(r: &crate::replay::Round) -> Card {
-    let (kills, deaths) = (r.kills as f64, r.deaths as f64);
-    strip(BLUE, vec![plain("Kills", kills), plain("Deaths", deaths), plain("Assists", r.assists as f64), kd(kills, deaths), plain("Score", r.points as f64)])
-}
-
 /// Dev aid: runs a recorded Rocket League match through the collector and draws what it gives.
 pub fn draw(file: &str, card_to: &str, strip_to: &str) -> String {
     let save = |card: &Card, to: &str| {
@@ -731,14 +726,6 @@ pub fn rocket(game: &mut Rocket, v: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn sieges_strip_is_your_row_as_the_last_round_left_it() {
-        crate::lang::set(crate::lang::Lang::English);
-        let card = siege_strip(&crate::replay::Round { kills: 9, deaths: 6, assists: 2, points: 3140, ..Default::default() });
-        assert!(card.strip);
-        assert_eq!(values(&card), [("Kills", "9"), ("Deaths", "6"), ("Assists", "2"), ("K/D", "1.50"), ("Score", "3,140")].map(|(a, b)| (a.to_string(), b.to_string())));
-    }
 
     fn values(card: &Card) -> Vec<(String, String)> {
         card.figures.iter().map(|f| (f.0.clone(), f.1.clone())).collect()

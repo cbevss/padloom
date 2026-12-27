@@ -196,13 +196,14 @@ pub fn spawn_checker(state: SharedUpdate, ctx: eframe::egui::Context) {
                         let latest = latest_of(seen.clone());
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         if latest != seen && *s == UpdateState::Available(seen) {
+                            tell(&latest);
                             *s = UpdateState::Available(latest);
-                            ctx.request_repaint();
+                            crate::ui::wake(&ctx);
                         }
                     }
                     _ => {
                         run_check(&state);
-                        ctx.request_repaint();
+                        crate::ui::wake(&ctx);
                     }
                 }
                 std::thread::sleep(CHECK_EVERY);
@@ -221,10 +222,19 @@ pub fn latest_of(seen: UpdateInfo) -> UpdateInfo {
     }
 }
 
+/// A note over the game, for those who want one.
+fn tell(info: &UpdateInfo) {
+    use crate::siege::notes;
+    notes::tell(notes::About::Update, crate::tf!("Padloom {} is out", info.version), crate::lang::tr("Install it from Padloom's own window."));
+}
+
 pub fn run_check(state: &SharedUpdate) {
     *state.lock().unwrap_or_else(|e| e.into_inner()) = UpdateState::Checking;
     let next = match check() {
-        Ok(Some(info)) => UpdateState::Available(info),
+        Ok(Some(info)) => {
+            tell(&info);
+            UpdateState::Available(info)
+        }
         Ok(None) => UpdateState::UpToDate,
         Err(e) => UpdateState::Failed(e),
     };

@@ -133,7 +133,6 @@ fn start() {
 /// Shows the after-match card in the top right corner. It has its own setting, so the notes'
 /// setting doesn't hide it.
 pub fn card(card: Card, stay: Duration) {
-    crate::fights::hide();
     let now = Instant::now();
     *lock() = Some(Note { text: card.words(), card: Some(std::sync::Arc::new(card)), since: now, until: now + stay });
     start();
@@ -463,6 +462,11 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
 /// Shows a picture (dots as `render` makes them) in a see-through window, over everything else,
 /// without taking the keyboard or the mouse. Says whether it could.
 pub(crate) fn put_picture(hwnd: HWND, at: POINT, w: i32, h: i32, dots: &[u8], alpha: u8) -> bool {
+    put_picture_in(hwnd, at, w, h, dots, alpha, true)
+}
+
+/// The same; with `up` false it stays under whatever is over it now.
+pub(crate) fn put_picture_in(hwnd: HWND, at: POINT, w: i32, h: i32, dots: &[u8], alpha: u8, up: bool) -> bool {
     unsafe {
         let screen_dc = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen_dc);
@@ -478,8 +482,10 @@ pub(crate) fn put_picture(hwnd: HWND, at: POINT, w: i32, h: i32, dots: &[u8], al
             let (sz, zero) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
             UpdateLayeredWindow(hwnd, screen_dc, &at, &sz, dc, &zero, 0, &blend, ULW_ALPHA);
             SelectObject(dc, old);
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if up {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         if !bmp.is_null() {
             DeleteObject(bmp);
@@ -498,7 +504,7 @@ fn run() {
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), module, std::ptr::null());
         let mut drawn = String::new();
-        let (mut size, mut from_top) = ((0, 0), 0);
+        let mut size = (0, 0);
         let mut quiet_since = Instant::now();
         while !hwnd.is_null() {
             let mut msg: MSG = std::mem::zeroed();
@@ -515,9 +521,7 @@ fn run() {
                     let go = (until.duration_since(now).as_secs_f32() / 0.25).min(1.0);
                     let alpha = (235.0 * come.min(go)) as u8;
                     let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 1 };
-                    // The damage report has the top of the right side while it is there.
-                    let clear = if card.is_some() { crate::fights::below() } else { 0 };
-                    if text != drawn || clear != from_top {
+                    if text != drawn {
                         let (area, scale) = screen();
                         let (w, h, dots) = match &card {
                             Some(card) => render_card(card, scale),
@@ -525,8 +529,8 @@ fn run() {
                         };
                         // A note sits top centre; a card keeps out of the way in the top right corner.
                         let x = if card.is_none() { (area.left + area.right - w) / 2 } else { area.right - w - (24.0 * scale) as i32 };
-                        if put_picture(hwnd, POINT { x, y: area.top + if clear > 0 { clear + (12.0 * scale) as i32 } else { (28.0 * scale) as i32 } }, w, h, &dots, alpha) {
-                            (size, from_top) = ((w, h), clear);
+                        if put_picture(hwnd, POINT { x, y: area.top + (28.0 * scale) as i32 }, w, h, &dots, alpha) {
+                            size = (w, h);
                             drawn = text;
                         }
                     } else if size.0 > 0 {

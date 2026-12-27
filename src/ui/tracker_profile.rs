@@ -1,14 +1,23 @@
 //! A player's own page on the Tracker tab, yours or anyone's: the banner with their picture and
-//! the page's tabs, the cards beside every tab, and the home, matches, seasons and encounters.
-//! The operators and maps are in `tracker_tables`.
+//! the page's tabs, the cards beside every tab, and the overview, matches, seasons and linked
+//! accounts. Whom they met is in `tracker_met`, their operators and maps in `tracker_tables`.
 
 use super::marks;
 use super::theme::{display, ghost_button, lerp_color, pal, primary_button, rt, segmented, semibold, toggle, ts, tx};
-use super::tracker_charts::{gained, rp_chart, session_of, won_ring};
+use super::tracker_charts::{day_chart, ring, rp_chart, won_ring};
+use super::tracker_details::{of_side, sum_of};
+use super::tracker_filters::{self as filters, newest};
 use super::tracker_look::*;
-use super::tracker_page::{best_queue, encounters_path, match_row, part_path, playlist_name, progress, waiting, Part, PLATFORMS};
+use super::tracker_met::older;
+use super::tracker_nav::{in_sight, trail, Place};
+use super::tracker_page::{best_queue, part_path, playlist_name, progress, waiting, Detail, Part, Pick, Seen, PLATFORMS};
+use super::tracker_peak::{highest, season_end, season_high, Held};
 use super::tracker_people::portrait;
+use super::tracker_spans::{damage_a_round, day_at, now, Span, Went};
+use super::tracker_sums::{sessions_path, Listed, Scope, Told};
+use super::tracker_tables::{kd_of, won_of};
 use super::App;
+use super::veil;
 use crate::lang::meant;
 use crate::model::{Config, Player};
 use crate::tracker::{self, Answer};
@@ -19,75 +28,6 @@ use serde_json::Value;
 /// The ranked queues a profile's cards can be of: the playlist, and where its records are.
 const QUEUES: [(&str, &str); 2] = [("ranked", "ranked_season_records"), ("ranked-solo", "ranked_solo_season_records")];
 
-/// How the matches of a stretch of time went.
-#[derive(Default, Clone, Copy, PartialEq, Debug)]
-struct Went {
-    matches: f64,
-    won: f64,
-    lost: f64,
-    kills: f64,
-    deaths: f64,
-    rp: f64,
-    /// Wins in a row when above nought, losses when below.
-    streak: f64,
-}
-
-impl Went {
-    /// Added up from the matches themselves, newest first.
-    fn of<'a>(list: impl Iterator<Item = &'a Value>) -> Went {
-        let mut w = Went::default();
-        let mut running = true;
-        for m in list {
-            let me = &m["player_summary"];
-            let outcome = me["outcome"].as_str().unwrap_or("");
-            w.matches += 1.0;
-            w.kills += tracker::n(&me["kills"]);
-            w.deaths += tracker::n(&me["deaths"]);
-            w.rp += session_of(m).and_then(gained).unwrap_or(0.0);
-            let way = match outcome {
-                "win" => 1.0,
-                "loss" | "abandon" => -1.0,
-                // A match nobody won neither makes a run nor ends one.
-                _ => continue,
-            };
-            w.won += f64::from(way > 0.0);
-            w.lost += f64::from(outcome == "loss");
-            running &= w.streak * way >= 0.0;
-            if running {
-                w.streak += way;
-            }
-        }
-        w
-    }
-}
-
-/// The stretches of time the figures over the matches can be of.
-const STRETCHES: [&str; 4] = ["Past 7 days", "Past 30 days", "Today", "Past 24 hours"];
-/// Which of them is the last 24 hours. It comes first in the list.
-const DAY_BACK: usize = 3;
-
-/// Since when a stretch of time over the matches reaches, in seconds since 1970, with the
-/// relay's address for its totals.
-fn stretch(id: &str, window: usize, playlist: Option<&str>, now: i64) -> (i64, String) {
-    let only = playlist.map(|p| format!("&playlist={p}")).unwrap_or_default();
-    let date = |at: i64| format!("{}T{:02}:00:00Z", crate::health::day_of(at.max(0) as u64), at.rem_euclid(86_400) / 3600);
-    // Whole days, so the question stays the same all day and is asked once. The last 24 hours go
-    // back from this moment, and are asked for from the full hour before that.
-    let (first, from) = match window {
-        DAY_BACK => (now - 86_400, now - 86_400 - now.rem_euclid(3600)),
-        _ => {
-            let first = (now / 86_400 - [7, 30, 1][window.min(2)] + 1) * 86_400;
-            (first, first)
-        }
-    };
-    (first, format!("/profile/{id}/summary?end_date={}{only}&start_date={}", date((now / 86_400 + 1) * 86_400), date(from)))
-}
-
-/// Lights a button-like box under the pointer.
-fn press(ui: &mut egui::Ui, r: Rect, salt: impl std::hash::Hash) -> egui::Response {
-    ui.interact(r, ui.id().with(salt), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// A figure and what it is, in one line, for the cards' small columns.
 fn pair(ui: &mut egui::Ui, label: &str, value: String, colour: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
@@ -95,36 +35,148 @@ fn pair(ui: &mut egui::Ui, label: &str, value: String, colour: Color32) {
     ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, FontId::new(14.5, display()), colour);
 }
 
+/// What you want to remember about somebody: it is under their name on the Siege scoreboard.
+fn side_note(ui: &mut egui::Ui, id: &str, name: &str) {
+    use crate::board::known;
+    let key = egui::Id::new(("siege-note", id));
+    let mut text = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| known::note(id).map(|n| n.text).unwrap_or_default());
+    panel().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        head(ui, "Your note", None);
+        let field = egui::TextEdit::singleline(&mut text).hint_text(rt("Add a note").color(faint())).margin(egui::Margin::symmetric(10.0, 7.0)).desired_width(f32::INFINITY).char_limit(known::LONGEST);
+        if ui.add(field).lost_focus() {
+            known::set_note(id, name, &text);
+        }
+        ui.add_space(4.0);
+        ui.label(rt("Shown under their name on the Siege scoreboard. Only you can see it.").size(12.0).color(muted()));
+    });
+    ui.add_space(GAP);
+    ui.data_mut(|d| d.insert_temp(key, text));
+}
+
+/// One side of the game in a row: how its rounds go, and the operator played most on it.
+fn side_row(ui: &mut egui::Ui, config: Option<&Value>, title: &str, sum: &Value, most: &Value) -> egui::Response {
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(r, Rounding::ZERO, pal().card_hi);
+    }
+    ring_focus(ui, &response, r.shrink(2.0), 6.0);
+    let slug = most["operator"].as_str().unwrap_or("");
+    let icon = Rect::from_center_size(pos2(r.left() + 34.0, r.center().y), vec2(38.0, 38.0));
+    paint_operator(ui, icon, slug, tracker::colour(config, "operators", slug).map_or_else(accent, rgb));
+    let figures = Rect::from_min_max(pos2(r.right() - 88.0, r.top() + 11.0), pos2(r.right() - 14.0, r.bottom()));
+    let words = Rect::from_min_max(pos2(icon.right() + 9.0, r.top()), pos2(figures.left() - 6.0, r.bottom()));
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(words).layout(Layout::left_to_right(Align::Center)));
+    let name = tracker::name(config, "operators", slug);
+    two_lines(&mut c, bold(rt(title)).size(13.5).color(ink()), plain(tf!("mostly {}", name)).size(12.0).color(muted()));
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(figures).layout(Layout::top_down(Align::Min)));
+    c.spacing_mut().item_spacing.y = 0.0;
+    let dash = || "\u{2013}".to_string();
+    pair(&mut c, "K/D", kd_of(sum).map_or_else(dash, |v| format!("{v:.2}")), kd_of(sum).map_or_else(faint, kd_colour));
+    pair(&mut c, meant("Won", "Matches won, short"), won_of(sum).map_or_else(dash, |v| format!("{v:.0}%")), won_of(sum).map_or_else(faint, rate_colour));
+    let told = tf!("{} rounds, {} of them with {}", num(tracker::n(&sum["rounds_played"])), num(tracker::n(&most["rounds_played"])), name);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(told)
+}
+
+/// The figures of a stretch for the strip over the matches: a dash where there is nothing to
+/// tell, and dots while it is being asked for.
+fn cells(told: &Told, damage: Option<f64>) -> Vec<(&'static str, String, Color32, &'static str)> {
+    let went = told.went();
+    let blank = if matches!(told, Told::Asking) { "\u{2026}" } else { "\u{2013}" };
+    let say = |v: Option<f64>, show: &dyn Fn(f64) -> String, colour: &dyn Fn(f64) -> Color32| v.map_or_else(|| (blank.to_string(), ink()), |v| (show(v), colour(v)));
+    let of = |f: &dyn Fn(&Went) -> Option<f64>| went.and_then(f);
+    let run = |v: f64| if v >= 0.0 { tf!("{} won", num(v)) } else { tf!("{} lost", num(-v)) };
+    let mut out = vec![
+        ("Matches", say(of(&|w| Some(w.matches)), &num, &|_| ink())),
+        ("Streak", say(of(&|w| w.streak.filter(|_| w.matches > 0.0)), &run, &way_colour)),
+        ("Rank points", say(of(&|w| w.rp.filter(|_| w.matches > 0.0)), &signed, &way_colour)),
+        ("Win rate", say(of(&Went::win_rate), &|v| format!("{v:.0}%"), &rate_colour)),
+        ("K/D", say(of(&Went::kd), &|v| format!("{v:.2}"), &kd_colour)),
+        ("Kills per match", say(of(&Went::kills_a_match), &|v| format!("{v:.1}"), &|_| ink())),
+    ];
+    if damage.is_some() {
+        out.push(("Damage per round", say(damage, &num, &|_| ink())));
+    }
+    let about = |label: &str| if label == "Damage per round" { "From the matches Padloom followed on this PC. stats.cc has no damage." } else { "" };
+    out.into_iter().map(|(label, (value, colour))| (label, value, colour, about(label))).collect()
+}
+
 impl App {
-    /// A player's page: the banner, the cards at the left and the open tab at the right.
+    /// A player's page: the banner, the cards at the left and the open tab at the right. One
+    /// thing of theirs opened up takes the whole page.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn tracker_person(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, answer: &Answer, who: &Player, me: bool) {
+        if let Some(detail) = self.tracker.here.detail.clone() {
+            return self.tracker_detail(ui, ctx, config, answer, who, me, &detail);
+        }
         self.tracker_banner(ui, cfg, config, answer.ready(), who, me);
         ui.add_space(GAP);
         if self.tracker.picking {
             self.versus_picker(ui, cfg, config, who);
         }
         let (true, Some(profile)) = (waiting(ui, answer), answer.ready()) else { return };
-        if profile["hidden"].as_bool() == Some(true) {
-            return note(ui, "This player has hidden their stats.", muted());
+        if self.closed_page(ui, profile) || profile["id"].as_str().is_none() {
+            return;
         }
-        let Some(id) = profile["id"].as_str() else { return };
         // In a narrow window what the tab is about comes before the cards.
-        let narrow = ui.available_width() < 860.0;
+        const NARROW: f32 = 900.0;
+        let across = ui.available_width();
+        let narrow = across < NARROW;
         let part = self.tracker.here.part;
-        columns(ui, &[0.40, 1.0], 860.0, |ui, n| {
+        // The tables want the whole width, and the cards say nothing about them.
+        if matches!(part, Part::Operators | Part::Maps) {
+            return if part == Part::Operators { self.tracker_operators(ui, ctx, config, profile, who, false) } else { self.tracker_maps(ui, ctx, config, profile, who, false) };
+        }
+        // The cards need so much, however little is left for the rest.
+        let side = ((across - GAP) * 0.286).max(286.0);
+        columns(ui, &[side, across - GAP - side], NARROW, |ui, n| {
             if (n == 0) != narrow {
-                self.tracker_side(ui, ctx, cfg, config, profile, id);
-            } else {
-                match part {
-                    Part::Home | Part::Matches => self.part_matches(ui, ctx, cfg, config, profile, id, part == Part::Home),
-                    Part::Seasons => self.part_seasons(ui, config, profile, id),
-                    Part::Encounters => self.part_encounters(ui, ctx, cfg, config, id),
-                    Part::Operators => self.tracker_operators(ui, ctx, config, profile, id),
-                    Part::Maps => self.tracker_maps(ui, ctx, config, profile, id),
-                }
+                return self.tracker_side(ui, ctx, config, profile, who, me);
+            }
+            match part {
+                Part::Seasons => self.part_seasons(ui, ctx, config, profile, who),
+                Part::Encounters if veil::hides(|h| h.met) => self.kept_note(ui, "Streamer mode hides whom somebody has met."),
+                Part::Linked if me && veil::hides(|h| h.proof) => self.kept_note(ui, "Streamer mode hides linked accounts and claims."),
+                Part::Encounters => self.part_encounters(ui, ctx, config, who),
+                Part::Linked => self.part_linked(ui, config, profile, who),
+                _ => self.part_matches(ui, ctx, config, profile, who, part == Part::Home),
             }
         });
+    }
+
+    /// Said in place of the page of someone who doesn't show their stats. True when that is so.
+    pub(super) fn closed_page(&mut self, ui: &mut egui::Ui, profile: &Value) -> bool {
+        let hidden = profile["hidden"].as_bool() == Some(true);
+        if hidden {
+            if dead_end(ui, "This player has hidden their stats.", muted(), "Check again") {
+                self.tracker.refresh(ui.input(|i| i.time));
+            }
+            ui.add_space(GAP);
+        }
+        hidden
+    }
+
+    /// A match, an operator, a map or somebody met, each on a page of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn tracker_detail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, answer: &Answer, who: &Player, me: bool, detail: &Detail) {
+        let Some(profile) = answer.ready() else {
+            if let Some(to) = trail(ui, &[(veil::called(who), Some(Place::Profile { who: who.clone(), part: Part::Home }))]) {
+                self.tracker.next = Some(to);
+            }
+            ui.add_space(10.0);
+            waiting(ui, answer);
+            return;
+        };
+        if self.closed_page(ui, profile) {
+            return;
+        }
+        match detail {
+            Detail::Match(id) => self.tracker_match(ui, ctx, config, who, me, id),
+            Detail::Operator(slug) => self.tracker_operator(ui, ctx, config, profile, who, slug),
+            Detail::Map(slug) => self.tracker_map(ui, ctx, config, profile, who, slug),
+            Detail::Encounter(_) if veil::hides(|h| h.met) => self.kept_note(ui, "Streamer mode hides whom somebody has met."),
+            Detail::Encounter(with) => self.tracker_encounter(ui, ctx, config, who, with),
+        }
     }
 
     /// Who this is, over their own picture softened into a backdrop, and the page's tabs.
@@ -135,112 +187,108 @@ impl App {
         let season = tracker::current_season(config);
         let best = known.zip(season.as_deref()).and_then(|(p, s)| best_queue(p, s));
         let rank = best.and_then(|(r, _)| r["rank"].as_str()).unwrap_or("");
-        let tier = if rank.is_empty() { faint() } else { rank_tint(config, rank) };
+        // How its owner has it look, when it was claimed. The figures are the same either way.
+        let worn = super::tracker_claim::worn(ui, cfg, &who.id);
+        let own = worn.as_ref().and_then(|w| w.accent).map(rgb);
+        let tier = own.unwrap_or(if rank.is_empty() { faint() } else { rank_tint(config, rank) });
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::hover());
-        let card = pal().card;
-        gradient(ui.painter(), rect, 14.0, |x, y| lerp_color(card, tier, 0.30 * (1.0 - y) * (0.4 + 0.6 * x)));
-        if let Some(soft) = avatars::backdrop(ui.ctx(), &who.user_id, rect.width() / rect.height()) {
-            egui::Image::from_texture((soft.id(), rect.size())).rounding(Rounding::same(14.0)).paint_at(ui, rect);
-            // Darker towards the foot, where the words are.
-            let veil = if pal().light { [0.55, 0.96] } else { [0.34, 0.95] };
-            gradient(ui.painter(), rect, 14.0, |_, y| card.gamma_multiply(veil[0] + (veil[1] - veil[0]) * (y * 1.45).min(1.0)));
+        let round = Rounding::same(12.0);
+        ui.painter().rect_filled(rect, round, pal().card);
+        if let Some(name) = worn.as_ref().and_then(|w| w.banner.as_deref()) {
+            super::tracker_claim::banner(ui.painter(), rect, round, name, own.unwrap_or_else(accent));
+        } else if let Some(soft) = avatars::backdrop(ui.ctx(), if veil::hidden(who) { "" } else { &who.user_id }, rect.width() / rect.height()) {
+            egui::Image::from_texture((soft.id(), rect.size())).rounding(round).paint_at(ui, rect);
+            // What is written over it has to be read whatever the picture is.
+            ui.painter().rect_filled(rect, round, pal().card.gamma_multiply(if pal().light { 0.84 } else { 0.78 }));
         }
-        ui.painter().rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.0_f32, lerp_color(line(), tier, 0.30)));
+        // The tabs stand on the plain card.
+        let foot_all = rect.with_min_y(rect.bottom() - TABS);
+        ui.painter().rect_filled(foot_all, Rounding { nw: 0.0, ne: 0.0, ..round }, pal().card);
+        ui.painter().hline(rect.x_range(), foot_all.top(), Stroke::new(1.0_f32, line()));
+        ui.painter().rect_stroke(rect, round, Stroke::new(1.0_f32, line()));
 
         let picture = Rect::from_min_size(pos2(rect.left() + 18.0, rect.bottom() - 22.0 - PICTURE), vec2(PICTURE, PICTURE));
         portrait(ui, picture, who, Some(tier));
         let left = picture.right() + 20.0;
-
-        // What can be done with them, at the right, over the tabs.
-        let foot = Rect::from_min_max(pos2(left, rect.bottom() - TABS), rect.max - vec2(14.0, 0.0));
+        let foot = Rect::from_min_max(pos2(left, foot_all.top()), rect.max - vec2(14.0, 0.0));
         let row = Rect::from_min_max(pos2(left, foot.top() - 46.0), pos2(rect.right() - 18.0, foot.top() - 6.0));
+        let facts_end = self.banner_tools(ui, cfg, row, who, me);
+        self.banner_corner(ui, cfg, Rect::from_min_max(pos2(rect.center().x, rect.top() + 14.0), pos2(rect.right() - 18.0, rect.top() + 48.0)), who, me);
+
+        // Their name, their rank beside it, and when they played.
+        let area = Rect::from_min_max(pos2(left, foot.top() - 90.0), pos2(rect.right() - 18.0, row.top()));
+        let mut l = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
+        l.set_clip_rect(area.intersect(ui.clip_rect()));
+        l.spacing_mut().item_spacing.x = 10.0;
+        let label = l.label(din(plain(veil::called(who))).size(31.0).color(ink()));
+        let mut past: Vec<&str> = known.and_then(|p| p["username_history"].as_array()).into_iter().flatten().filter_map(|h| h["username"].as_str()).filter(|n| *n != who.username).collect();
+        past.dedup();
+        if !past.is_empty() && !veil::hidden(who) {
+            label.on_hover_text(tf!("Also known as {}", past.join(", ")));
+        }
+        if worn.is_some() && !veil::hides(|h| h.proof) {
+            super::tracker_claim::verified_mark(&mut l, 20.0, own.unwrap_or_else(accent));
+        }
+        if let Some(p) = known {
+            banner_badges(&mut l, config, p, rank, best.map_or(0.0, |b| tracker::n(&b.0["rank_points"])));
+        }
+        let facts = Rect::from_min_max(pos2(left, row.top()), pos2(facts_end, row.bottom()));
+        if let Some(p) = known {
+            banner_facts(ui, facts, p);
+        }
+        subtabs(ui, foot, &mut self.tracker.here.part, &[(Part::Home, "Overview"), (Part::Matches, "Matches"), (Part::Seasons, "Seasons"), (Part::Encounters, "Encounters"), (Part::Operators, "Operators"), (Part::Maps, "Maps"), (Part::Linked, "Linked accounts")]);
+    }
+
+    /// What can be done with them, at the right over the tabs. Says where the room for the
+    /// facts beside it ends.
+    fn banner_tools(&mut self, ui: &mut egui::Ui, cfg: &mut Config, row: Rect, who: &Player, me: bool) -> f32 {
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
         r.spacing_mut().item_spacing.x = 10.0;
         roomy(&mut r);
         self.compare_button(&mut r, cfg, who, me);
-        if r.add(ghost_button("Refresh")).on_hover_text(tx("Asks stats.cc again. Its own numbers change a minute or two after a match ends")).clicked() {
-            tracker::forget(who);
+        let time = r.input(|i| i.time);
+        let left = self.tracker.nav.cooling(time);
+        let said = left.map_or_else(|| ts("Asks stats.cc again. Its own numbers change a minute or two after a match ends"), |s| tf!("Just refreshed. Again in {} seconds", format!("{:.0}", s.ceil())));
+        if r.add_enabled(left.is_none(), over_picture("Refresh")).on_hover_text(said.as_str()).on_disabled_hover_text(said.as_str()).clicked() {
+            self.tracker.refresh(time);
         }
-        if cfg.tracker.me().is_none() && r.add(ghost_button("Claim profile")).on_hover_text(tx("Remembers this player as you: the tracker opens on it from now on")).clicked() && cfg.tracker.claim(who) {
-            self.tracker.viewing = None;
-            self.tracker.show(cfg, who.clone());
-        }
-        let facts_end = r.min_rect().left() - 12.0;
+        r.min_rect().left() - 12.0
+    }
 
-        // What is seldom wanted, up in the corner.
-        let corner = Rect::from_min_max(pos2(rect.center().x, rect.top() + 14.0), pos2(rect.right() - 18.0, rect.top() + 46.0));
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(Layout::right_to_left(Align::Center)));
+    /// Whose profile this is, up in the corner, and what is seldom wanted.
+    fn banner_corner(&mut self, ui: &mut egui::Ui, cfg: &mut Config, area: Rect, who: &Player, me: bool) {
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)));
         c.spacing_mut().item_spacing.x = 10.0;
         roomy(&mut c);
+        self.claim_slot(&mut c, who, me);
         if !me {
-            if c.add(ghost_button("Close")).clicked() {
+            if c.add(over_picture("Close")).on_hover_text(tx("Closes this player's tab")).clicked() {
                 self.tracker.viewing = None;
             }
+            if cfg.tracker.me().is_none() && c.add(over_picture("This is me")).on_hover_text(tx("Remembers this player as you: the tracker opens on it from now on")).clicked() && cfg.tracker.claim(who) {
+                self.tracker.viewing = None;
+                self.tracker.show(cfg, who.clone());
+            }
         } else if self.tracker.here.letting_go {
-            // One profile is claimed at a time, so letting it go is asked twice.
-            if c.add(ghost_button("Keep it")).clicked() {
+            // One player is remembered at a time, so letting go is asked twice.
+            if c.add(over_picture("Keep it")).clicked() {
                 self.tracker.here.letting_go = false;
             }
-            if c.add(primary_button("Unclaim")).clicked() {
+            if c.add(primary_button("Not me")).clicked() {
                 self.tracker.here.letting_go = false;
                 self.tracker.versus = None;
                 cfg.tracker.unclaim();
             }
             c.label(rt("Is this no longer you?").size(13.0).color(ink()));
-        } else if quiet(&mut c, "Unclaim").on_hover_text(tx("You can claim one profile at a time. Unclaim this one to claim another")).clicked() {
+        } else if quiet(&mut c, "Not me").on_hover_text(tx("The tracker remembers one player as you. Let this one go to choose another")).clicked() {
             self.tracker.here.letting_go = true;
         }
-
-        // Their name, their rank beside it, and when they played.
-        let area = Rect::from_min_max(pos2(left, foot.top() - 84.0), pos2(rect.right() - 18.0, foot.top()));
-        let mut l = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
-        l.spacing_mut().item_spacing.y = 4.0;
-        l.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let label = ui.label(din(plain(who.username.as_str())).size(31.0).color(ink()));
-            let mut past: Vec<&str> = known.and_then(|p| p["username_history"].as_array()).into_iter().flatten().filter_map(|h| h["username"].as_str()).filter(|n| *n != who.username).collect();
-            past.dedup();
-            if !past.is_empty() {
-                label.on_hover_text(tf!("Also known as {}", past.join(", ")));
-            }
-            if !rank.is_empty() {
-                rank_badge(ui, config, rank, 32.0);
-            }
-            if known.is_some_and(|p| p["is_cheating_banned"].as_bool() == Some(true)) {
-                chip(ui, ts("Banned for cheating"), loss());
-            }
-        });
-        let facts = Rect::from_min_max(pos2(left, row.top()), pos2(facts_end, row.bottom()));
-        let mut f = ui.new_child(egui::UiBuilder::new().max_rect(facts).layout(Layout::left_to_right(Align::Center)));
-        f.set_clip_rect(facts.intersect(ui.clip_rect()));
-        f.spacing_mut().item_spacing.x = 6.0;
-        if let Some(p) = known {
-            let mut fact = |label: &str, value: String| {
-                f.label(rt(label).size(13.0).color(lerp_color(muted(), ink(), 0.3)));
-                f.label(bold(plain(value)).size(13.0).color(ink()));
-                f.add_space(10.0);
-            };
-            if let Some(at) = p["last_played_at"].as_str() {
-                fact("Last played", tracker::ago(at));
-            }
-            if tracker::n(&p["views"]) > 0.0 {
-                fact("Views", num(tracker::n(&p["views"])));
-            }
-            if let Some(at) = p["updated_at"].as_str() {
-                // Said only where all of it fits.
-                let said = tf!("updated {}", tracker::ago(at));
-                if f.painter().layout_no_wrap(said.clone(), egui::FontId::proportional(13.0), muted()).size().x <= facts.right() - f.cursor().left() {
-                    f.label(plain(said).size(13.0).color(muted()));
-                }
-            }
-        }
-
-        subtabs(ui, foot, &mut self.tracker.here.part, &[(Part::Home, meant("Home", "Home page")), (Part::Matches, "Matches"), (Part::Seasons, "Seasons"), (Part::Encounters, "Encounters"), (Part::Operators, "Operators"), (Part::Maps, "Maps")]);
     }
 
     /// The cards beside every tab: the account's other platforms, where the player stands in
     /// ranked, and the ranks they have held.
-    fn tracker_side(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, profile: &Value, id: &str) {
+    fn tracker_side(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, who: &Player, me: bool) {
+        let id = who.id.as_str();
         // The same person on each platform.
         let here = profile["platform"].as_str().unwrap_or("pc");
         let mut go = None;
@@ -260,7 +308,7 @@ impl App {
             marks::platform(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), colour, slug);
             match there {
                 Some(p) => {
-                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tf!("{} on {}", p.username, *name)).clicked() {
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tf!("{} on {}", veil::called(&p), *name)).clicked() {
                         go = Some(p);
                     }
                 }
@@ -271,21 +319,25 @@ impl App {
             }
         }
         ui.add_space(10.0);
-        if let Some(p) = go {
-            return self.tracker.show(cfg, p);
+        if let Some(who) = go {
+            self.tracker.next = Some(Place::Profile { who, part: self.tracker.here.part });
         }
 
-        self.side_ranked(ui, ctx, config, profile, id);
-        self.side_ranks(ui, config, profile);
-        if let Some((seen, ..)) = self.tracker_seen(config, profile, id) {
+        if !me {
+            side_note(ui, id, profile["username"].as_str().unwrap_or(""));
+        }
+        self.side_ranked(ui, ctx, config, profile, who);
+        self.side_ranks(ui, config, profile, who);
+        if let Some(seen) = self.tracker_seen(config, profile, id) {
             self.block_daily(ui, &seen);
             self.block_names(ui, &seen);
         }
     }
 
-    /// The season being played: the rank, how the matches went, the operators most played on
-    /// each side, and how each playlist is going.
-    fn side_ranked(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, id: &str) {
+    /// The season being played: the rank, how the matches went, the highest rank there ever
+    /// was, how each side goes, and how each playlist is going.
+    fn side_ranked(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, who: &Player) {
+        let id = who.id.as_str();
         let Some(season) = tracker::current_season(config) else { return };
         panel().inner_margin(egui::Margin::ZERO).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -323,22 +375,26 @@ impl App {
                 let points = tracker::n(&record["rank_points"]);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    rank_badge(ui, config, rank, 48.0);
-                    let words = (ui.available_width() - 48.0 - 76.0 - 20.0).max(60.0);
+                    if !no_ranks() {
+                        rank_badge(ui, config, rank, 48.0);
+                    }
+                    // In a narrow card the ring and the figures give up a little of their room.
+                    let (round, side) = if ui.available_width() < 214.0 { (40.0, 68.0) } else { (48.0, 76.0) };
+                    let words = (ui.available_width() - round - side - 20.0).max(48.0);
                     ui.allocate_ui_with_layout(vec2(words, 48.0), Layout::left_to_right(Align::Center), |ui| {
                         ui.set_width(words);
-                        two_lines(ui, bold(plain(tracker::name(config, "ranks", rank))).size(14.0).color(ink()), din(plain(tf!("{} RP", num(points)))).size(17.0).color(legible(rank_tint(config, rank))));
+                        two_lines(ui, bold(plain(rank_name(config, rank))).size(14.0).color(ink()), din(plain(points_text(points))).size(17.0).color(legible(rank_tint(config, rank))));
                     });
-                    won_ring(ui, 48.0, t.wins, t.losses, t.matches);
-                    ui.allocate_ui_with_layout(vec2(76.0, 51.0), Layout::top_down(Align::Min), |ui| {
+                    won_ring(ui, round, t.wins, t.losses, t.matches);
+                    ui.allocate_ui_with_layout(vec2(side, 51.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
                         pair(ui, "K/D", format!("{:.2}", t.kd()), kd_colour(t.kd()));
                         pair(ui, meant("Won", "Matches won, short"), format!("{:.0}%", t.win_rate()), rate_colour(t.win_rate()));
-                        pair(ui, meant("HS", "Headshots, short"), format!("{:.0}%", t.headshot_rate()), ink());
+                        pair(ui, meant("HS", "Headshots, short"), aim(&t), ink());
                     });
                 });
-                if let Some((share, to_go, next)) = progress(config, &season, rank, points) {
+                if let Some((share, to_go, next)) = progress(config, &season, rank, points).filter(|_| !no_ranks()) {
                     ui.add_space(10.0);
                     bar(ui, ui.available_width(), share, rank_tint(config, rank));
                     ui.add_space(3.0);
@@ -346,29 +402,33 @@ impl App {
                 }
             });
 
-            // The attacker and the defender played most, from the same answer the operators' tab shows.
+            // The highest rank of any season, with the badge of the system it was reached in.
+            if let Some(held) = highest(config, profile) {
+                rule(ui);
+                pad(ui, 10.0, &mut |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        held.badge(ui, 48.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(rt("Highest rank").size(11.5).color(faint()));
+                            ui.add(egui::Label::new(bold(plain(format!("{}   {}", held.name, tf!("{} RP", num(held.points))))).size(14.0).color(ink())).truncate());
+                            ui.add(egui::Label::new(plain(held.said()).size(12.0).color(muted())).truncate());
+                        });
+                    });
+                });
+            }
+
+            // Both sides and the operator played most on each, from the same answer the
+            // operators' tab shows.
             let operators = tracker::get(ctx, &part_path(id, "operators", Some(&season), None, None));
-            if let Some(list) = operators.ready().and_then(Value::as_array) {
-                let most = |side: &str| list.iter().filter(|o| tracker::n(&o["rounds_played"]) > 0.0 && config.and_then(|c| c["operators"][o["operator"].as_str().unwrap_or("")]["side"].as_str()) == Some(side)).max_by(|a, b| tracker::n(&a["rounds_played"]).total_cmp(&tracker::n(&b["rounds_played"])));
-                let both = [most("attacker"), most("defender")];
-                if both.iter().any(Option::is_some) {
+            if let Some(list) = operators.ready() {
+                for (side, title) in [("attacker", "Attack"), ("defender", "Defence")] {
+                    let of = of_side(config, list, side);
+                    let Some(most) = of.iter().max_by(|a, b| tracker::n(&a["rounds_played"]).total_cmp(&tracker::n(&b["rounds_played"]))) else { continue };
                     rule(ui);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-                    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, line()));
-                    for (n, o) in both.into_iter().enumerate() {
-                        let Some(o) = o else { continue };
-                        let slug = o["operator"].as_str().unwrap_or("");
-                        let half = Rect::from_min_size(pos2(r.left() + r.width() / 2.0 * n as f32, r.top()), vec2(r.width() / 2.0, r.height()));
-                        let icon = Rect::from_center_size(pos2(half.left() + 32.0, half.center().y), vec2(38.0, 38.0));
-                        let tint = tracker::colour(config, "operators", slug).map_or_else(accent, rgb);
-                        paint_operator(ui, icon, slug, tint);
-                        let won = tracker::share(tracker::n(&o["wins"]), tracker::n(&o["wins"]) + tracker::n(&o["losses"]));
-                        let words = half.with_min_x(icon.right() + 8.0);
-                        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(words).layout(Layout::left_to_right(Align::Center)));
-                        two_lines(&mut c, bold(plain(tracker::name(config, "operators", slug))).size(13.0).color(ink()), plain(format!("{}  {won:.0}%", tf!("{} rounds", num(tracker::n(&o["rounds_played"]))))).size(11.5).color(muted()));
-                        if press(ui, half, ("top-operator", n)).on_hover_text(tf!("{} rounds, {} won", num(tracker::n(&o["rounds_played"])), format!("{won:.0}%"))).clicked() {
-                            self.tracker.here.part = Part::Operators;
-                        }
+                    if side_row(ui, config, title, &sum_of(&of), most).clicked() {
+                        self.tracker.next = Some(Place::Operator { who: who.clone(), slug: most["operator"].as_str().unwrap_or("").to_string() });
                     }
                 }
             }
@@ -405,9 +465,8 @@ impl App {
                         let tip = r.right_center() - vec2(5.0, 0.0);
                         ui.painter().add(egui::Shape::line(vec![tip + vec2(-2.0, -4.0), tip + vec2(2.0, 0.0), tip + vec2(-2.0, 4.0)], Stroke::new(1.4_f32, faint())));
                         if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tf!("{} matches", num(t.matches))).clicked() {
-                            self.tracker.here.part = Part::Matches;
-                            self.tracker.here.match_playlist = Some(p.clone());
-                            self.tracker.here.older = 0;
+                            (self.tracker.here.filters.playlist, self.tracker.here.filters.season) = (Some(p.clone()), None);
+                            self.tracker.next = Some(Place::Profile { who: who.clone(), part: Part::Matches });
                         }
                     }
                 });
@@ -417,11 +476,11 @@ impl App {
     }
 
     /// The rank of every season in the queue chosen: the highest it reached or where it ended.
-    fn side_ranks(&mut self, ui: &mut egui::Ui, config: Option<&Value>, profile: &Value) {
+    fn side_ranks(&mut self, ui: &mut egui::Ui, config: Option<&Value>, profile: &Value, who: &Player) {
         let (playlist, records) = QUEUES[self.tracker.queue.min(1)];
         let seasons = tracker::seasons_of(config, profile);
-        let (rank_key, points_key) = if self.tracker.final_ranks { ("rank", "rank_points") } else { ("max_rank", "max_rank_points") };
-        let held: Vec<(&String, &Value)> = seasons.iter().map(|s| (s, &profile[records][s.as_str()])).filter(|(_, r)| r[rank_key].is_string() && tracker::n(&r[points_key]) > 0.0).collect();
+        let last = self.tracker.final_ranks;
+        let held: Vec<(&String, Held)> = seasons.iter().filter_map(|s| Some((s, Held::of(config, s, &profile[records][s.as_str()], last)?))).collect();
         if held.is_empty() {
             return;
         }
@@ -433,33 +492,32 @@ impl App {
                     ui.set_min_height(super::theme::CTL_H);
                     ui.label(din(rt("Ranks")).size(super::theme::SECTION).color(ink()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        segmented(ui, &mut self.tracker.final_ranks, &[(true, meant("Final", "Rank at the end of a season")), (false, meant("Highest", "Highest rank of a season"))]);
+                        segmented(ui, &mut self.tracker.final_ranks, &[(true, meant("Final", "Rank at the end of a season")), (false, meant("Season high", "Highest rank of a season"))]);
                     });
                 });
             });
             let shown = if self.tracker.every_rank { held.len() } else { 5 };
-            for (season, record) in held.iter().take(shown) {
+            for (season, held) in held.iter().take(shown) {
                 let t = tracker::totals(config, profile, season, Some(playlist));
                 let tint = season_tint(config, season);
                 let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
                 ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0_f32, line()));
-                let card = pal().card;
-                let hot = response.hovered();
-                gradient(ui.painter(), r.with_min_y(r.top() + 1.0), 0.0, |x, _| lerp_color(if hot { pal().card_hi } else { card }, tint, 0.16 * (1.0 - x / 0.7).max(0.0)));
+                if response.hovered() {
+                    ui.painter().rect_filled(r.with_min_y(r.top() + 1.0), Rounding::ZERO, pal().card_hi);
+                }
                 ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(3.0, r.height() - 1.0)), Rounding::ZERO, tint);
-                let rank = record[rank_key].as_str().unwrap_or("");
-                paint_rank(ui, Rect::from_center_size(pos2(r.left() + 34.0, r.center().y), vec2(38.0, 38.0)), rank, Color32::WHITE);
+                held.paint(ui, Rect::from_center_size(pos2(r.left() + 34.0, r.center().y), vec2(38.0, 38.0)));
                 let words = Rect::from_min_max(pos2(r.left() + 62.0, r.top()), pos2(r.right() - 96.0, r.bottom()));
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(words).layout(Layout::left_to_right(Align::Center)));
-                two_lines(&mut c, bold(plain(tracker::name(config, "seasons", season))).size(13.0).color(legible(tint)), plain(format!("{}   {}", tracker::name(config, "ranks", rank), num(tracker::n(&record[points_key])))).size(12.0).color(muted()));
+                two_lines(&mut c, bold(plain(tracker::name(config, "seasons", season))).size(13.0).color(legible(tint)), plain(format!("{}   {}", held.name, num(held.points))).size(12.0).color(muted()));
                 let figures = Rect::from_min_max(pos2(r.right() - 88.0, r.top() + 11.0), pos2(r.right() - 14.0, r.bottom()));
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(figures).layout(Layout::top_down(Align::Min)));
                 c.spacing_mut().item_spacing.y = 0.0;
                 pair(&mut c, "K/D", format!("{:.2}", t.kd()), kd_colour(t.kd()));
                 pair(&mut c, meant("Won", "Matches won, short"), format!("{:.0}%", t.win_rate()), rate_colour(t.win_rate()));
-                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}   {}", season_code(config, season), tf!("{} matches", num(t.matches)))).clicked() {
-                    self.tracker.here.part = Part::Seasons;
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}\n{}", held.said(), tf!("{} matches", num(t.matches)))).clicked() {
                     self.tracker.here.season = Some((*season).clone());
+                    self.tracker.next = Some(Place::Profile { who: who.clone(), part: Part::Seasons });
                 }
             }
             if held.len() > 5 {
@@ -476,238 +534,102 @@ impl App {
         ui.add_space(GAP);
     }
 
-    /// A list to choose a playlist from, among those the player has anything in.
-    pub(super) fn playlist_list(ui: &mut egui::Ui, salt: &str, width: f32, config: Option<&Value>, profile: &Value, chosen: &mut Option<String>) -> bool {
-        let before = chosen.clone();
-        let mut played: Vec<String> = profile["season_mode_records"].as_object().into_iter().flatten().flat_map(|(_, modes)| modes.as_object().into_iter().flatten().map(|m| m.0)).filter_map(|m| config?["modes"][m.as_str()]["playlist"].as_str().map(str::to_string)).collect();
-        let order = |p: &String| config.map_or(0.0, |c| tracker::n(&c["playlists"][p.as_str()]["priority"]));
-        played.sort_by(|a, b| order(a).total_cmp(&order(b)).then_with(|| a.cmp(b)));
-        played.dedup();
-        egui::ComboBox::from_id_salt(salt).width(width).selected_text(chosen.as_deref().map_or_else(|| rt("All playlists"), |p| plain(playlist_name(config, p)))).show_ui(ui, |ui| {
-            if ui.selectable_label(chosen.is_none(), rt("All playlists")).clicked() {
-                *chosen = None;
-            }
-            for p in played {
-                if ui.selectable_label(chosen.as_ref() == Some(&p), plain(playlist_name(config, &p))).clicked() {
-                    *chosen = Some(p);
-                }
-            }
-        });
-        *chosen != before
-    }
-
-    /// The home of a player's page, with the rank points of the season over the latest matches,
-    /// or every match there is.
-    #[allow(clippy::too_many_arguments)]
-    fn part_matches(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, profile: &Value, id: &str, home: bool) {
-        let (queue, _) = QUEUES[self.tracker.queue.min(1)];
-        let sessions = |queue: &str| if queue == "ranked" { format!("/profile/{id}/sessions") } else { format!("/profile/{id}/sessions?playlist={queue}") };
+    /// The overview of a player's page, with the rank points of the season over the latest
+    /// matches, or every match there is.
+    fn part_matches(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, who: &Player, home: bool) {
         if home {
-            let answer = tracker::get(ctx, &sessions(queue));
-            panel().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(din(rt("Rank points this season")).size(super::theme::SECTION).color(ink()));
-                    ui.label(plain(playlist_name(config, queue)).size(12.5).color(faint()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if quiet(ui, if self.tracker.tall_chart { "Smaller" } else { "Larger" }).clicked() {
-                            self.tracker.tall_chart = !self.tracker.tall_chart;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                match answer.ready().and_then(Value::as_array) {
-                    Some(list) => rp_chart(ui, config, &tracker::current_season(config).unwrap_or_default(), list, if self.tracker.tall_chart { 380.0 } else { 220.0 }),
-                    None => {
-                        waiting(ui, &answer);
-                    }
-                }
-            });
-            ui.add_space(GAP);
+            self.block_points(ui, ctx, config, who);
         }
-
-        // Which matches.
-        ui.horizontal(|ui| {
-            roomy(ui);
-            let room = ui.available_width() - 200.0;
-            if Self::playlist_list(ui, "match-playlist", room.clamp(150.0, 420.0), config, profile, &mut self.tracker.here.match_playlist) {
-                self.tracker.here.older = 0;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if home {
-                    if ui.add(ghost_button("View all matches")).clicked() {
-                        self.tracker.here.part = Part::Matches;
-                        self.tracker.here.open_match = None;
-                    }
-                } else {
-                    segmented(ui, &mut self.tracker.here.match_kind, &[(2, meant("Lost", "Matches lost")), (1, meant("Won", "Wins")), (0, "All")]);
-                }
-            });
-        });
-        ui.add_space(8.0);
-
-        // The latest ones, and as many pages of older ones as were asked for.
-        let playlist = self.tracker.here.match_playlist.clone();
-        let only = playlist.as_deref().map(|p| format!("&playlist={p}")).unwrap_or_default();
-        let first = tracker::get(ctx, &format!("/profile/{id}/matches?limit=20{only}"));
-        let mut list: Vec<Value> = match first.ready().and_then(Value::as_array) {
-            Some(l) => l.clone(),
-            None => {
-                waiting(ui, &first);
-                return;
-            }
-        };
-        let mut more = list.len() >= 20;
-        let mut asking = None;
-        if !home {
-            for _ in 0..self.tracker.here.older {
-                let Some(last) = list.last().and_then(|m| m["id"].as_str()).filter(|_| more) else { break };
-                let page = tracker::get(ctx, &format!("/profile/{id}/matches?before={last}&limit=20{only}"));
-                let Some(l) = page.ready().and_then(Value::as_array) else {
-                    asking = Some(page);
-                    break;
-                };
-                more = l.len() >= 20;
-                list.extend(l.iter().cloned());
-            }
-        }
-        if list.is_empty() {
-            return note(ui, "stats.cc has no matches for this player yet.", muted());
-        }
-
-        // How a stretch of them went. The matches at hand say it when they reach back far
-        // enough; only otherwise is stats.cc asked to add them up.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let (since, path) = stretch(id, self.tracker.window, playlist.as_deref(), now);
-        let ended = |m: &Value| tracker::seconds_of(m["ended_at"].as_str().unwrap_or("")).unwrap_or(0);
-        let whole = list.len() < 20 || list.last().is_some_and(|m| ended(m) < since);
-        let went = if whole {
-            Some(Went::of(list.iter().filter(|m| ended(m) >= since)))
-        } else {
-            // The rank points come from the season's own list, which tells a gain from the match
-            // that placed the player and so "gave" every point they start with.
-            let board = if playlist.as_deref() == Some("ranked-solo") { "ranked-solo" } else { "ranked" };
-            let moves = matches!(playlist.as_deref(), None | Some("ranked" | "ranked-solo"));
-            let points = moves.then(|| tracker::get(ctx, &sessions(board)));
-            let sum = tracker::get(ctx, &path);
-            sum.ready().filter(|_| !matches!(points, Some(Answer::Loading))).map(|s| {
-                let g = |k: &str| tracker::n(&s[k]);
-                let rp = points.as_ref().and_then(|p| p.ready()).and_then(Value::as_array).map(|l| l.iter().filter(|s| tracker::seconds_of(s["created_at"].as_str().unwrap_or("")).is_some_and(|at| at >= since)).filter_map(gained).sum());
-                Went { matches: g("matches"), won: g("wins"), lost: g("losses"), kills: g("kills"), deaths: g("deaths"), rp: rp.unwrap_or(g("rank_points_delta")), streak: g("streak") }
-            })
-        };
-        let said = |f: &dyn Fn(&Went) -> (String, Color32)| went.as_ref().map_or_else(|| ("\u{2026}".to_string(), ink()), |w| if w.matches > 0.0 { f(w) } else { ("\u{2013}".to_string(), ink()) });
-        let cells = [
-            ("Matches", said(&|w| (num(w.matches), ink()))),
-            ("Streak", said(&|w| (if w.streak >= 0.0 { tf!("{} won", num(w.streak)) } else { tf!("{} lost", num(-w.streak)) }, way_colour(w.streak)))),
-            ("Rank points", said(&|w| (signed(w.rp), way_colour(w.rp)))),
-            ("Win rate", said(&|w| (format!("{:.0}%", tracker::share(w.won, w.matches)), rate_colour(tracker::share(w.won, w.matches))))),
-            ("K/D", said(&|w| (format!("{:.2}", tracker::ratio(w.kills, w.deaths)), kd_colour(tracker::ratio(w.kills, w.deaths))))),
-            ("Kills per match", said(&|w| (format!("{:.1}", tracker::ratio(w.kills, w.matches)), ink()))),
-        ]
-        .map(|(label, (value, colour))| (label, value, colour));
-        let window = &mut self.tracker.window;
-        let longest = STRETCHES.iter().map(|name| ui.painter().layout_no_wrap(ts(name), egui::FontId::proportional(13.5), ink()).size().x).fold(0.0, f32::max);
-        strip(ui, (longest + 66.0).max(150.0), |ui| {
-            roomy(ui);
-            egui::ComboBox::from_id_salt("match-window").width(ui.available_width() - 4.0).selected_text(rt(STRETCHES[(*window).min(DAY_BACK)])).show_ui(ui, |ui| {
-                for n in [DAY_BACK, 0, 1, 2] {
-                    if ui.selectable_label(*window == n, rt(STRETCHES[n])).clicked() {
-                        *window = n;
-                    }
-                }
-            });
-        }, &cells);
-        ui.add_space(GAP);
+        let picks = [Pick::Season(true), Pick::Playlist, Pick::Map, Pick::Outcome];
+        self.choices(ui, config, profile, if home { &picks[..3] } else { &picks });
+        let filters = self.tracker.here.filters.clone();
+        let listed = Listed::ask(ctx, &who.id, &filters, if home { 0 } else { self.tracker.here.older });
+        self.block_strip(ui, ctx, &Scope { config, profile, id: &who.id, filters: &filters, now: now(), offset: tracker::clock_offset() }, &listed);
 
         // The matches, under the day they were played.
-        let kind = if home { 0 } else { self.tracker.here.match_kind };
-        let shown: Vec<&Value> = list.iter().filter(|m| match (kind, m["player_summary"]["outcome"].as_str().unwrap_or("")) { (1, o) => o == "win", (2, o) => o == "loss" || o == "abandon", _ => true }).take(if home { 10 } else { usize::MAX }).collect();
-        if shown.is_empty() {
-            note(ui, "None of the matches listed so far.", muted());
+        let outcome = if home { 0 } else { filters.outcome };
+        let fits = |m: &&Value| match (outcome, m["player_summary"]["outcome"].as_str().unwrap_or("")) { (1, o) => o == "win", (2, o) => o == "loss" || o == "abandon", _ => true };
+        let shown: Vec<&Value> = listed.list.iter().filter(fits).take(if home { 10 } else { usize::MAX }).collect();
+        if shown.is_empty() && listed.asking.is_none() {
+            note(ui, if !listed.list.is_empty() { "None of the matches listed so far." } else if filters.playlist.is_none() && filters.map.is_none() { "stats.cc has no matches for this player yet." } else { "No matches that fit these choices." }, muted());
             ui.add_space(GAP);
         }
-        let (today, yesterday) = (tracker::local_day(now), tracker::local_day(now - 86_400));
-        let mut at = 0;
-        while at < shown.len() {
-            let day = tracker::local_day(ended(shown[at]));
-            let end = shown[at..].iter().position(|m| tracker::local_day(ended(m)) != day).map_or(shown.len(), |n| at + n);
-            let group = &shown[at..end];
-            at = end;
-            let w = Went::of(group.iter().copied());
-            let (weekday, date) = tracker::day_words(&day);
-            let weekday = if day == today { ts("Today") } else if day == yesterday { ts("Yesterday") } else { weekday };
+        self.match_days(ui, config, who, &shown);
+        if home && !listed.list.is_empty() {
+            if ui.add(ghost_button("View all matches")).clicked() {
+                self.tracker.next = Some(Place::Profile { who: who.clone(), part: Part::Matches });
+            }
+        } else if listed.whole && !listed.list.is_empty() {
+            note(ui, "That is every match stats.cc has for these choices.", faint());
+        } else {
+            older(ui, &listed, &mut self.tracker.here.older);
+        }
+        ui.add_space(GAP);
+    }
+
+    /// The rank points of the season being played, match by match, small or large.
+    fn block_points(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, who: &Player) {
+        let (queue, _) = QUEUES[self.tracker.queue.min(1)];
+        let answer = tracker::get(ctx, &sessions_path(&who.id, queue));
+        panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(din(plain(weekday)).size(18.0).color(ink()));
-                ui.label(plain(date).size(13.0).color(muted()));
+                ui.label(din(rt("Rank points this season")).size(super::theme::SECTION).color(ink()));
+                ui.label(plain(playlist_name(config, queue)).size(12.5).color(faint()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if w.rp != 0.0 {
-                        chip(ui, tf!("{} RP", signed(w.rp)), way_colour(w.rp));
-                    }
-                    if w.lost > 0.0 {
-                        ui.label(bold(plain(tf!("{} lost", num(w.lost)))).size(13.0).color(loss()));
-                    }
-                    if w.won > 0.0 {
-                        ui.label(bold(plain(tf!("{} won", num(w.won)))).size(13.0).color(win()));
-                    }
-                    ui.label(plain(tf!("{} matches", num(w.matches))).size(13.0).color(muted()));
-                    // A hairline from the day to its tally.
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), 18.0), Sense::hover());
-                    if r.width() > 20.0 {
-                        ui.painter().hline(r.shrink2(vec2(8.0, 0.0)).x_range(), r.center().y, Stroke::new(1.0_f32, line()));
+                    if quiet(ui, if self.tracker.tall_chart { "Smaller" } else { "Larger" }).clicked() {
+                        self.tracker.tall_chart = !self.tracker.tall_chart;
                     }
                 });
             });
-            ui.add_space(6.0);
-            for m in group {
-                let Some(match_id) = m["id"].as_str() else { continue };
-                let open = !home && self.tracker.here.open_match.as_deref() == Some(match_id);
-                if match_row(ui, config, m, open).clicked() {
-                    self.tracker.here.open_match = (!open).then(|| match_id.to_string());
-                    self.tracker.here.part = Part::Matches;
+            ui.add_space(8.0);
+            match answer.ready().and_then(Value::as_array) {
+                Some(list) => rp_chart(ui, config, &tracker::current_season(config).unwrap_or_default(), list, if self.tracker.tall_chart { 420.0 } else { 220.0 }),
+                None => {
+                    waiting(ui, &answer);
                 }
-                if open {
-                    let tint = outcome_colour(m["player_summary"]["outcome"].as_str().unwrap_or(""));
-                    ui.add_space(4.0);
-                    panel().stroke(Stroke::new(1.0_f32, lerp_color(line(), tint, 0.5))).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        self.tracker_match(ui, ctx, cfg, config, match_id, id);
-                    });
-                    ui.add_space(4.0);
-                }
-                ui.add_space(6.0);
             }
-            ui.add_space(10.0);
-        }
-        match asking {
-            Some(page) => {
-                waiting(ui, &page);
-            }
-            None if home || more => {
-                ui.horizontal(|ui| {
-                    if ui.add(ghost_button(if home { "View all matches" } else { "Show older matches" })).clicked() {
-                        if home {
-                            self.tracker.here.part = Part::Matches;
-                            self.tracker.here.open_match = None;
-                        } else {
-                            self.tracker.here.older += 1;
-                        }
-                    }
+        });
+        ui.add_space(GAP);
+    }
+
+    /// How a stretch of the matches went, with the stretch to choose at its left.
+    fn block_strip(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, scope: &Scope, listed: &Listed) {
+        let span = scope.span(Span::Days(7));
+        let told = scope.over(ctx, span, listed);
+        // Which map it was done on isn't added up.
+        let damage = scope.filters.map.is_none().then(|| damage_a_round(scope.id, scope.reach(span, listed), scope.filters.playlist.as_deref())).flatten();
+        let cells = cells(&told, damage);
+        let here = &mut self.tracker.here;
+        let longest = super::tracker_spans::SPANS.iter().map(|s| ui.painter().layout_no_wrap(s.name(), FontId::proportional(13.5), ink()).size().x).fold(0.0, f32::max);
+        strip(ui, (longest + 66.0).clamp(150.0, 210.0), |ui| {
+            roomy(ui);
+            let wide = ui.available_width() - 4.0;
+            if scope.current() {
+                filters::span(ui, "match-span", wide, span, &mut here.filters.span, &mut here.dating, day_at(scope.now, scope.offset));
+            } else {
+                shut(ui, "Only the season being played has recent days to choose from", |ui| {
+                    egui::ComboBox::from_id_salt("no-span").width(wide).selected_text(plain(span.name())).show_ui(ui, |_| {});
                 });
             }
-            None => note(ui, "That is every match stats.cc has for this player.", faint()),
+        }, &cells);
+        ui.add_space(8.0);
+        filters::calendar(ui, &mut here.dating, &mut here.filters.span, scope.now, scope.offset);
+        match told {
+            Told::Problem(why) => {
+                waiting(ui, &Answer::Problem(why));
+            }
+            Told::Never(why) => note(ui, why, muted()),
+            _ => {}
         }
-        ui.add_space(GAP);
+        ui.add_space(GAP - 8.0);
     }
 
     /// Every season in a table, and one of them opened up under it.
-    fn part_seasons(&mut self, ui: &mut egui::Ui, config: Option<&Value>, profile: &Value, id: &str) {
+    fn part_seasons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, config: Option<&Value>, profile: &Value, who: &Player) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            labelled(ui, "Playlist", |ui| {
-                Self::playlist_list(ui, "season-playlist", 190.0, config, profile, &mut self.tracker.here.season_playlist);
-            });
+            filters::playlist(ui, config, profile, &mut self.tracker.here.filters.playlist);
             ui.vertical(|ui| {
                 ui.add_space(24.0);
                 ui.horizontal(|ui| {
@@ -717,73 +639,26 @@ impl App {
             });
         });
         ui.add_space(10.0);
-        let playlist = self.tracker.here.season_playlist.clone();
+        let playlist = self.tracker.here.filters.playlist.clone();
         let played = tracker::seasons_of(config, profile);
-        let now = crate::health::today();
-        // Every season there has been, the player's own among them, newest first.
-        let started = |s: &str| config.and_then(|c| c["seasons"][s]["started_at"].as_str()).unwrap_or("").to_string();
-        let mut seasons: Vec<String> = config.and_then(|c| c["seasons"].as_object()).into_iter().flatten().map(|s| s.0.clone()).filter(|s| !started(s).is_empty() && started(s).as_str() <= now.as_str()).collect();
-        seasons.extend(played.iter().filter(|s| !seasons.contains(s)).cloned().collect::<Vec<_>>());
-        seasons.sort_by_key(|s| std::cmp::Reverse(started(s)));
-        let records: &[&str] = match playlist.as_deref() {
-            None => &["ranked_season_records", "ranked_solo_season_records", "legend_season_records"],
-            Some("ranked") => &["ranked_season_records"],
-            Some("ranked-solo") => &["ranked_solo_season_records"],
-            Some("legend-division") => &["legend_season_records"],
-            _ => &[],
-        };
-        let current = tracker::current_season(config);
-        let chosen = self.tracker.here.season.clone().filter(|s| played.contains(s)).or_else(|| current.filter(|s| played.contains(s))).or_else(|| played.first().cloned());
+        let chosen = self.tracker.here.season.clone().filter(|s| played.contains(s)).or_else(|| newest(config, &played));
         panel().inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 6.0, bottom: 8.0 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             use Side::{Left, Right};
-            let more = if ui.available_width() >= 860.0 { 1.0 } else { 0.0 };
-            let w = cols(ui.available_width(), &[("Season", 2.1, Left), ("Highest rank", 1.75, Left), ("K/D", 0.7, Right), ("Kills", 0.8, Right), ("Deaths", 0.8, Right), ("Win rate", 0.85, Right), ("Wins", 0.75, Right), ("Losses", 0.75, Right), ("Matches", 0.85 * more, Right), ("Headshots", 1.0 * more, Right)]);
+            let more = f32::from(u8::from(ui.available_width() >= 760.0));
+            let w = cols(ui.available_width(), &[("Season", 1.9, Left), ("Season high", 1.75, Left), ("Ended on", 1.75 * more, Left), ("K/D", 0.7, Right), ("Kills", 0.75, Right), ("Deaths", 0.8, Right), ("Win rate", 0.95, Right), (meant("Won", "Matches won, short"), 0.7, Right), (meant("Lost", "Matches lost"), 0.7, Right), ("Headshots", 1.05 * more, Right)]);
             header(ui, &w, None, |_| false);
-            for s in &seasons {
+            for s in &seasons_there_were(config, &played) {
                 let t = tracker::totals(config, profile, s, playlist.as_deref());
-                let peak = records.iter().map(|k| &profile[*k][s.as_str()]).filter(|r| r["max_rank"].is_string()).max_by(|a, b| tracker::n(&a["max_rank_points"]).total_cmp(&tracker::n(&b["max_rank_points"])));
-                let empty = t.matches == 0.0 && peak.is_none();
+                let ranks = [season_high(config, profile, s, playlist.as_deref()), season_end(config, profile, s, playlist.as_deref())];
+                let empty = t.matches == 0.0 && ranks[0].is_none();
                 if empty && self.tracker.hide_empty {
                     continue;
                 }
-                let tint = season_tint(config, s);
                 let open = chosen.as_deref() == Some(s);
-                // The wash is drawn first, under the row's own hairline and light.
-                let at = ui.cursor().min;
-                let area = Rect::from_min_size(at, vec2(ui.available_width(), 52.0));
-                if !empty {
-                    let card = pal().card;
-                    gradient(ui.painter(), area, 0.0, |x, _| lerp_color(card, tint, 0.24 * (1.0 - x / 0.55).max(0.0)));
-                }
-                let response = row(ui, &w, 52.0, open.then(|| accent().gamma_multiply(0.12)), |r| {
-                    let dim = if empty { faint() } else { ink() };
-                    r.cell(|ui| two_lines(ui, bold(plain(tracker::name(config, "seasons", s))).size(14.0).color(dim), plain(season_code(config, s)).size(12.0).color(faint())));
-                    r.cell(|ui| match peak {
-                        Some(p) => {
-                            let rank = p["max_rank"].as_str().unwrap_or("");
-                            rank_badge(ui, config, rank, 34.0);
-                            two_lines(ui, plain(tracker::name(config, "ranks", rank)).size(13.5).color(ink()), plain(tf!("{} RP", num(tracker::n(&p["max_rank_points"])))).size(12.0).color(muted()));
-                        }
-                        None => {
-                            ui.label(plain("\u{2013}").color(faint()));
-                        }
-                    });
-                    if t.matches == 0.0 {
-                        for _ in 0..8 {
-                            r.text("\u{2013}", faint());
-                        }
-                        return;
-                    }
-                    r.strong(format!("{:.2}", t.kd()), kd_colour(t.kd()));
-                    r.text(num(t.kills), ink());
-                    r.text(num(t.deaths), muted());
-                    r.strong(format!("{:.0}%", t.win_rate()), rate_colour(t.win_rate()));
-                    r.text(num(t.wins), ink());
-                    r.text(num(t.losses), muted());
-                    r.text(num(t.matches), ink());
-                    r.text(format!("{:.0}%", t.headshot_rate()), ink());
-                });
+                let edge = Rect::from_min_size(ui.cursor().min + vec2(0.0, 8.0), vec2(3.0, 36.0));
+                let response = row(ui, &w, 52.0, open.then(|| accent().gamma_multiply(0.12)), |r| season_row(r, config, s, &t, &ranks, tracker::current_season(config).as_ref() == Some(s)));
+                ui.painter().rect_filled(edge, Rounding::same(1.5), if empty { line() } else { season_tint(config, s) });
                 if !empty && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.tracker.here.season = Some(s.clone());
                 }
@@ -792,89 +667,272 @@ impl App {
         ui.add_space(GAP);
         // The one pressed in the table, in full.
         let Some(chosen) = chosen else { return };
-        if let Some(seen) = self.tracker_season(config, profile, id, &chosen, playlist) {
-            self.block_season(ui, &seen);
-            self.block_ladder(ui, &seen);
+        let Some(seen) = self.tracker_season(config, profile, &who.id, &chosen, playlist.clone()) else { return };
+        self.block_season(ui, &seen);
+        self.block_ladder(ui, &seen);
+        // What it was played with is asked for once it is scrolled to.
+        if in_sight(ui, 300.0) || tracker::kept(&part_path(&who.id, "operators", Some(&chosen), playlist.as_deref(), None)).is_some() {
+            self.block_operators(ui, ctx, config, who, Some(&chosen), playlist.as_deref(), None, "");
+            self.block_maps(ui, ctx, config, who, Some(&chosen), playlist.as_deref(), "");
+            if self.tracker.next.is_some() {
+                self.tracker.here.filters.season = Some(chosen).filter(|s| Some(s) != newest(config, &played).as_ref());
+            }
+        } else {
+            ui.add_space(300.0);
         }
     }
 
-    /// Who the player has shared matches with, on their side or the other.
-    fn part_encounters(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config, config: Option<&Value>, id: &str) {
-        ui.horizontal(|ui| {
-            segmented(ui, &mut self.tracker.encounters, &[(0, "Played with"), (1, "Played against"), (2, "All")]);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Label::new(rt("Three matches or more over the last 90 days").size(12.5).color(faint())).truncate());
-            });
+    /// The same account on every platform stats.cc knows it on.
+    fn part_linked(&mut self, ui: &mut egui::Ui, config: Option<&Value>, profile: &Value, who: &Player) {
+        let here = who.platform.as_str();
+        let mut all: Vec<Player> = profile["platform_profiles"].as_array().into_iter().flatten().filter_map(tracker::player_of).filter(|p| p.platform != here).collect();
+        note(ui, "One Ubisoft account can play on several platforms, each with stats and ranks of its own.", faint());
+        ui.add_space(8.0);
+        all.insert(0, who.clone());
+        panel().inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            use Side::{Left, Right};
+            let w = cols(ui.available_width(), &[("Platform", 1.0, Left), (meant("Player", "Player name"), 2.0, Left), (meant("Level", "Player level"), 0.6, Right), ("", 1.0, Right)]);
+            header(ui, &w, None, |_| false);
+            for p in &all {
+                let own = p.platform == here;
+                let response = row(ui, &w, 56.0, None, |r| {
+                    r.cell(|ui| {
+                        let (mark, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        marks::platform(ui.painter(), mark, if own { accent() } else { muted() }, &p.platform);
+                        ui.label(plain(tracker::name(config, "platforms", &p.platform)).size(13.5).color(ink()));
+                    });
+                    r.cell(|ui| {
+                        let (picture, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                        portrait(ui, picture, &Player { level: 0, ..p.clone() }, None);
+                        ui.add(egui::Label::new(bold(plain(veil::called(p))).size(14.0).color(ink())).truncate());
+                    });
+                    r.maybe(Some(f64::from(p.level)).filter(|l| *l > 0.0), num, |_| ink());
+                    r.text(ts(if own { "This page" } else { "Open their page" }), if own { faint() } else { accent() });
+                });
+                if !own && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.tracker.next = Some(Place::page_of(p.clone()));
+                }
+            }
         });
-        ui.add_space(10.0);
-        let kind = ["team", "enemy", ""][self.tracker.encounters.min(2)];
-        let answer = tracker::get(ctx, &encounters_path(id, kind));
-        if !waiting(ui, &answer) {
-            return;
+        if all.len() == 1 {
+            ui.add_space(8.0);
+            note(ui, "stats.cc knows this account on no other platform.", muted());
         }
-        let Some(list) = answer.ready().and_then(Value::as_array) else { return };
-        if list.is_empty() {
-            note(ui, "Nobody has been in three of this player's matches lately.", muted());
-            ui.add_space(GAP);
-            return;
-        }
-        let mut open = None;
-        let across = if ui.available_width() >= 560.0 { 2 } else { 1 };
-        let gap = 8.0;
-        let wide = (ui.available_width() - gap * (across as f32 - 1.0)) / across as f32;
-        for some in list.chunks(across) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for e in some {
-                    let Some(p) = tracker::player_of(&e["profile"]) else {
-                        ui.allocate_exact_size(vec2(wide, 66.0), Sense::hover());
-                        continue;
-                    };
-                    let (r, response) = ui.allocate_exact_size(vec2(wide, 66.0), Sense::click());
-                    let hot = response.hovered();
-                    ui.painter().rect(r, Rounding::same(10.0), if hot { pal().card_hi } else { pal().card }, Stroke::new(1.0_f32, line()));
-                    // Whichever ranked queue they have more points in.
-                    let (season, record) = [("ranked_season_record", "ranked_season_mode_record"), ("ranked_solo_season_record", "ranked_solo_season_mode_record")].map(|(a, b)| (&e["profile"][a], &e["profile"][b])).into_iter().max_by(|a, b| tracker::n(&a.0["rank_points"]).total_cmp(&tracker::n(&b.0["rank_points"]))).unwrap_or((&Value::Null, &Value::Null));
-                    let rank = season["rank"].as_str().unwrap_or("");
-                    let picture = Rect::from_center_size(pos2(r.left() + 36.0, r.center().y - 2.0), vec2(48.0, 48.0));
-                    portrait(ui, picture, &p, Some(if rank.is_empty() { line() } else { rank_tint(config, rank) }));
+        ui.add_space(GAP);
+    }
 
-                    // How many matches, in a box of its own at the end.
-                    let count = Rect::from_min_max(pos2(r.right() - 52.0, r.top() + 1.0), r.max - vec2(1.0, 1.0));
-                    ui.painter().rect_filled(count, Rounding { ne: 9.0, se: 9.0, ..Rounding::ZERO }, pal().inset);
-                    ui.painter().text(count.center(), Align2::CENTER_CENTER, num(tracker::n(&e["count"])), FontId::new(19.0, display()), ink());
-                    let end = count.left() - 12.0;
-                    let mut taken = 0.0_f32;
-                    if let Some(rp) = e["rank_points_delta"].as_f64() {
-                        taken = taken.max(ui.painter().text(pos2(end, r.center().y - 10.0), Align2::RIGHT_CENTER, tf!("{} RP", signed(rp)), FontId::new(14.5, display()), way_colour(rp)).width());
-                    }
-                    if record.is_object() {
-                        let said = format!("{:.2} K/D  {:.0}%", tracker::n(&record["kd"]), tracker::n(&record["wr"]));
-                        taken = taken.max(ui.painter().text(pos2(end, r.center().y + 10.0), Align2::RIGHT_CENTER, said, FontId::proportional(12.0), muted()).width());
-                    }
-                    let words = Rect::from_min_max(pos2(picture.right() + 12.0, r.top()), pos2(end - taken - 8.0, r.bottom()));
-                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(words).layout(Layout::left_to_right(Align::Center)));
-                    c.set_clip_rect(words.intersect(ui.clip_rect()));
-                    two_lines(&mut c, bold(plain(p.username.as_str())).size(14.0).color(ink()), plain(tracker::ago(e["last_played_at"].as_str().unwrap_or(""))).size(12.0).color(muted()));
-                    let mut told = tf!("{} matches", num(tracker::n(&e["count"])));
-                    if let Some(rp) = e["rank_points_delta"].as_f64() {
-                        told.push_str(&format!("\n{}", tf!("{} rank points over {} of them", signed(rp), num(tracker::n(&e["rank_points_matches"])))));
-                    }
-                    if record.is_object() {
-                        told.push_str(&format!("\n{}", tf!("Their own season: {} K/D, {} won", format!("{:.2}", tracker::n(&record["kd"])), format!("{:.0}%", tracker::n(&record["wr"])))));
-                    }
-                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(told).clicked() {
-                        open = Some(p);
-                    }
+    fn block_season(&self, ui: &mut egui::Ui, seen: &Seen) {
+        let (config, t) = (seen.config, seen.totals);
+        // Rates are set against the season before; how many matches there were isn't better or worse.
+        let was = |of: &dyn Fn(&tracker::Totals) -> f64, show: &dyn Fn(f64) -> String| seen.before.as_ref().map(|b| tf!("{} the season before", show(of(b)))).unwrap_or_default();
+        let two = |v: f64| format!("{v:.2}");
+        let one = |v: f64| format!("{v:.1}");
+        let kda = |t: &tracker::Totals| tracker::ratio(t.kills + t.assists, t.deaths);
+        let kills = |t: &tracker::Totals| tracker::ratio(t.kills, t.matches);
+        let title = seen.playlist.as_deref().map_or_else(|| tracker::name(config, "seasons", &seen.season), |p| format!("{}, {}", tracker::name(config, "seasons", &seen.season), tracker::name(config, "playlists", p)));
+        boxed(ui, "Season overview", Some(title), |ui| {
+            ui.horizontal(|ui| {
+                ring(ui, 124.0, t.win_rate() / 100.0, if t.win_rate() >= 50.0 { win() } else { loss() }, pct(t.win_rate()), "Win rate");
+                ui.add_space(16.0);
+                ui.vertical(|ui| {
+                    stats(ui, 4, &[
+                        ("Matches", num(t.matches), was(&|t| t.matches, &num), ink()),
+                        ("Wins", num(t.wins), String::new(), ink()),
+                        ("Losses", num(t.losses), String::new(), ink()),
+                        ("Left early", num(t.abandons), String::new(), ink()),
+                        ("K/D", two(t.kd()), was(&|t| t.kd(), &two), kd_colour(t.kd())),
+                        ("KDA", two(kda(&t)), was(&kda, &two), ink()),
+                        ("Kills per match", one(kills(&t)), was(&kills, &one), ink()),
+                        ("Headshots", aim(&t), was(&|t| t.headshot_rate(), &pct), ink()),
+                        ("Kills", num(t.kills), String::new(), ink()),
+                        ("Deaths", num(t.deaths), String::new(), ink()),
+                        ("Assists", num(t.assists), String::new(), ink()),
+                        ("Headshot kills", if t.aimed > 0.0 { num(t.headshots) } else { "\u{2013}".into() }, String::new(), ink()),
+                    ]);
+                });
+            });
+            ui.add_space(8.0);
+            split_bar(ui, ui.available_width(), 8.0, &[(t.wins, win()), (t.losses, loss()), (t.abandons, faint())]);
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                for (text, colour) in [(tf!("{} won", num(t.wins)), win()), (tf!("{} lost", num(t.losses)), loss()), (tf!("{} left", num(t.abandons)), faint())] {
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, Rounding::same(3.0), colour);
+                    ui.label(plain(text).size(12.5).color(muted()));
+                    ui.add_space(6.0);
                 }
             });
-            ui.add_space(gap);
+        });
+    }
+
+    fn block_ladder(&self, ui: &mut egui::Ui, seen: &Seen) {
+        if no_ranks() {
+            return;
         }
-        ui.add_space(GAP - gap);
-        if let Some(p) = open {
-            self.tracker.show(cfg, p);
+        // The season's whole ladder, from the registry, with this player's ranks lit.
+        let ladder = crate::ranks::available_ranks(seen.when.0, seen.when.1, None);
+        if !ladder.is_empty() {
+            let mine: Vec<(&'static str, &str)> = seen.ranks.iter().filter_map(|(queue, rec)| Some((crate::ranks::icon_for_slug(rec["rank"].as_str()?)?, *queue))).collect();
+            let system = crate::ranks::ranking_system(seen.when.0, seen.when.1).map(|era| era.name.to_string());
+            boxed(ui, "Season ladder", system, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(1.0, 2.0);
+                    for rank in ladder {
+                        let Some(meta) = crate::ranks::historical_rank_metadata(rank, seen.when.0, seen.when.1) else { continue };
+                        let Some(icon) = meta.icon else { continue };
+                        let held: Vec<String> = mine.iter().filter(|m| m.0 == icon).map(|m| m.1.to_string()).collect();
+                        let lit = !held.is_empty();
+                        let size = if lit { 42.0 } else { 26.0 };
+                        let (rect, response) = ui.allocate_exact_size(vec2(size, 42.0), Sense::hover());
+                        if let Some(texture) = rank_texture(ui.ctx(), icon, size) {
+                            let at = Rect::from_center_size(rect.center(), vec2(size, size));
+                            ui.painter().image(texture.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if lit { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.4) });
+                        }
+
+                        let whose = if lit { format!("\n{}", held.join(", ")) } else { String::new() };
+                        response.on_hover_text(format!("{}{whose}\n{}", meta.name, meta.system));
+                    }
+                });
+            });
         }
     }
+
+    fn block_daily(&self, ui: &mut egui::Ui, seen: &Seen) {
+        let (config, id) = (seen.config, seen.id);
+        // Today's standing goes in a file on this PC, so the line reaches back further than the
+        // matches stats.cc still lists. Only the season being played is noted.
+        if tracker::current_season(config).as_deref() == Some(seen.season.as_str()) {
+            let rp = seen.ranks.iter().map(|(_, r)| tracker::n(&r["rank_points"])).fold(0.0, f64::max);
+            let t = &seen.totals;
+            let days = tracker::remember(id, tracker::Day { rp, kd: t.kd(), win: t.win_rate(), matches: t.matches });
+            boxed(ui, "Day by day", Some(ts("kept on this PC")), |ui| day_chart(ui, &days));
+        }
+    }
+
+    fn block_names(&self, ui: &mut egui::Ui, seen: &Seen) {
+        let profile = seen.profile;
+        let names: Vec<&Value> = profile["username_history"].as_array().into_iter().flatten().collect();
+        if names.len() > 1 && !tracker::player_of(profile).is_some_and(|p| veil::hidden(&p)) {
+            boxed(ui, "Names", None, |ui| {
+                for h in names.iter().take(8) {
+                    ui.horizontal(|ui| {
+                        ui.label(plain(h["username"].as_str().unwrap_or("?")).size(13.0).color(ink()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(plain(tracker::ago(h["created_at"].as_str().unwrap_or(""))).size(12.0).color(faint()));
+                        });
+                    });
+                }
+            });
+        }
+    }
+}
+
+/// What there is to say about an account beside its name: the rank it has, the highest one it
+/// ever had, and what stats.cc marks it with.
+fn banner_badges(ui: &mut egui::Ui, config: Option<&Value>, profile: &Value, rank: &str, points: f64) {
+    if !rank.is_empty() {
+        let badge = rank_badge(ui, config, rank, 34.0);
+        if !no_ranks() {
+            badge.on_hover_text(tf!("{} RP, this season", num(points)));
+        }
+    }
+    if let Some(high) = highest(config, profile) {
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(rt("Highest").size(12.5).color(muted()));
+        high.badge(ui, 34.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+    }
+    if profile["is_premium"].as_bool() == Some(true) {
+        chip(ui, ts("stats.cc Premium"), gold());
+    }
+    let bans = ["bans", "external_bans"].iter().filter_map(|k| profile[*k].as_array()).map(Vec::len).sum::<usize>();
+    if bans > 0 || profile["is_cheating_banned"].as_bool() == Some(true) {
+        chip(ui, ts("Ban on record"), loss());
+    }
+}
+
+/// A quiet button that stands out from whatever picture is behind it.
+fn over_picture(text: &str) -> egui::Button<'static> {
+    ghost_button(text).fill(pal().card)
+}
+
+/// When they played, how often they were looked at, and how old all of it is, in one line as
+/// far as it fits.
+fn banner_facts(ui: &mut egui::Ui, area: Rect, profile: &Value) {
+    let mut f = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
+    f.set_clip_rect(area.intersect(ui.clip_rect()));
+    f.spacing_mut().item_spacing.x = 6.0;
+    let mut fact = |label: &str, value: String| {
+        let fits = |ui: &egui::Ui| ui.painter().layout_no_wrap(format!("{}  {value}", ts(label)), FontId::proportional(13.0), muted()).size().x + 14.0 <= area.right() - ui.cursor().left();
+        if fits(&f) {
+            f.label(rt(label).size(13.0).color(lerp_color(muted(), ink(), 0.3)));
+            f.label(bold(plain(value)).size(13.0).color(ink()));
+            f.add_space(10.0);
+        }
+    };
+    if let Some(at) = profile["last_played_at"].as_str() {
+        fact("Last played", tracker::ago(at));
+    }
+    if profile["views"].is_number() {
+        fact("Views", num(tracker::n(&profile["views"])));
+    }
+    if let Some(at) = profile["updated_at"].as_str() {
+        fact("Updated", tracker::ago(at));
+    }
+}
+
+/// Every season there has been, the player's own among them, newest first.
+fn seasons_there_were(config: Option<&Value>, played: &[String]) -> Vec<String> {
+    let started = |s: &str| config.and_then(|c| c["seasons"][s]["started_at"].as_str()).unwrap_or("").to_string();
+    let now = crate::health::today();
+    let mut all: Vec<String> = config.and_then(|c| c["seasons"].as_object()).into_iter().flatten().map(|s| s.0.clone()).filter(|s| !started(s).is_empty() && started(s).as_str() <= now.as_str()).collect();
+    all.extend(played.iter().filter(|s| !all.contains(s)).cloned().collect::<Vec<_>>());
+    all.sort_by_key(|s| std::cmp::Reverse(started(s)));
+    all
+}
+
+/// One season in the table: what it was, the highest rank in it and the one it ended on, and
+/// how it went.
+fn season_row(r: &mut Row, config: Option<&Value>, season: &str, t: &tracker::Totals, ranks: &[Option<Held>; 2], playing: bool) {
+    let dim = if t.matches == 0.0 && ranks[0].is_none() { faint() } else { ink() };
+    r.cell(|ui| {
+        ui.add_space(6.0);
+        two_lines(ui, bold(plain(tracker::name(config, "seasons", season))).size(14.0).color(dim), plain(season_code(config, season)).size(12.0).color(faint()));
+    });
+    for (last, held) in [false, true].into_iter().zip(ranks) {
+        r.cell(|ui| match held {
+            Some(held) => {
+                held.badge(ui, 34.0);
+                // The season being played hasn't ended on anything yet.
+                let points = if last && playing { tf!("now {}", num(held.points)) } else { tf!("{} RP", num(held.points)) };
+                two_lines(ui, plain(held.name.as_str()).size(13.5).color(ink()), plain(points).size(12.0).color(muted()));
+            }
+            None => {
+                ui.label(plain("\u{2013}").color(faint()));
+            }
+        });
+    }
+    if t.matches == 0.0 {
+        for _ in 0..7 {
+            r.text("\u{2013}", faint());
+        }
+        return;
+    }
+    r.strong(format!("{:.2}", t.kd()), kd_colour(t.kd()));
+    r.text(num(t.kills), ink());
+    r.text(num(t.deaths), muted());
+    r.strong(format!("{:.0}%", t.win_rate()), rate_colour(t.win_rate()));
+    r.text(num(t.wins), ink());
+    r.text(num(t.losses), muted());
+    r.text(aim(t), ink());
+}
+
+/// The share of kills by a headshot. Seasons whose headshots weren't counted have none, which
+/// isn't the same as never having hit a head.
+fn aim(t: &tracker::Totals) -> String {
+    if t.aimed > 0.0 { format!("{:.0}%", t.headshot_rate()) } else { "\u{2013}".into() }
 }
 
 #[cfg(test)]
@@ -882,45 +940,25 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn m(outcome: &str, delta: i32, points: i32) -> Value {
-        json!({ "player_summary": { "outcome": outcome, "kills": 6, "deaths": 4 }, "ranked_session": { "rank_points_delta": delta, "rank_points": points } })
+    #[test]
+    fn what_is_not_known_is_a_dash_and_not_nought() {
+        crate::lang::set(crate::lang::Lang::English);
+        let said = |told: &Told| cells(told, None).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        let dash = "\u{2013}";
+        // No matches is nought of them, and nothing else can be said.
+        assert_eq!(said(&Told::Known(Went::default())), ["0", dash, dash, dash, dash, dash]);
+        let w = Went { matches: 4.0, won: 3.0, lost: 1.0, kills: 20.0, deaths: 10.0, headshots: None, rp: None, streak: Some(-1.0) };
+        assert_eq!(said(&Told::Known(w)), ["4", "1 lost", dash, "75%", "2.00", "5.0"]);
+        // While it is asked for, it is neither.
+        assert!(said(&Told::Asking).iter().all(|v| v == "\u{2026}"));
+        // Damage has a place of its own once there is any.
+        assert_eq!((cells(&Told::Asking, None).len(), cells(&Told::Asking, Some(98.0)).last().map(|c| c.1.clone())), (6, Some("98".to_string())));
     }
 
     #[test]
-    fn a_stretch_of_matches_adds_up() {
-        // Newest first; the oldest is the match that placed the player.
-        let list = [m("win", 40, 2680), m("cancel", 0, 2640), m("win", 40, 2640), m("abandon", -30, 2600), m("win", 2630, 2630)];
-        let w = Went::of(list.iter());
-        assert_eq!((w.matches, w.won, w.lost, w.rp, w.streak), (5.0, 3.0, 0.0, 50.0, 2.0));
-        let w = Went::of(list[3..].iter());
-        assert_eq!((w.streak, w.rp), (-1.0, -30.0));
-        assert_eq!(Went::of(std::iter::empty()), Went::default());
-    }
-
-    #[test]
-    fn a_stretch_is_whole_days() {
-        // 24 December 2026, a little past noon.
-        let now = 1_798_113_900 + 86_400 / 2;
-        let day = crate::health::day_of(now as u64);
-        let (since, path) = stretch("x", 0, Some("ranked"), now);
-        assert_eq!(since % 86_400, 0);
-        assert_eq!(crate::health::day_of(since as u64 + 6 * 86_400), day);
-        assert!(path.starts_with("/profile/x/summary?end_date=") && path.contains("&playlist=ranked&start_date="), "{path}");
-        // The same question an hour later, so it is asked once.
-        assert_eq!(stretch("x", 0, Some("ranked"), now - now % 86_400), stretch("x", 0, Some("ranked"), now - now % 86_400 + 3600));
-    }
-
-    #[test]
-    fn the_past_24_hours_reach_over_midnight() {
-        assert_eq!(STRETCHES[DAY_BACK], "Past 24 hours");
-        // Twenty past two in the morning: "today" began two hours ago, this stretch a day ago.
-        let now = 1_798_113_900 / 86_400 * 86_400 + 2 * 3600 + 20 * 60;
-        let (since, path) = stretch("x", DAY_BACK, None, now);
-        assert_eq!((now - since, now - stretch("x", 2, None, now).0), (86_400, 2 * 3600 + 20 * 60));
-        let yesterday = crate::health::day_of(now as u64 - 86_400);
-        assert!(path.ends_with(&format!("&start_date={yesterday}T02:00:00Z")), "{path}");
-        // Asked once an hour at most, not every second.
-        assert_eq!(path, stretch("x", DAY_BACK, None, now + 600).1);
-        assert_ne!(path, stretch("x", DAY_BACK, None, now + 3600).1);
+    fn every_season_is_listed_newest_first() {
+        let config = json!({ "seasons": { "old": { "started_at": "2023-03-07T15:00:00Z" }, "new": { "started_at": "2024-03-07T15:00:00Z" }, "next": { "started_at": "2999-01-01T00:00:00Z" } } });
+        assert_eq!(seasons_there_were(Some(&config), &["old".to_string(), "lost".to_string()]), ["new", "old", "lost"]);
+        assert_eq!(seasons_there_were(None, &["old".to_string()]), ["old"]);
     }
 }

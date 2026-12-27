@@ -1,0 +1,1008 @@
+//! Which of the panels over Siege is on screen, decided in one place. The windows ask it on every
+//! look and do nothing on their own, so that two never want the same moment.
+//!
+//! In front of all comes the application overlay, then arranging the panels, then the scoreboard,
+//! then the damage report. What has to make way isn't forgotten: it is back when the way is
+//! clear, unless its time is over by then or the player closed it.
+
+use super::cfg::{Cfg, Hides, Hold};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// How far the match is, as far as anybody can tell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Phase {
+    /// No match is on.
+    #[default]
+    Nothing,
+    /// Operators are chosen.
+    Picks,
+    Prep,
+    Action,
+    /// A round is over, and the next hasn't begun.
+    Between,
+    /// The match is over.
+    Over,
+}
+
+/// What is in front on the screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Front {
+    Game,
+    /// One of the panels itself has the keyboard.
+    Own,
+    #[default]
+    Other,
+}
+
+/// A round, by its match and its number.
+pub type Round = (String, u32);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Open {
+    /// When it comes up, and when it goes by itself.
+    from: Instant,
+    until: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Report {
+    /// The round that ended last.
+    last: Option<Round>,
+    open: Option<Open>,
+    /// The round it was closed for by hand: nothing but the player opens it for that one again.
+    shut: Option<Round>,
+    held: bool,
+    pinned: bool,
+}
+
+#[derive(Default)]
+struct Board {
+    /// The key is down, and the scoreboard is held up by it.
+    down: bool,
+    held: bool,
+    open: bool,
+    /// Up by itself, for so long.
+    until: Option<Instant>,
+    /// Something on it is pinned or pointed at.
+    touched: bool,
+    pinned: bool,
+}
+
+/// What is to be seen right now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Up {
+    pub app: bool,
+    pub editor: bool,
+    pub board: bool,
+    pub report: bool,
+}
+
+/// What a key asks one of the panels to do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ask {
+    BoardOther,
+    BoardCareer,
+    BoardPlay,
+    ReportNext,
+    ReportPage(usize),
+    Earlier,
+    Later,
+    Latest,
+    Pin,
+    Unpin,
+    /// A page of the application overlay, by its place in `cfg::Page`.
+    Page(usize),
+    Search,
+}
+
+/// A page about somebody that a panel asks the application overlay to open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum About {
+    Profile,
+    Matches,
+    Encounters,
+}
+
+/// Whose page that is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Go {
+    pub id: String,
+    pub user: String,
+    pub platform: String,
+    pub name: String,
+    pub about: About,
+}
+
+/// What a key asks of the settings themselves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wish {
+    All,
+    Streamer,
+    Reset,
+}
+
+/// What Escape closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Closed {
+    Editor,
+    BoardPin,
+    Board,
+    ReportPin,
+    Report,
+}
+
+#[derive(Default)]
+pub struct Show {
+    front: Front,
+    minimised: bool,
+    phase: Phase,
+    dead: bool,
+    away: bool,
+    app: bool,
+    /// How often the application overlay was opened, so that it knows a new time from the last.
+    opened: u64,
+    editor: bool,
+    report: Report,
+    board: Board,
+    /// The mouse was asked for by its key: held, or switched on and last used then.
+    touch_held: bool,
+    touch_on: Option<Instant>,
+    /// Goes up when play goes on, so that opened details close.
+    pub calm: u64,
+    asks: Vec<Ask>,
+    go: Option<Go>,
+    wishes: Vec<Wish>,
+    typing: bool,
+    choosing: bool,
+}
+
+impl Show {
+    /// Whether the panels may be there at all.
+    fn allowed(&self, c: &Cfg) -> bool {
+        let front = match self.front {
+            Front::Game | Front::Own => true,
+            Front::Other => !c.general.only_siege && !(c.general.hide_minimised && self.minimised),
+        };
+        c.general.on && !self.away && front
+    }
+
+    pub fn up(&self, c: &Cfg, now: Instant) -> Up {
+        let allowed = self.allowed(c);
+        let app = allowed && c.app.on && self.app;
+        let editor = !app && self.editor;
+        let small = allowed && !app && !editor && !(c.general.hide_menu && self.phase == Phase::Nothing) && (c.general.spectating || !self.dead);
+        let b = &self.board;
+        let asked = b.held || b.open || b.until.is_some_and(|u| u > now) || (b.pinned || b.touched) && c.board.keep_touched;
+        let board = small && c.board.on && asked && !(c.board.hide_action && self.phase == Phase::Action);
+        // With the application overlay open the report may stay beside it, if it was told to.
+        let beside = small || allowed && app && !c.report.hide_for_app && !(c.general.hide_menu && self.phase == Phase::Nothing);
+        let open = self.report.open.is_some_and(|o| o.from <= now && o.until.is_none_or(|u| u > now));
+        let report = beside && c.report.on && open && !(board && c.report.hide_for_board);
+        Up { app, editor, board, report }
+    }
+
+    // ---- the match ----
+
+    /// A round is over and its report is there, or a better one of the same round. Says whether
+    /// it comes up for it: once for every round.
+    pub fn round_over(&mut self, c: &Cfg, round: Round, now: Instant) -> bool {
+        if self.report.last.as_ref() == Some(&round) {
+            return false;
+        }
+        self.report.last = Some(round);
+        if c.report.at_end && c.report.on && (self.phase != Phase::Over || c.report.after_match) {
+            self.open_report(c, now, false);
+            return true;
+        }
+        false
+    }
+
+    fn open_report(&mut self, c: &Cfg, now: Instant, by_hand: bool) {
+        let from = if by_hand { now } else { now + Duration::from_secs_f32(c.report.delay) };
+        let until = (c.report.timer && !by_hand).then(|| from + Duration::from_secs_f32(c.report.stay));
+        self.report.open = Some(Open { from, until });
+    }
+
+    fn board_for_a_while(&mut self, c: &Cfg, wanted: bool, now: Instant) {
+        if wanted && c.board.on {
+            self.board.until = Some(now + Duration::from_secs_f32(c.board.stay));
+        }
+    }
+
+    pub fn set_phase(&mut self, c: &Cfg, phase: Phase, now: Instant) {
+        if self.phase == phase {
+            return;
+        }
+        self.phase = phase;
+        let gone = match c.report.hides {
+            Hides::Picks => matches!(phase, Phase::Picks | Phase::Prep | Phase::Action),
+            Hides::Prep => matches!(phase, Phase::Prep | Phase::Action),
+            Hides::Action => phase == Phase::Action,
+            Hides::Never => false,
+        };
+        if gone || (phase == Phase::Over && !c.report.after_match) {
+            self.report.open = None;
+        }
+        match phase {
+            Phase::Picks => self.board_for_a_while(c, c.board.in_picks, now),
+            Phase::Prep => self.board_for_a_while(c, c.board.in_prep, now),
+            Phase::Action => {
+                self.board.until = None;
+                if c.app.action {
+                    self.app = false;
+                }
+                if c.touch.close_play {
+                    (self.board.pinned, self.report.pinned) = (false, false);
+                    self.calm += 1;
+                }
+            }
+            Phase::Between => self.board_for_a_while(c, c.board.at_end, now),
+            Phase::Over => self.board_for_a_while(c, c.board.at_match_end, now),
+            Phase::Nothing => {}
+        }
+        if phase != Phase::Between {
+            self.dead = false;
+        }
+    }
+
+    pub fn set_dead(&mut self, c: &Cfg, dead: bool, now: Instant) {
+        if std::mem::replace(&mut self.dead, dead) == dead || !dead {
+            return;
+        }
+        self.board_for_a_while(c, c.board.after_death, now);
+        if c.report.after_death && c.report.on && self.report.last.is_some() && self.report.shut != self.report.last && self.report.open.is_none() {
+            self.open_report(c, now, false);
+        }
+    }
+
+    /// Another match: nothing of the one before is shown for it.
+    pub fn new_match(&mut self) {
+        (self.report.last, self.report.shut, self.report.open, self.dead) = (None, None, None, false);
+        (self.report.pinned, self.board.pinned) = (false, false);
+    }
+
+    /// The game is gone.
+    pub fn game_over(&mut self) {
+        let (calm, app, editor) = (self.calm + 1, self.app, self.editor);
+        *self = Show { calm, app: app && self.front == Front::Own, editor, typing: self.typing, front: self.front, ..Default::default() };
+    }
+
+    // ---- what is in front ----
+
+    pub fn set_front(&mut self, c: &Cfg, front: Front, minimised: bool) {
+        self.minimised = minimised;
+        if std::mem::replace(&mut self.front, front) == front {
+            return;
+        }
+        if front == Front::Other && c.general.only_siege {
+            // A key held while the game went away is never let go of as far as we can tell.
+            (self.board.held, self.report.held, self.touch_held, self.touch_on) = (false, false, false, None);
+            (self.board.touched, self.board.until) = (false, None);
+            if c.app.unfocused {
+                self.app = false;
+            }
+            if !c.general.restore {
+                (self.board.open, self.board.pinned, self.report.open, self.report.pinned) = (false, false, None, false);
+            }
+        }
+    }
+
+    // ---- the keys ----
+
+    pub fn board_key(&mut self, c: &Cfg, down: bool, now: Instant) {
+        let was = std::mem::replace(&mut self.board.down, down);
+        match c.keys.board_way {
+            Hold::Hold => {
+                if down && !was {
+                    self.over_report(c, now);
+                }
+                self.board.held = down;
+                if !down && was && !c.board.keep_touched {
+                    self.board.pinned = false;
+                }
+            }
+            Hold::Toggle => {
+                if down && !was {
+                    let up = self.up(c, now).board;
+                    (self.board.open, self.board.until, self.board.pinned, self.board.touched) = (!up, None, false, false);
+                    if !up {
+                        self.over_report(c, now);
+                    }
+                }
+                self.board.held = false;
+            }
+        }
+    }
+
+    /// The scoreboard comes up over the report. Without a way back the report is over with.
+    fn over_report(&mut self, c: &Cfg, now: Instant) {
+        if c.report.hide_for_board && !c.report.back_after_board && self.up(c, now).report {
+            self.report.open = None;
+        }
+    }
+
+    pub fn report_key(&mut self, c: &Cfg, down: bool, pressed: bool, now: Instant) {
+        if c.keys.report_way == Hold::Hold {
+            if down && !self.report.held {
+                self.open_report(c, now, true);
+            } else if !down && self.report.held {
+                self.report.open = None;
+            }
+            self.report.held = down;
+        } else if pressed {
+            if self.up(c, now).report { self.close_report() } else { self.open_report(c, now, true) }
+        }
+    }
+
+    /// Closed by hand: it stays closed for this round.
+    pub fn close_report(&mut self) {
+        (self.report.shut, self.report.open, self.report.pinned) = (self.report.last.clone(), None, false);
+    }
+
+    pub fn app_key(&mut self, c: &Cfg, down: bool, pressed: bool, freed: bool, now: Instant) {
+        if c.keys.app_way == Hold::Hold {
+            if pressed || freed {
+                self.set_app(c, down, now);
+            }
+        } else if pressed {
+            self.set_app(c, !self.app, now);
+        }
+    }
+
+    pub fn set_app(&mut self, c: &Cfg, open: bool, now: Instant) {
+        if open && !(c.app.on && c.general.on) || self.app == open {
+            return;
+        }
+        if open && c.report.hide_for_app && !c.report.back_after_app && self.up(c, now).report {
+            self.report.open = None;
+        }
+        // A key held as it opened isn't seen being let go of.
+        (self.board.held, self.board.until, self.board.touched) = (false, None, false);
+        (self.app, self.touch_on) = (open, None);
+        if open {
+            (self.away, self.editor) = (false, false);
+            self.opened += 1;
+        }
+    }
+
+    /// Whether the application overlay is open. It isn't any more once it, or everything, was
+    /// turned off or away.
+    fn app_stays(&mut self, c: &Cfg) -> bool {
+        self.app &= c.app.on && c.general.on && !self.away;
+        self.app
+    }
+
+    /// Escape, while the mouse can reach the panels: the innermost thing that is open closes.
+    pub fn escape(&mut self, c: &Cfg, now: Instant) -> Option<Closed> {
+        let up = self.up(c, now);
+        let closed = match () {
+            _ if up.app => return None,
+            _ if up.editor => Closed::Editor,
+            _ if up.board && self.board.pinned => Closed::BoardPin,
+            _ if up.board && c.board.esc && !self.board.held => Closed::Board,
+            _ if up.report && self.report.pinned => Closed::ReportPin,
+            _ if up.report => Closed::Report,
+            _ => return None,
+        };
+        match closed {
+            Closed::Editor => self.editor = false,
+            Closed::BoardPin => (self.board.pinned, self.calm) = (false, self.calm + 1),
+            Closed::Board => (self.board.open, self.board.until, self.board.touched) = (false, None, false),
+            Closed::ReportPin => (self.report.pinned, self.calm) = (false, self.calm + 1),
+            Closed::Report => self.close_report(),
+        }
+        Some(closed)
+    }
+}
+
+// ---- the one there is ----
+
+static SHOW: Mutex<Option<Show>> = Mutex::new(None);
+
+fn lock() -> MutexGuard<'static, Option<Show>> {
+    SHOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn with<T>(f: impl FnOnce(&mut Show) -> T) -> T {
+    f(lock().get_or_insert_with(Show::default))
+}
+
+pub fn up() -> Up {
+    let c = super::now();
+    with(|s| s.up(&c, Instant::now()))
+}
+
+/// Whether anything may move right now.
+pub fn moves(c: &Cfg) -> bool {
+    c.moves() && !(c.speed.still && phase() == Phase::Action)
+}
+
+pub fn phase() -> Phase {
+    with(|s| s.phase)
+}
+
+pub fn set_phase(phase: Phase) {
+    let c = super::now();
+    with(|s| s.set_phase(&c, phase, Instant::now()));
+}
+
+pub fn set_dead(dead: bool) {
+    let c = super::now();
+    with(|s| s.set_dead(&c, dead, Instant::now()));
+}
+
+pub fn new_match() {
+    with(Show::new_match);
+}
+
+pub fn game_over() {
+    with(Show::game_over);
+}
+
+/// A round is over: its report comes up, once. Told again of the same round it does nothing.
+pub fn round_over(id: &str, number: u32) -> bool {
+    let c = super::now();
+    with(|s| s.round_over(&c, (id.to_string(), number), Instant::now()))
+}
+
+pub fn close_report() {
+    with(Show::close_report);
+}
+
+/// Opens the report for the player: from the scoreboard, say.
+pub fn open_report() {
+    let c = super::now();
+    with(|s| {
+        close(s);
+        s.open_report(&c, Instant::now(), true);
+    });
+    fn close(s: &mut Show) {
+        (s.board.open, s.board.until, s.board.pinned, s.board.touched) = (false, None, false, false);
+    }
+}
+
+pub fn app_open() -> bool {
+    with(|s| s.app)
+}
+
+/// The same for its window, which closes it when it was turned off meanwhile.
+pub fn app_stays(c: &Cfg) -> bool {
+    with(|s| s.app_stays(c))
+}
+
+/// How often it was opened.
+pub fn app_opened() -> u64 {
+    with(|s| s.opened)
+}
+
+pub fn set_app(open: bool) {
+    let c = super::now();
+    with(|s| s.set_app(&c, open, Instant::now()));
+}
+
+pub fn set_editing(on: bool) {
+    with(|s| (s.editor, s.app) = (on, s.app && !on));
+}
+
+/// The time a report has left stands still for so long: the pointer is on it, or a fight of it
+/// is pinned.
+pub fn hold_report(by: Duration) {
+    with(|s| {
+        if let Some(u) = s.report.open.as_mut().and_then(|o| o.until.as_mut()) {
+            *u += by;
+        }
+    });
+}
+
+pub fn report_pinned(on: bool) {
+    with(|s| s.report.pinned = on);
+}
+
+/// The scoreboard stays while something on it is pinned; while the pointer is only on it, for as
+/// long as it is.
+pub fn board_held(pinned: bool, touched: bool) {
+    with(|s| {
+        let there = s.board.held || s.board.open || s.board.until.is_some() || s.board.pinned || s.board.touched;
+        (s.board.pinned, s.board.touched) = (pinned && there, touched && there);
+    });
+}
+
+pub fn calm() -> u64 {
+    with(|s| s.calm)
+}
+
+/// Somebody is writing in a field of the application overlay: only the key that closes it still
+/// counts, and only if it is none that writes. While a key is being chosen there, none does.
+pub fn set_typing(writes: bool, chooses: bool) {
+    with(|s| (s.typing, s.choosing) = (writes, chooses));
+}
+
+/// Takes what the keys asked of a panel.
+pub fn asks(mine: impl Fn(&Ask) -> bool) -> Vec<Ask> {
+    with(|s| {
+        let (take, stay) = s.asks.drain(..).partition(|a| mine(a));
+        s.asks = stay;
+        take
+    })
+}
+
+/// Opens the application overlay on a page about somebody.
+pub fn go(to: Go) {
+    let c = super::now();
+    with(|s| {
+        s.go = Some(to);
+        s.set_app(&c, true, Instant::now());
+    });
+}
+
+/// Takes what the overlay is to open.
+pub fn went() -> Option<Go> {
+    with(|s| s.go.take())
+}
+
+pub fn wished() -> bool {
+    with(|s| !s.wishes.is_empty())
+}
+
+pub fn wishes() -> Vec<Wish> {
+    with(|s| std::mem::take(&mut s.wishes))
+}
+
+/// Whether the mouse was asked for by its key.
+pub fn touch_asked() -> bool {
+    with(|s| s.touch_held || s.touch_on.is_some())
+}
+
+/// The mouse was used on a panel.
+pub fn touched() {
+    with(|s| {
+        if let Some(t) = &mut s.touch_on {
+            *t = Instant::now();
+        }
+    });
+}
+
+pub(super) struct Pressed {
+    pub down: bool,
+    pub now: bool,
+    pub freed: bool,
+}
+
+/// What the keys do, one after the other. `keys::poll` says which are down.
+pub(super) fn keys(c: &Cfg, now: Instant, quiet: bool, of: impl Fn(super::keys::Does) -> Pressed) {
+    use super::cfg::Reach;
+    use super::keys::Does;
+    with(|s| {
+        let up = |s: &Show| s.up(c, now);
+        // In the application overlay only its own keys count, and none while somebody writes.
+        let outer = quiet;
+        // Its window may have gone without a word on what was being written in it.
+        let (typing, choosing) = (s.app && s.typing, s.app && s.choosing);
+        let quiet = quiet || typing || choosing;
+        let hit = |d: Does| !quiet && of(d).now;
+        let there = matches!(s.front, Front::Game | Front::Own) || !c.general.only_siege;
+        if !there {
+            return;
+        }
+        let app = of(Does::App);
+        let writes = c.keys.app.as_ref().is_none_or(|k| k.mods.is_empty() && !matches!(k.input, crate::scripts::HotInput::Key(0x70..=0x87)));
+        let still = outer || choosing || typing && writes;
+        s.app_key(c, app.down && !still, app.now && !still, app.freed, now);
+        if s.app {
+            s.board.held = false;
+        } else {
+            s.board_key(c, of(Does::Board).down && !quiet, now);
+            let report = of(Does::Report);
+            s.report_key(c, report.down && !quiet, report.now && !quiet, now);
+        }
+        if hit(Does::Away) {
+            s.away = !s.away;
+        }
+        for (key, wish) in [(Does::All, Wish::All), (Does::Streamer, Wish::Streamer), (Does::Reset, Wish::Reset)] {
+            if hit(key) {
+                s.wishes.push(wish);
+            }
+        }
+        if hit(Does::Editor) {
+            (s.editor, s.app) = (!s.editor, false);
+        }
+        let touch = of(Does::Touch);
+        s.touch_held = c.touch.reach == Reach::Held && touch.down && !quiet;
+        if c.touch.reach == Reach::Toggled {
+            if touch.now && !quiet {
+                s.touch_on = if s.touch_on.is_some() { None } else { Some(now) };
+            }
+            if c.touch.idle > 0.0 && s.touch_on.is_some_and(|t| now.duration_since(t).as_secs_f32() > c.touch.idle) {
+                s.touch_on = None;
+            }
+        } else {
+            s.touch_on = None;
+        }
+        let seen = up(s);
+        for (key, ask, there) in [
+            (Does::Tab, Ask::BoardOther, seen.board),
+            (Does::Career, Ask::BoardCareer, true),
+            (Does::Play, Ask::BoardPlay, true),
+            (Does::View, Ask::ReportNext, seen.report),
+            (Does::Fights, Ask::ReportPage(0), true),
+            (Does::Lobby, Ask::ReportPage(1), true),
+            (Does::Round, Ask::ReportPage(2), true),
+            (Does::Earlier, Ask::Earlier, seen.report),
+            (Does::Later, Ask::Later, seen.report),
+            (Does::Latest, Ask::Latest, seen.report),
+            (Does::Pin, Ask::Pin, seen.report),
+            (Does::Unpin, Ask::Unpin, seen.report),
+            (Does::Home, Ask::Page(0), true),
+            (Does::Boards, Ask::Page(1), true),
+            (Does::Mine, Ask::Page(2), true),
+            (Does::Live, Ask::Page(3), true),
+            (Does::Settings, Ask::Page(4), true),
+            (Does::Search, Ask::Search, true),
+        ] {
+            if !hit(key) || !there {
+                continue;
+            }
+            // A key for one page of a panel opens the panel on it.
+            match ask {
+                Ask::Page(_) | Ask::Search => s.set_app(c, true, now),
+                Ask::ReportPage(_) if !s.app && !seen.report => s.open_report(c, now, true),
+                Ask::BoardCareer | Ask::BoardPlay if !s.app && !seen.board => (s.board.open, s.board.until) = (true, None),
+                _ => {}
+            }
+            s.asks.push(ask);
+            // Asked over and over of a panel that isn't there to do it.
+            let over = s.asks.len().saturating_sub(16);
+            s.asks.drain(..over);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::cfg::View;
+    use super::*;
+
+    struct Game {
+        s: Show,
+        c: Cfg,
+        now: Instant,
+    }
+
+    impl Game {
+        fn new() -> Self {
+            let mut g = Game { s: Show::default(), c: Cfg::default(), now: Instant::now() };
+            g.s.set_front(&g.c, Front::Game, false);
+            g
+        }
+        fn up(&self) -> Up {
+            self.s.up(&self.c, self.now)
+        }
+        fn later(&mut self, s: f32) {
+            self.now += Duration::from_secs_f32(s);
+        }
+        fn phase(&mut self, p: Phase) {
+            self.s.set_phase(&self.c, p, self.now);
+        }
+        fn ends(&mut self, n: u32) -> bool {
+            self.phase(Phase::Between);
+            self.s.round_over(&self.c, ("a".into(), n), self.now)
+        }
+        fn tab(&mut self, down: bool) {
+            self.s.board_key(&self.c, down, self.now);
+        }
+        fn alt_n(&mut self) {
+            self.s.report_key(&self.c, true, true, self.now);
+            self.s.report_key(&self.c, false, false, self.now);
+        }
+        fn f2(&mut self) {
+            self.s.app_key(&self.c, true, true, false, self.now);
+            self.s.set_front(&self.c, if self.s.app { Front::Own } else { Front::Game }, false);
+            self.s.app_key(&self.c, false, false, true, self.now);
+        }
+    }
+
+    #[test]
+    fn turning_the_overlay_off_closes_it_for_good() {
+        for how in 0..3 {
+            let mut g = Game::new();
+            g.f2();
+            assert!(g.s.app_stays(&g.c) && g.up().app);
+            match how {
+                0 => g.c.app.on = false,
+                1 => g.c.general.on = false,
+                _ => g.s.away = true,
+            }
+            assert!(!g.s.app_stays(&g.c) && !g.s.app);
+            // The other two are there again, and it doesn't come back by itself.
+            (g.c.app.on, g.c.general.on, g.s.away) = (true, true, false);
+            g.s.set_front(&g.c, Front::Game, false);
+            g.tab(true);
+            assert!(g.up().board && !g.up().app);
+        }
+    }
+
+    #[test]
+    fn what_was_being_written_as_it_closed_stops_no_key() {
+        let mut g = Game::new();
+        g.f2();
+        let opened = g.s.opened;
+        g.s.typing = true;
+        g.f2();
+        with(|s| *s = std::mem::take(&mut g.s));
+        let board = |d: super::super::keys::Does| Pressed { down: d == super::super::keys::Does::Board, now: d == super::super::keys::Does::Board, freed: false };
+        keys(&g.c, g.now, false, board);
+        g.s = with(std::mem::take);
+        assert!(g.up().board);
+        g.tab(false);
+        g.f2();
+        assert_eq!(g.s.opened, opened + 1);
+    }
+
+    #[test]
+    fn a_report_closed_by_hand_stays_closed_when_you_die() {
+        let mut g = Game::new();
+        g.c.report.after_death = true;
+        g.ends(3);
+        g.s.close_report();
+        g.phase(Phase::Action);
+        g.s.set_dead(&g.c, true, g.now);
+        g.later(5.0);
+        assert!(!g.up().report);
+        // The next round's is another one.
+        g.ends(4);
+        g.phase(Phase::Action);
+        assert!(!g.up().report);
+        g.s.set_dead(&g.c, true, g.now);
+        g.later(5.0);
+        assert!(g.up().report);
+    }
+
+    #[test]
+    fn a_round_that_ends_brings_up_one_report() {
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        assert_eq!(g.up(), Up::default());
+        assert!(g.ends(3) && g.up().report);
+        // Told of it again, it isn't another one, and figures that come late don't open it either.
+        assert!(!g.ends(3));
+        g.alt_n();
+        assert!(!g.up().report);
+        assert!(!g.ends(3) && !g.up().report);
+        // It stays until the next round begins, however long that takes.
+        g.alt_n();
+        g.later(300.0);
+        g.phase(Phase::Picks);
+        assert!(g.up().report);
+        g.phase(Phase::Prep);
+        assert!(!g.up().report);
+        g.phase(Phase::Action);
+        assert!(g.ends(4) && g.up().report);
+    }
+
+    #[test]
+    fn it_can_have_a_time_of_its_own() {
+        let mut g = Game::new();
+        (g.c.report.timer, g.c.report.stay, g.c.report.delay) = (true, 10.0, 2.0);
+        g.ends(0);
+        assert!(!g.up().report);
+        g.later(2.1);
+        assert!(g.up().report);
+        g.later(10.0);
+        assert!(!g.up().report);
+        // Opened by hand it stays.
+        g.alt_n();
+        g.later(500.0);
+        assert!(g.up().report);
+        (g.c.report.hides, g.c.report.at_end) = (Hides::Never, false);
+        for p in [Phase::Picks, Phase::Prep, Phase::Action] {
+            g.phase(p);
+        }
+        assert!(g.up().report);
+        g.s.close_report();
+        assert!(!g.ends(1) && !g.up().report);
+    }
+
+    #[test]
+    fn the_scoreboard_goes_with_its_key_and_the_report_comes_back() {
+        let mut g = Game::new();
+        g.ends(0);
+        g.tab(true);
+        // Held down, the key repeats itself.
+        for _ in 0..5 {
+            g.tab(true);
+        }
+        assert_eq!(g.up(), Up { board: true, ..Default::default() });
+        g.tab(false);
+        assert_eq!(g.up(), Up { report: true, ..Default::default() });
+        // One that ran out meanwhile doesn't.
+        g.tab(true);
+        g.phase(Phase::Prep);
+        g.tab(false);
+        assert_eq!(g.up(), Up::default());
+        // Both, if that is wanted; and gone for good, if that is.
+        g.ends(1);
+        g.c.report.hide_for_board = false;
+        g.tab(true);
+        assert!(g.up().board && g.up().report);
+        g.tab(false);
+        (g.c.report.hide_for_board, g.c.report.back_after_board) = (true, false);
+        g.tab(true);
+        g.tab(false);
+        assert_eq!(g.up(), Up::default());
+    }
+
+    #[test]
+    fn the_application_comes_before_everything() {
+        let mut g = Game::new();
+        g.ends(0);
+        g.tab(true);
+        g.f2();
+        assert_eq!(g.up(), Up { app: true, ..Default::default() });
+        // The next round ends meanwhile: nothing closes it.
+        g.phase(Phase::Prep);
+        g.phase(Phase::Action);
+        assert!(g.ends(1));
+        assert_eq!(g.up(), Up { app: true, ..Default::default() });
+        // Closed, the report is there, and not a scoreboard whose key was let go of.
+        g.f2();
+        assert_eq!(g.up(), Up { report: true, ..Default::default() });
+        // One that was closed by hand stays closed.
+        g.alt_n();
+        g.f2();
+        g.f2();
+        assert_eq!(g.up(), Up::default());
+        // And one whose round is long over isn't brought back.
+        g.phase(Phase::Action);
+        g.ends(2);
+        g.f2();
+        g.phase(Phase::Prep);
+        g.f2();
+        assert_eq!(g.up(), Up::default());
+    }
+
+    #[test]
+    fn nothing_is_stuck_when_the_game_goes_away() {
+        let mut g = Game::new();
+        g.ends(0);
+        g.tab(true);
+        // Alt and Tab: the game is gone before the key is let go of.
+        g.s.set_front(&g.c, Front::Other, false);
+        assert_eq!(g.up(), Up::default());
+        g.s.set_front(&g.c, Front::Game, false);
+        assert_eq!(g.up(), Up { report: true, ..Default::default() });
+        g.f2();
+        assert!(g.up().app);
+        g.s.set_front(&g.c, Front::Other, false);
+        g.s.set_front(&g.c, Front::Game, false);
+        assert_eq!(g.up(), Up { report: true, ..Default::default() });
+        g.c.general.restore = false;
+        g.s.set_front(&g.c, Front::Other, false);
+        g.s.set_front(&g.c, Front::Game, false);
+        assert_eq!(g.up(), Up::default());
+        // The game closed with everything open.
+        g.ends(1);
+        g.tab(true);
+        g.s.game_over();
+        assert_eq!(g.up(), Up::default());
+        // Over any window, if that is asked for; not while the game is put away.
+        g.c.general.only_siege = false;
+        g.s.set_front(&g.c, Front::Other, false);
+        g.tab(true);
+        assert!(g.up().board);
+        g.s.set_front(&g.c, Front::Other, true);
+        assert!(!g.up().board);
+    }
+
+    #[test]
+    fn toggled_it_opens_and_closes() {
+        let mut g = Game::new();
+        g.c.keys.board_way = Hold::Toggle;
+        for up in [true, false, true] {
+            g.tab(true);
+            g.tab(true);
+            g.tab(false);
+            assert_eq!(g.up().board, up);
+        }
+        g.c.keys.report_way = Hold::Hold;
+        g.tab(true);
+        g.tab(false);
+        g.s.report_key(&g.c, true, true, g.now);
+        assert!(g.up().report);
+        g.s.report_key(&g.c, false, false, g.now);
+        assert!(!g.up().report);
+        g.c.keys.app_way = Hold::Hold;
+        g.s.app_key(&g.c, true, true, false, g.now);
+        assert!(g.up().app);
+        g.s.app_key(&g.c, false, false, true, g.now);
+        assert!(!g.up().app);
+    }
+
+    #[test]
+    fn the_scoreboard_can_come_up_by_itself() {
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        g.ends(0);
+        assert!(!g.up().board);
+        (g.c.board.at_end, g.c.board.after_death, g.c.board.stay) = (true, true, 5.0);
+        g.phase(Phase::Action);
+        g.s.set_dead(&g.c, true, g.now);
+        assert!(g.up().board);
+        g.later(6.0);
+        assert!(!g.up().board);
+        g.ends(1);
+        assert!(g.up().board);
+        g.phase(Phase::Action);
+        assert!(!g.up().board);
+        // Never during the action phase, and not while watching others.
+        g.c.board.hide_action = true;
+        g.tab(true);
+        assert!(!g.up().board);
+        (g.c.board.hide_action, g.c.general.spectating) = (false, false);
+        assert!(g.up().board);
+        g.s.set_dead(&g.c, true, g.now);
+        assert!(!g.up().board);
+    }
+
+    #[test]
+    fn after_a_death_the_rounds_before_can_be_looked_at() {
+        let mut g = Game::new();
+        g.c.report.after_death = true;
+        g.phase(Phase::Action);
+        g.s.set_dead(&g.c, true, g.now);
+        // Of the first round nothing is known yet.
+        assert!(!g.up().report);
+        g.ends(0);
+        g.phase(Phase::Action);
+        g.s.set_dead(&g.c, true, g.now);
+        assert!(g.up().report);
+    }
+
+    #[test]
+    fn escape_closes_the_innermost_first() {
+        let mut g = Game::new();
+        g.ends(0);
+        g.s.report.pinned = true;
+        g.s.board.open = true;
+        g.s.board.pinned = true;
+        g.c.report.hide_for_board = false;
+        let mut esc = || g.s.escape(&g.c, g.now);
+        assert_eq!([esc(), esc(), esc(), esc(), esc()], [Some(Closed::BoardPin), Some(Closed::Board), Some(Closed::ReportPin), Some(Closed::Report), None]);
+        // While its key holds it, Escape doesn't close the scoreboard.
+        g.tab(true);
+        assert_eq!(g.s.escape(&g.c, g.now), None);
+        // Pinned, it stays when the key is let go of.
+        g.s.board.pinned = true;
+        g.tab(false);
+        assert!(g.up().board);
+        g.phase(Phase::Action);
+        assert!(!g.up().board);
+    }
+
+    #[test]
+    fn what_is_turned_off_stays_off() {
+        for off in [(|c: &mut Cfg| c.general.on = false) as fn(&mut Cfg), |c| (c.board.on, c.report.on, c.app.on) = (false, false, false)] {
+            let mut g = Game::new();
+            off(&mut g.c);
+            g.ends(0);
+            g.tab(true);
+            assert_eq!(g.up(), Up::default());
+            g.s.set_app(&g.c, true, g.now);
+            assert_eq!(g.up(), Up::default());
+        }
+        // One of them alone doesn't take the others with it.
+        let mut g = Game::new();
+        g.c.board.on = false;
+        g.ends(0);
+        g.tab(true);
+        assert_eq!(g.up(), Up { report: true, ..Default::default() });
+        assert_eq!(g.c.report.view, View::Fights);
+        // Hidden outside of matches.
+        let mut g = Game::new();
+        g.c.general.hide_menu = true;
+        g.tab(true);
+        assert!(!g.up().board);
+        g.phase(Phase::Picks);
+        assert!(g.up().board);
+    }
+}

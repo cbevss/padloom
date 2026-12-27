@@ -12,7 +12,7 @@ pub const LOGO: Pos2 = Pos2::new(32.0, 22.0);
 pub const LOGO_SIZE: f32 = 24.0;
 const BTN_W: f32 = 46.0;
 /// Padloom's Discord server.
-const SERVER: &str = "https://discord.gg/cbevs";
+pub(super) const SERVER: &str = "https://discord.gg/cbevs";
 const EDGE: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,7 +23,7 @@ enum WinBtn {
 }
 
 /// A small beetle, for reporting a bug.
-fn beetle(p: &egui::Painter, c: Pos2, colour: Color32) {
+pub(super) fn beetle(p: &egui::Painter, c: Pos2, colour: Color32) {
     let leg = Stroke::new(1.4_f32, colour);
     for side in [-1.0_f32, 1.0] {
         p.line_segment([c + vec2(2.0 * side, -5.0), c + vec2(4.0 * side, -7.5)], leg);
@@ -38,7 +38,7 @@ fn beetle(p: &egui::Painter, c: Pos2, colour: Color32) {
 
 impl App {
     /// What is going on in Padloom, for a bug report: nothing personal, and the person sees it before it is sent.
-    fn around(&self) -> Vec<String> {
+    pub(super) fn around(&self) -> Vec<String> {
         let (status, cfg) = (self.shared.status.lock().unwrap_or_else(|e| e.into_inner()), self.shared.config.lock().unwrap_or_else(|e| e.into_inner()));
         let mut out = vec![format!("Page open: {:?}", self.page), format!("Language: {}", crate::lang::now().name())];
         out.extend(status.pads.iter().map(|p| format!("Controller: {} ({:?})", p.name.chars().filter(|c| !c.is_control()).take(60).collect::<String>(), p.kind)));

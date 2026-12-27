@@ -1,0 +1,606 @@
+use super::known::{Met, career, note_match, playlist_of, squads};
+use super::live::Table;
+use super::*;
+use serde_json::{Value, json};
+
+fn id(n: u64) -> String {
+    format!("{n:08}-0000-4000-8000-000000000000")
+}
+
+/// A match just begun, two against two: you (1) and Birch (2), Rook1 (3) and Pawn2 (4).
+fn table() -> Table {
+    let mut t = Table::default();
+    let role = |i: usize, team: usize| [["attacker", "defender"], ["defender", "attacker"], ["invalid"; 2]][(i / 3).min(2)][team];
+    let round = |i: usize| json!({"index": i, "segmentSize": if i < 6 { 3 } else { 1 }, "team0": {"role": role(i, 0), "state": 0}, "team1": {"role": role(i, 1), "state": 0}});
+    t.take("match_started", &json!({"matchId": "made-up", "gameMode": "BOMB", "gameType": {"value": "RANKED FLEX"}, "map": {"name": {"value": ""}}, "currentRoundIndex": 0, "rounds": (0..9).map(round).collect::<Vec<_>>()}));
+    t.take("map_changed", &json!({"map": {"name": {"value": "CLUB HOUSE"}}}));
+    for (n, name, team) in [(1, "Nordwind", 1), (2, "Birch", 1), (3, "Rook1", 0), (4, "Pawn2", 0)] {
+        joins(&mut t, n, n, name, team);
+    }
+    t
+}
+
+fn joins(t: &mut Table, key: u64, who: u64, name: &str, team: u64) {
+    t.take("player_joined", &json!({"playerId": key, "username": name, "profileId": id(who), "isLocalPlayer": who == 1, "isPrivacyUsername": who == 4, "side": if team == 0 { "attacker" } else { "defender" }, "team": team, "pingId": if team == 1 { who } else { 0 },
+        "matchStats": {"kills": 0, "deaths": 0, "assists": 0, "score": 0}, "lifeState": "dead", "ping": 20 + who}));
+}
+
+fn phase(t: &mut Table, p: &str) {
+    t.take("phase_changed", &json!({"phase": p}));
+}
+
+fn stats(t: &mut Table, key: u64, [score, kills, deaths, assists]: [u32; 4]) {
+    t.take("player_stats_changed", &json!({"playerId": key, "matchStats": {"kills": kills, "deaths": deaths, "assists": assists, "score": score}}));
+}
+
+fn dies(t: &mut Table, of: u64, by: u64) {
+    t.take("player_died", &json!({"playerId": of, "instigatorPlayerId": by}));
+    t.take("player_life_state_changed", &json!({"playerId": of, "lifeState": "dead"}));
+}
+
+fn bans(t: &mut Table, team: u64, index: u32, side: &str, operator: Option<&str>) {
+    t.take("operator_banned", &json!({"team": team, "index": index, "side": side, "operatorName": {"value": operator}}));
+}
+
+/// How a round went: its number, who won it and who attacked, and the damage done.
+fn ends(t: &mut Table, number: u32, won: usize, attack: usize, hits: &[(u64, u64, u32)]) {
+    let team = |n: usize| json!({"role": if n == attack { "attacker" } else { "defender" }, "state": if n == won { 4 } else { 2 }});
+    let hits: Vec<Value> = hits.iter().map(|(by, of, lost)| json!({"instigatorPlayerId": by, "receiverPlayerId": of, "damageAmount": lost})).collect();
+    let players: Vec<Value> = [(1, "ASH"), (2, "THERMITE"), (3, "SMOKE"), (4, "MUTE")].map(|(n, o)| json!({"playerId": n, "operatorName": {"value": o}, "finalLifeState": "normal"})).into();
+    t.take("round_ended", &json!({"roundData": {"index": number, "team0": team(0), "team1": team(1)}, "players": players, "damageEvents": hits}));
+    phase(t, "results");
+}
+
+#[test]
+fn a_match_is_followed_as_it_is_played() {
+    let mut t = table();
+    phase(&mut t, "intro");
+    t.take("operator_ban_voting_started", &json!({"team": 1, "index": 0, "side": "attacker"}));
+    phase(&mut t, "planning");
+    let now = t.news().unwrap();
+    assert_eq!((now.map.as_str(), now.kind.as_str(), now.mode.as_str(), now.rounds, now.stage), ("Club House", "Ranked Flex", "Bomb", [6, 3], Stage::Planning));
+    assert_eq!(now.bans, [Place { attacker: true, place: 0, by: Some(1), operator: None }]);
+    assert!(t.news().is_none());
+    bans(&mut t, 1, 0, "attacker", Some("ACE"));
+    bans(&mut t, 0, 0, "defender", Some("MIRA"));
+    // A vote nobody won, and one that was taken back.
+    bans(&mut t, 0, 1, "defender", None);
+    bans(&mut t, 0, 2, "defender", Some("DOC"));
+    t.take("operator_ban_cleared", &json!({"team": 0, "index": 2}));
+    // Nobody is dead before the round, whatever is left from the one before.
+    assert!(t.news().unwrap().seats.iter().all(|s| !s.dead));
+    for n in 1..5 {
+        t.take("player_life_state_changed", &json!({"playerId": n, "lifeState": "normal"}));
+    }
+    phase(&mut t, "prep");
+    phase(&mut t, "action");
+    t.take("player_operator_changed", &json!({"playerId": 1, "operatorName": {"value": "ASH"}}));
+    // Birch falls first; then you are alone against two, and win.
+    dies(&mut t, 2, 3);
+    stats(&mut t, 3, [100, 1, 0, 0]);
+    dies(&mut t, 3, 1);
+    t.take("player_kills_changed", &json!({"playerId": 1, "kills": 1}));
+    let now = t.news().unwrap();
+    let seat = |n: &Now, name: &str| n.seats.iter().find(|s| s.name == name).cloned().unwrap();
+    assert_eq!((seat(&now, "Birch").dead, seat(&now, "Nordwind").dead, seat(&now, "Nordwind").sums, seat(&now, "Nordwind").mark), (true, false, [0, 1, 0, 0], 1));
+    // Who Rook1 plays isn't known until the game shows it, and Pawn2's name isn't their own.
+    assert_eq!((seat(&now, "Rook1").operator.as_str(), seat(&now, "Pawn2").hidden, seat(&now, "Rook1").hidden), ("", true, false));
+    dies(&mut t, 4, 1);
+    stats(&mut t, 1, [900, 2, 0, 0]);
+    stats(&mut t, 2, [50, 0, 1, 0]);
+    ends(&mut t, 0, 1, 0, &[(1, 3, 110), (1, 2, 30), (1, 4, 100), (3, 2, 100)]);
+    let past = t.ended();
+    assert_eq!((past.len(), past[0].won, past[0].attack, past[0].live), (1, Some(1), Some(0), true));
+    let line = |n: usize| &past[0].lines[n];
+    // Damage to a team mate doesn't count.
+    assert_eq!((line(0).kills, line(0).dealt, line(0).died, line(0).opened, line(0).clutch), (2, 210, false, false, true));
+    assert_eq!((line(1).died, line(1).fell, line(1).clutch, line(2).opened, line(2).operator.as_str()), (true, true, false, true, "SMOKE"));
+    assert_eq!(past[0].bans, [Ban { attacker: true, operator: "ACE".into(), by: Some(1) }, Ban { attacker: false, operator: "MIRA".into(), by: Some(0) }]);
+    // The next round: its number goes up once, and kills are counted from there.
+    let round = |t: &mut Table| t.news().unwrap().round;
+    assert_eq!(round(&mut t), 0);
+    phase(&mut t, "intro");
+    phase(&mut t, "planning");
+    phase(&mut t, "prep");
+    assert_eq!(round(&mut t), 1);
+    let mut other = Table::default();
+    other.take("match_started", &json!({"matchId": "b", "gameType": {"value": "RANKED SOLO/DUO"}, "rounds": []}));
+    assert_eq!(other.news().unwrap().kind, "Ranked Solo/Duo");
+    // Rook1 comes back under another number.
+    t.take("player_left", &json!({"playerId": 3}));
+    joins(&mut t, 9, 3, "Rook1", 0);
+    stats(&mut t, 1, [1000, 3, 0, 0]);
+    let now = t.news().unwrap();
+    assert_eq!((now.seats.len(), now.seats.iter().filter(|s| s.gone).count()), (4, 0));
+    ends(&mut t, 1, 0, 0, &[]);
+    assert_eq!((t.ended()[0].lines[0].kills, t.news().unwrap().plan[..3].to_vec()), (1, vec![(Some(0), Some(1)), (Some(0), Some(0)), (Some(0), None)]));
+}
+
+fn ban(attacker: bool, operator: &str) -> Ban {
+    Ban { attacker, operator: operator.into(), by: None }
+}
+
+/// A round read off a replay: your team, 1, attacks from the fourth on; and each half has a ban
+/// more every round.
+fn past(match_id: &str, number: u32, won: usize, score: [u32; 2]) -> Past {
+    let line = |n: u64, team: usize| Line { id: id(n), name: format!("P{n}"), team, you: n == 1, operator: "ASH".into(), sums: [100 * n as u32, number + 1, number, 0], kills: 1, dealt: 50 * n as u32, died: n > 2, ..Default::default() };
+    let half = if number < 3 { ["ACE", "BLITZ", "AMARU"] } else { ["IQ", "ZERO", "NOKK"] };
+    let mut bans: Vec<Ban> = half[..(number % 3 + 1) as usize].iter().map(|o| ban(true, o)).collect();
+    bans.push(ban(false, if number < 3 { "MIRA" } else { "DOC" }));
+    Past { id: match_id.into(), number, map: "Villa".into(), kind: "Ranked".into(), mode: "Bomb".into(), rounds: [6, 3], score: Some(score), won: Some(won), attack: Some((number / 3) as usize % 2), lines: vec![line(1, 1), line(2, 1), line(3, 0), line(4, 0)], bans, live: false, ..Default::default() }
+}
+
+fn banned(s: &Sheet) -> [Vec<&str>; 2] {
+    s.bans.as_ref().unwrap().each_ref().map(|side| {
+        side.iter()
+            .map(|b| match b {
+                Out::Banned(o, _) => o.as_str(),
+                Out::Voting => "voting",
+                Out::Unknown => "?",
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn replays_alone_tell_the_match_up_to_the_last_round() {
+    let mut s = Store::default();
+    assert!(s.sheet().is_none());
+    s.take(past("a", 1, 1, [1, 1]), Some(Duration::ZERO));
+    s.take(past("a", 0, 0, [1, 0]), None);
+    let b = s.sheet().unwrap();
+    assert_eq!((b.live, b.over, b.round, b.attack, b.half, b.regular), (false, false, 2, Some(false), 3, 6));
+    // Your team first, whichever number it has, and the best of a team on top.
+    assert_eq!((b.teams[0].score, b.teams[1].score, b.teams[0].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>()), (1, 1, vec!["P2", "P1"]));
+    let you = &b.teams[0].rows[1];
+    assert_eq!((you.you, you.rounds, you.kills, you.dealt, you.lived, you.per_round(you.dealt)), (true, 2, 2, 100, 2, Some(50.0)));
+    assert_eq!(b.slots.iter().map(|s| (s.attack, s.won, s.now)).collect::<Vec<_>>()[..4], [(Some(false), Some(false), false), (Some(false), Some(true), false), (Some(false), None, true), (Some(true), None, false)]);
+    // The bans so far hold, and the one of the round being played isn't known yet.
+    assert_eq!(banned(&b), [vec!["ACE", "BLITZ", "?"], vec!["MIRA", "?"]]);
+    // Once the sides change they are made anew.
+    s.take(past("a", 2, 1, [1, 2]), Some(Duration::ZERO));
+    let b = s.sheet().unwrap();
+    assert_eq!((b.attack, banned(&b)), (Some(true), [vec!["?"], vec!["?"]]));
+    // A match that is won is over: the last round's bans, and no round being played.
+    s.take(past("a", 3, 1, [1, 3]), Some(Duration::ZERO));
+    s.take(past("a", 4, 1, [1, 4]), Some(Duration::ZERO));
+    let b = s.sheet().unwrap();
+    assert_eq!((b.over, b.round, b.attack, banned(&b)[0].clone(), b.slots.iter().any(|s| s.now)), (true, 5, None, vec!["IQ", "ZERO"], false));
+}
+
+#[test]
+fn overtime_brings_back_the_bans_of_the_half_on_the_same_side() {
+    let mut s = Store::default();
+    for (n, won, score) in [(0, 0, [1, 0]), (1, 1, [1, 1]), (2, 1, [1, 2]), (3, 0, [2, 2]), (4, 0, [3, 2]), (5, 1, [3, 3])] {
+        s.take(past("a", n, won, score), Some(Duration::ZERO));
+    }
+    // Before the first of it nobody knows who attacks, but that the bans come back is said.
+    let b = s.sheet().unwrap();
+    assert_eq!((b.over, b.attack, b.same_side, b.slots.len()), (false, None, true, 9));
+    // Then the other team attacks, as in the first half; and after that yours, as in the second.
+    let extra = Past { bans: Vec::new(), attack: Some(0), live: true, ..past("a", 6, 1, [3, 4]) };
+    s.take(extra, Some(Duration::ZERO));
+    let b = s.sheet().unwrap();
+    assert_eq!((b.attack, b.same_side, banned(&b)), (Some(true), false, [vec!["IQ", "ZERO", "NOKK"], vec!["DOC"]]));
+    // Followed live, the sides are known as it begins; what is still said of the bans is old.
+    let mut plan = vec![(Some(0), None); 9];
+    plan[7] = (Some(0), None);
+    let seats = vec![Seat { id: id(1), team: 1, you: true, ..Default::default() }];
+    s.live(Now { id: "a".into(), rounds: [6, 3], plan, round: 7, stage: Stage::Planning, seats, bans: vec![Place { attacker: true, place: 0, by: None, operator: Some("IQ".into()) }], ..Default::default() }, Duration::ZERO);
+    let b = s.sheet().unwrap();
+    assert_eq!((b.attack, b.live, b.round, banned(&b)), (Some(false), true, 8, [vec!["ACE", "BLITZ", "AMARU"], vec!["MIRA"]]));
+}
+
+#[test]
+fn the_bans_stay_when_the_match_is_over() {
+    // The game takes them back at the end; followed live alone, they are those of the last round.
+    let mut s = Store::default();
+    for n in 0..4 {
+        s.take(Past { live: true, score: None, ..past("a", n, 1, [0, 0]) }, Some(Duration::ZERO));
+    }
+    // Everybody has left by then, but only one of them before the last round.
+    let seats = [1, 2, 9].map(|n| Seat { id: id(n), team: 1, you: n == 1, dead: true, gone: true, ..Default::default() }).into();
+    s.live(Now { id: "a".into(), rounds: [6, 3], round: 3, stage: Stage::Over, seats, bans: Vec::new(), ..Default::default() }, Duration::ZERO);
+    let b = s.sheet().unwrap();
+    assert_eq!(b.teams[0].rows.iter().map(|r| (r.dead, r.gone)).collect::<Vec<_>>(), [(false, false), (false, false), (false, true)]);
+    assert_eq!((b.over, b.teams[0].score, banned(&b)), (true, 4, [vec!["IQ"], vec!["DOC"]]));
+}
+
+#[test]
+fn a_match_without_bans_has_none_to_show() {
+    let mut s = Store::default();
+    s.take(Past { bans: Vec::new(), kind: "Quick Match".into(), ..past("q", 0, 1, [0, 1]) }, Some(Duration::ZERO));
+    assert_eq!(s.sheet().unwrap().bans, None);
+}
+
+#[test]
+fn old_matches_dont_come_back() {
+    let mut s = Store::default();
+    let now = |id: &str, round: u32, stage| Now { id: id.into(), round, stage, seats: vec![Seat { you: true, ..Default::default() }], ..Default::default() };
+    // Yesterday's match is what there is until another is heard of.
+    s.take(past("old", 5, 1, [2, 4]), Some(Duration::from_secs(9000)));
+    s.live(now("new", 0, Stage::Playing), Duration::ZERO);
+    assert_eq!(s.id(), Some("new"));
+    for n in 0..3 {
+        s.take(past("old", 5, 1, [2, 4]), Some(Duration::from_secs(9000 + n)));
+    }
+    s.take(past("older", 0, 1, [0, 1]), Some(Duration::from_secs(90_000)));
+    s.take(past("older", 0, 1, [0, 1]), None);
+    assert_eq!((s.id(), s.rounds.len(), s.sheet().unwrap().live), (Some("new"), 0, true));
+    // What follows the match stops while the match goes on: the replays carry on alone.
+    s.heard = Instant::now().checked_sub(Duration::from_secs(300));
+    s.take(past("new", 0, 1, [0, 1]), Some(Duration::ZERO));
+    s.take(past("new", 1, 1, [0, 2]), Some(Duration::ZERO));
+    let b = s.sheet().unwrap();
+    assert_eq!((b.live, b.teams[0].score, b.round), (false, 2, 2));
+    // And so does the next match.
+    s.take(past("next", 0, 0, [1, 0]), Some(Duration::from_secs(10)));
+    assert_eq!((s.id(), s.rounds.len()), (Some("next"), 1));
+}
+
+#[test]
+fn a_match_is_news_once_when_it_is_found_and_once_when_it_is_over() {
+    let mut s = Store::default();
+    // One that was played this morning is no news.
+    s.take(past("old", 5, 1, [2, 4]), Some(Duration::from_secs(9000)));
+    assert_eq!(s.news(), None);
+    s.take(past("new", 0, 1, [0, 1]), Some(Duration::ZERO));
+    assert_eq!(s.news(), Some((About::Found, "Padloom follows your match".into(), "Villa, Ranked".into())));
+    for n in 1..4 {
+        s.take(past("new", n, 1, [0, n + 1]), Some(Duration::ZERO));
+        // The game tells of the same round again and again.
+        s.take(past("new", n, 1, [0, n + 1]), Some(Duration::ZERO));
+        assert_eq!(s.news(), (n == 3).then(|| (About::Done, "Victory, 4 to 0".into(), "Villa, Ranked".into())), "{n}");
+        assert_eq!(s.news(), None);
+    }
+    s.take(past("next", 0, 0, [1, 0]), Some(Duration::ZERO));
+    assert_eq!(s.news().map(|n| n.0), Some(About::Found));
+}
+
+#[test]
+fn a_round_known_from_both_places_keeps_the_best_of_each() {
+    let mut s = Store::default();
+    let live = |dealt: u32| {
+        let mut p = Past { live: true, score: None, ..past("a", 0, 1, [0, 1]) };
+        p.lines.truncate(2);
+        p.lines.iter_mut().for_each(|l| l.dealt = dealt);
+        p
+    };
+    // Whichever comes first, the replay has everybody and the log every hit.
+    for order in [[true, false], [false, true]] {
+        s = Store::default();
+        for first in order {
+            s.take(if first { live(77) } else { past("a", 0, 1, [0, 1]) }, Some(Duration::ZERO));
+        }
+        let r = &s.rounds[0];
+        assert_eq!((r.live, r.score, r.lines.iter().map(|l| l.dealt).collect::<Vec<_>>()), (false, Some([0, 1]), vec![77, 77, 150, 200]));
+    }
+    // The other team gave up: the replay was cut short, and has neither its winner nor the point.
+    s.take(Past { won: None, ..past("a", 1, 1, [0, 1]) }, Some(Duration::ZERO));
+    s.take(Past { live: true, score: None, ..past("a", 1, 1, [0, 2]) }, Some(Duration::ZERO));
+    assert_eq!((s.rounds[1].won, s.rounds[1].score, s.sheet().unwrap().teams[0].score), (Some(1), Some([0, 2]), 2));
+    let turn = s.turn;
+    s.take(past("a", 0, 1, [0, 1]), Some(Duration::ZERO));
+    s.take(past("", 1, 1, [0, 2]), Some(Duration::ZERO));
+    assert_eq!(s.turn, turn);
+}
+
+#[test]
+fn sides_follow_from_the_rounds_there_were() {
+    let of = |n: u32, attack: usize| Past { attack: Some(attack), ..past("a", n, 0, [0, 0]) };
+    assert_eq!((0..6).map(|n| sides(&[of(1, 1)], [6, 3], n)).collect::<Vec<_>>(), [Some(1), Some(1), Some(1), Some(0), Some(0), Some(0)]);
+    assert_eq!((sides(&[of(1, 1)], [6, 3], 6), sides(&[of(1, 1), of(6, 0)], [6, 3], 7), sides(&[], [6, 3], 0)), (None, Some(1), None));
+    // A custom match that changes sides every round isn't guessed at.
+    assert_eq!((sides(&[of(0, 0), of(1, 1)], [6, 3], 2), sides(&[of(0, 0)], [15, 3], 1)), (None, None));
+}
+
+#[test]
+fn those_who_play_together_are_told_apart_from_strangers() {
+    let m = |id: &str, yours: [&str; 3], theirs: [&str; 3]| Met { id: id.into(), sides: [yours.map(String::from).into(), theirs.map(String::from).into()], ..Default::default() };
+    let mut all = Vec::new();
+    assert!(note_match(&mut all, m("1", ["me", "a", "x"], ["p", "q", "r"])));
+    assert!(!note_match(&mut all, m("1", ["me", "a", "x"], ["p", "q", "r"])));
+    assert!(note_match(&mut all, m("1", ["me", "a", "late"], ["p", "q", "r"])) && all[0].sides[0].len() == 4);
+    note_match(&mut all, m("2", ["me", "a", "y"], ["p", "q", "s"]));
+    note_match(&mut all, m("3", ["me", "a", "z"], ["t", "u", "v"]));
+    // Three matches with a team mate count; two of the other side who came together before do.
+    assert_eq!(squads(&all, "now", &["me", "x", "a", "b"], true, 0), [Some(0), None, Some(0), None]);
+    assert_eq!(squads(&all, "now", &["w", "q", "t", "p"], false, 1), [None, Some(1), None, Some(1)]);
+    // The match itself says nothing about who came together to it.
+    assert_eq!(squads(&all, "1", &["me", "a"], true, 0), [None, None]);
+}
+
+#[test]
+fn who_hides_their_name_stays_unknown() {
+    // Three matches side by side, one of them with a hidden name by now.
+    let line = |n: u64| Line { id: id(n), name: format!("P{n}"), team: 1, you: n == 901, ..Default::default() };
+    for m in ["h1", "h2", "h3"] {
+        known::remember(&[Past { id: m.into(), lines: vec![line(901), line(902), line(903)], ..Default::default() }], None);
+    }
+    known::set_note(&id(902), "P902", "  Holds   the stairs ");
+    known::set_note(&id(903), "P903", "Roams");
+    let row = |n: u64, hidden: bool| Row { id: id(n), name: format!("P{n}"), you: n == 901, hidden, ..Default::default() };
+    let mut s = Sheet { id: "now".into(), ..Default::default() };
+    s.teams[0].rows = vec![row(901, true), row(902, false), row(903, true)];
+    known::fill(&mut s, None);
+    let told = |r: &Row| (r.met.matches(), r.note.clone(), r.squad.is_some());
+    assert_eq!(s.teams[0].rows.iter().map(told).collect::<Vec<_>>(), [(0, String::new(), true), (3, "Holds the stairs".into(), true), (0, String::new(), false)]);
+    // A note emptied is gone.
+    known::set_note(&id(902), "P902", " ");
+    assert!(known::note(&id(902)).is_none() && known::note(&id(903)).is_some());
+}
+
+fn config() -> Value {
+    json!({"playlists": {"ranked": {"leaderboard_season": "now"}}, "modes": {"r": {"playlist": "ranked"}, "s": {"playlist": "ranked-solo"}, "u": {"playlist": "unranked"}},
+        "seasons": {"now": {"display": "Now", "year": 11, "season": 3}, "before": {"display": "Before", "year": 11, "season": 2}, "long-ago": {"display": "Long Ago", "year": 9, "season": 1}, "ancient": {"display": "Ancient", "year": 6, "season": 1}},
+        "ranks": {"v7-gold-ii": {"display": "Gold II"}, "v7-silver-i": {"display": "Silver I"}, "emerald-v": {"display": "Emerald V"}, "champion": {"display": "Champion"}},
+        "operators": {"ash": {"display": "Ash", "side": "attacker"}, "ace": {"display": "Ace", "side": "attacker"}, "iq": {"display": "IQ", "side": "attacker"}, "doc": {"display": "Doc", "side": "defender"}}})
+}
+
+#[test]
+fn a_career_is_the_season_of_one_playlist_and_the_best_rank_of_each_system() {
+    let config = config();
+    let profile = json!({"level": 141, "ranked_season_records": {"now": {"rank": "v7-silver-i", "rank_points": 2390, "max_rank": "v7-silver-i", "max_rank_points": 2400}, "before": {"max_rank": "v7-gold-ii", "max_rank_points": 2800}, "long-ago": {"max_rank": "emerald-v", "max_rank_points": 3300}, "ancient": {"max_rank": "champion", "max_rank_points": 5000}},
+        "ranked_solo_season_records": {"now": {"rank": "v7-unranked", "max_rank": "v7-unranked", "max_rank_points": 0}},
+        "season_mode_records": {"now": {"r": {"matches": 10, "wins": 6, "losses": 4, "kills": 40, "deaths": 20, "headshots": 10}, "s": {"matches": 4, "wins": 1, "losses": 3, "kills": 10, "deaths": 20, "headshots": null, "hs": 40.0}, "u": {"matches": 5, "wins": 5, "kills": 5, "deaths": 10, "headshots": null, "hs": null}}}});
+    let c = career(Some(&config), &profile, None, Some(0));
+    assert_eq!((c.level, c.flex.slug.as_str(), c.flex.points, c.solo.there(), c.season.matches, c.season.kd(), c.season.win_rate()), (141, "v7-silver-i", 2390, false, 10.0, 2.0, 60.0));
+    // The best of each way of ranking; what came before both is in neither.
+    assert_eq!((c.max3.slug.as_str(), c.max2.slug.as_str()), ("v7-gold-ii", "emerald-v"));
+    let row = |playlist| Row { career: Some(career(Some(&config), &profile, None, playlist)), ..Default::default() };
+    // Where the headshots aren't said the share of them is; and where that isn't either, nobody knows.
+    let hs = |p| columns::value(crate::siege::cfg::Col::Hs, &row(p));
+    assert_eq!((hs(Some(0)), hs(Some(1)), hs(Some(3))), (Some(25.0), Some(40.0), None));
+    assert_eq!((row(None).career.unwrap().season.matches, hs(None)), (19.0, Some(28.0)));
+    assert_eq!(["RANKED FLEX", "Ranked Solo/Duo", "Ranked", "Unranked", "Quick Match", "Custom Game"].map(playlist_of), [Some(0), Some(1), Some(0), Some(3), Some(4), None]);
+    // The operators played most come from a list of their own, each side by the rounds.
+    let of = |o: &str, rounds: u32| json!({"operator": o, "rounds_played": rounds, "wins": 1, "losses": 1, "kills": 3, "deaths": 2});
+    let c = career(Some(&config), &profile, Some(&json!([of("ash", 4), of("ace", 9), of("iq", 0), of("doc", 2)])), Some(0));
+    assert_eq!(c.liked.map(|l| l.iter().map(|o| (o.name.clone(), o.rounds)).collect::<Vec<_>>()), [vec![("Ace".to_string(), 9), ("Ash".to_string(), 4)], vec![("Doc".to_string(), 2)]]);
+}
+
+#[test]
+fn news_of_a_rank_goes_by_the_rank_and_not_by_its_points() {
+    let config = config();
+    let profile = |now: &str, points: u32, max: &str| json!({"ranked_season_records": {"now": {"rank": now, "rank_points": points, "max_rank": max, "max_rank_points": 2800}}, "ranked_solo_season_records": {"now": {"rank": "v7-unranked", "max_rank": "v7-unranked"}}});
+    let of = |p: &Value| known::ranks(Some(&config), p);
+    let (now, peak) = of(&profile("v7-silver-i", 2390, "v7-gold-ii"));
+    assert_eq!((now.clone().unwrap().name, peak.clone().unwrap().name), ("Silver I".to_string(), "Gold II".to_string()));
+    assert_eq!(of(&profile("v7-silver-i", 2310, "v7-gold-ii")), (now.clone(), peak.clone()));
+    assert!(of(&profile("v7-gold-ii", 2720, "v7-gold-ii")).0.unwrap().high > now.unwrap().high);
+    // Nobody is told of a rank whose name isn't known, and those without one have none.
+    assert_eq!(known::ranks(None, &profile("v7-silver-i", 2390, "v7-gold-ii")), (None, None));
+    assert_eq!(of(&json!({})), (None, None));
+}
+
+#[test]
+fn ranks_stand_in_their_true_order() {
+    let ladder = ["unranked", "v7-copper-v", "copper-i", "bronze-v", "silver-iv", "v7-silver-i", "gold-v", "v7-gold-ii", "platinum-iii", "emerald-v", "emerald-i", "diamond-v", "diamond-i", "champion-v", "champion-i", "legend-division"];
+    let of = |slug: &str, points: u32| known::Held { slug: slug.into(), points, ..Default::default() }.order();
+    assert!(ladder.windows(2).all(|w| of(w[0], 99) < of(w[1], 0)), "{:?}", ladder.map(|l| of(l, 0)));
+    assert!(of("gold-ii", 2700) < of("gold-ii", 2750));
+}
+
+#[test]
+fn the_highest_rank_is_of_any_ranked_and_wears_the_badge_of_its_own() {
+    let mut config = config();
+    config["seasons"]["old"] = json!({"display": "Old", "year": 6, "season": 4});
+    for (slug, name) in [("diamond-i", "Diamond I"), ("v7-champion-v", "Champion V"), ("v7-champion-iii", "Champion III"), ("v7-gold-i", "Gold I"), ("gold-i", "Gold I")] {
+        config["ranks"][slug] = json!({"display": name});
+    }
+    let best = |records: &[(&str, &str, u32)]| {
+        let all: serde_json::Map<String, Value> = records.iter().map(|(when, rank, points)| (when.to_string(), json!({"max_rank": rank, "max_rank_points": points}))).collect();
+        let c = career(Some(&config), &json!({"ranked_season_records": all}), None, Some(0));
+        (c.max.name.clone(), c.max.system().unwrap_or(""), c.max.icon().unwrap_or(""))
+    };
+    // Higher in 2.0 than ever since, and the other way round.
+    assert_eq!(best(&[("now", "v7-gold-ii", 2850), ("long-ago", "emerald-v", 3512)]), ("Emerald V".into(), "Ranked 2.0", "legacy/emerald-5"));
+    assert_eq!(best(&[("before", "v7-champion-v", 4510), ("long-ago", "emerald-v", 3512)]), ("Champion V".into(), "Ranked 3.0", "ranked-3/champion-5"));
+    // From the first Ranked, whose points went by another count.
+    assert_eq!(best(&[("now", "v7-gold-ii", 2850), ("old", "diamond-i", 4800)]), ("Diamond I".into(), "Ranked 1.0", "legacy/diamond-1"));
+    assert_eq!(best(&[("now", "v7-gold-i", 2910), ("old", "gold-i", 3100)]), ("Gold I".into(), "Ranked 3.0", "ranked-3/gold-1"));
+    // The one Champion of 2.0 stands among the five of 3.0 by its points.
+    assert_eq!(best(&[("now", "v7-champion-iii", 4720), ("long-ago", "champion", 4550)]).2, "ranked-3/champion-3");
+    assert_eq!(best(&[("now", "v7-champion-iii", 4720), ("long-ago", "champion", 4950)]).2, "legacy/champion");
+    assert_eq!(best(&[]), (String::new(), "", ""));
+}
+
+#[test]
+fn operators_are_counted_once_a_round_and_never_guessed() {
+    let mut s = Store::default();
+    let round = |n: u32, attack: usize, operator: &str| {
+        let mut p = Past { attack: Some(attack), ..past("a", n, 1, [0, n + 1]) };
+        p.lines[0].operator = operator.into();
+        p.lines[2].operator = if n == 1 { String::new() } else { "SMOKE".into() };
+        p
+    };
+    for (n, attack, o) in [(0, 1, "ASH"), (1, 1, "Ash"), (2, 1, "ACE"), (3, 0, "DOC")] {
+        s.take(round(n, attack, o), Some(Duration::ZERO));
+        // The same round heard again, from the log and the replay both, is still one round.
+        s.take(round(n, attack, o), Some(Duration::ZERO));
+        s.take(Past { live: true, score: None, ..round(n, attack, o) }, None);
+    }
+    let b = s.sheet().unwrap();
+    let played = |b: &Sheet, team: usize, name: &str| b.teams[team].rows.iter().find(|r| r.name == name).unwrap().played.iter().map(|p| (p.operator.to_uppercase(), p.attack, p.rounds, p.now)).collect::<Vec<_>>();
+    assert_eq!(played(&b, 0, "P1"), [("ASH".to_string(), Some(true), 2, false), ("ACE".to_string(), Some(true), 1, false), ("DOC".to_string(), Some(false), 1, false)]);
+    // The round nobody saw their operator in is in no list.
+    assert_eq!(played(&b, 1, "P3"), [("SMOKE".to_string(), Some(false), 2, false), ("SMOKE".to_string(), Some(true), 1, false)]);
+    // Followed live: what is chosen before the round begins doesn't count, what is played does,
+    // without another round to its name; and an opponent the game hasn't shown is left out.
+    let now = |stage, operator: &str| Now { id: "a".into(), rounds: [6, 3], plan: vec![(Some(0), None); 9], round: 4, stage, seats: vec![Seat { id: id(1), name: "P1".into(), team: 1, you: true, operator: operator.into(), ..Default::default() }, Seat { id: id(3), name: "P3".into(), ..Default::default() }], ..Default::default() };
+    s.live(now(Stage::Planning, "MUTE"), Duration::ZERO);
+    assert_eq!(played(&s.sheet().unwrap(), 0, "P1").len(), 3);
+    s.live(now(Stage::Playing, "MUTE"), Duration::ZERO);
+    let b = s.sheet().unwrap();
+    assert_eq!((played(&b, 0, "P1")[3].clone(), played(&b, 1, "P3").len()), (("MUTE".to_string(), Some(false), 0, true), 2));
+    // Changed for another before the end, only the one it ended with is counted.
+    s.take(round(4, 0, "DOC"), Some(Duration::ZERO));
+    s.live(now(Stage::Between, "DOC"), Duration::ZERO);
+    assert_eq!(played(&s.sheet().unwrap(), 0, "P1")[2..], [("DOC".to_string(), Some(false), 2, false)]);
+}
+
+#[test]
+fn averages_over_rounds_are_of_those_somebody_played() {
+    let mut s = Store::default();
+    for n in 0..3 {
+        let mut p = past("a", n, 1, [0, n + 1]);
+        // P2 came for the last round only.
+        if n < 2 {
+            p.lines.remove(1);
+        }
+        s.take(p, Some(Duration::ZERO));
+    }
+    use crate::siege::cfg::Col;
+    let b = s.sheet().unwrap();
+    let row = |n: &str| b.teams[0].rows.iter().find(|r| r.name == n).unwrap();
+    assert_eq!((row("P2").rounds, row("P2").per_round(row("P2").dealt), row("P1").rounds, row("P1").per_round(row("P1").dealt)), (1, Some(100.0), 3, Some(50.0)));
+    // Assists as well: of the rounds that are known, not of the whole match.
+    let one = Row { rounds: 2, assists: 3, sums: [0, 0, 9, 9], ..Default::default() };
+    assert_eq!(columns::value(Col::Apr, &one), Some(1.5));
+    // Nobody who hasn't played a round yet has anything a round.
+    let none = Row::default();
+    assert!([Col::Kpr, Col::Dpr, Col::Srv, Col::Entries, Col::Apr, Col::Dea, Col::Ping, Col::Kd, Col::Level].iter().all(|c| columns::value(*c, &none).is_none()));
+    assert_eq!(columns::value(Col::PlayKd, &Row { sums: [0, 7, 0, 0], ..Default::default() }), Some(7.0));
+}
+
+#[test]
+fn what_went_before_leaves_out_the_match_itself() {
+    let m = |id: &str, with: bool, when: u64, won: Option<bool>, duel: Option<[u32; 4]>| {
+        let mut sides = [vec!["me".to_string()], vec!["x".to_string()]];
+        sides[!with as usize].push("a".into());
+        Met { id: id.into(), sides, when, won, map: format!("Map {id}"), duels: duel.into_iter().map(|d| ("a".to_string(), d)).collect(), ..Default::default() }
+    };
+    let all = [m("1", true, 100, Some(true), None), m("2", false, 300, Some(false), Some([1, 2, 50, 180])), m("3", false, 200, None, Some([2, 0, 200, 10])), m("now", false, 400, Some(true), Some([9, 9, 9, 9]))];
+    let b = known::before(&all, "now", "a");
+    assert_eq!((b.with, b.against, b.together, b.apart, b.duel, b.matches()), (1, 2, [1, 0], [0, 1], [3, 2, 250, 190], 3));
+    assert_eq!(b.last, Some((300, "Map 2".into(), false)));
+    assert_eq!(known::before(&all, "now", "stranger"), known::Before::default());
+    // stats.cc may know of more than this PC does.
+    assert_eq!(known::Before { with: 1, all: 5, ..Default::default() }.matches(), 5);
+}
+
+#[test]
+fn what_two_shared_and_what_you_dealt_is_added_up_from_matches_that_say_so() {
+    let m = |id: &str, you: &str, other_with: bool, when: u64, kind: &str, rounds: u32, dealt: u32| {
+        let mut sides = [vec!["me".to_string()], vec!["x".to_string()]];
+        sides[!other_with as usize].push("a".into());
+        Met { id: id.into(), sides, when, you: you.into(), kind: kind.into(), rounds, dealt, duels: [("a".to_string(), [1, 2, 30, 40])].into(), ..Default::default() }
+    };
+    let all = [m("1", "me", true, 100, "Ranked", 5, 500), m("2", "me", false, 200, "Quick Match", 3, 90), m("3", "alt", false, 300, "Ranked", 9, 9000), m("4", "me", false, 400, "Ranked", 0, 0)];
+    // What went on between two is only told from where one of them is you.
+    let s = known::shared_in(&all, "me", "a");
+    assert_eq!((s.matches.iter().map(|(id, with)| (id.as_str(), *with)).collect::<Vec<_>>(), s.duel), (vec![("1", true), ("2", false), ("3", false), ("4", false)], Some([3, 6, 90, 120])));
+    assert_eq!(known::shared_in(&all, "x", "a").duel, None);
+    assert_eq!(known::shared_in(&all, "me", "stranger"), known::Shared::default());
+
+    let of = |id: &str, since: i64, until: i64, playlist: Option<&str>| known::dealt_in(&all, id, [since, until], playlist);
+    assert_eq!((of("me", 0, 1000, None), of("me", 0, 200, None), of("me", 0, 1000, Some("ranked"))), (Some([590, 8]), Some([500, 5]), Some([500, 5])));
+    // A match without a round of figures says nothing, and neither does somebody else's.
+    assert_eq!((of("me", 300, 1000, None), of("x", 0, 1000, None), of("me", 0, 1000, Some("unranked"))), (None, None, None));
+}
+
+#[test]
+fn rows_are_put_in_order_by_what_is_known_of_them() {
+    use crate::siege::cfg::Col;
+    let row = |name: &str, score: u32, ping: Option<u32>, slug: &str| Row {
+        name: name.into(),
+        you: name == "me",
+        sums: [score, score / 100, 1, 0],
+        ping,
+        career: Some(known::Career { max3: known::Held { slug: slug.into(), ..Default::default() }, ..Default::default() }),
+        ..Default::default()
+    };
+    let rows = [row("Birch", 300, Some(40), "v7-gold-ii"), row("me", 100, None, ""), row("ash", 300, Some(9), "v7-champion-v"), row("Cole", 200, Some(80), "v7-gold-i")];
+    let by = |what: Option<(Col, bool)>, top: bool| {
+        let mut r = rows.to_vec();
+        columns::sort(&mut r, what, top);
+        r.iter().map(|r| r.name.clone()).collect::<Vec<_>>().join(" ")
+    };
+    // Level ones stay as they were, both ways.
+    assert_eq!((by(Some((Col::Score, true)), false), by(Some((Col::Score, false)), false)), ("Birch ash Cole me".into(), "me Cole Birch ash".into()));
+    // Who has no ping or rank is last whichever way it goes.
+    assert_eq!((by(Some((Col::Ping, false)), false), by(Some((Col::Ping, true)), false)), ("ash Birch Cole me".into(), "Cole Birch ash me".into()));
+    assert_eq!((by(Some((Col::Max3, true)), false), by(Some((Col::Max3, false)), false)), ("ash Cole Birch me".into(), "Birch Cole ash me".into()));
+    assert_eq!((by(Some((Col::Name, false)), false), by(Some((Col::Score, true)), true), by(None, false)), ("ash Birch Cole me".into(), "me Birch ash Cole".into(), "Birch me ash Cole".into()));
+    assert!(columns::falls(Col::Score) && !columns::falls(Col::Name) && !columns::falls(Col::Ping));
+}
+
+#[test]
+fn columns_fill_the_board_and_never_overlap() {
+    use crate::siege::cfg::{Cfg, Col};
+    let mut cfg = Cfg::default();
+    let fits = |cfg: &Cfg, career: bool, wide: f32| {
+        let p = columns::places(cfg, career, wide, false);
+        assert!(p.windows(2).all(|w| w[0].r <= w[1].l + 0.01) && p.iter().all(|c| c.l >= 0.0 && c.r <= wide + 0.01 && c.r > c.l), "{p:?}");
+        p.iter().map(|c| c.what).collect::<Vec<_>>()
+    };
+    use Col::*;
+    assert_eq!(fits(&cfg, true, 1076.0), [Name, Flex, Solo, Level, Matches, Wr, Kd, Kpm, Hs, Atk, Def, Max2, Max3]);
+    assert_eq!(fits(&cfg, false, 1076.0), [Name, Score, Kda, Entries, Kpr, Dpr, Srv, Clutch, Max, Ping]);
+    // Each on its own instead of three in one, and everything there is at once.
+    (cfg.columns.kda_one, cfg.columns.entries_one) = (false, false);
+    let apart = fits(&cfg, false, 1076.0);
+    assert!([Kills, Deaths, Assists, Opened, Fell].iter().all(|c| apart.contains(c)) && !apart.contains(&Kda) && !apart.contains(&Entries), "{apart:?}");
+    cfg.columns.play.iter_mut().chain(&mut cfg.columns.career).for_each(|c| c.on = true);
+    fits(&cfg, false, 1076.0);
+    fits(&cfg, true, 760.0);
+    cfg.columns.play.iter_mut().for_each(|c| c.on = false);
+    assert!(fits(&cfg, false, 1076.0).len() <= 1);
+}
+
+#[test]
+fn nobody_keeps_the_operator_of_the_round_before() {
+    let mut t = table();
+    phase(&mut t, "prep");
+    phase(&mut t, "action");
+    t.take("player_operator_changed", &json!({"playerId": 1, "operatorName": {"value": "ASH"}}));
+    stats(&mut t, 1, [100, 1, 0, 2]);
+    ends(&mut t, 0, 1, 0, &[]);
+    let operator = |t: &mut Table| t.news().unwrap().seats.iter().find(|s| s.name == "Nordwind").unwrap().operator.clone();
+    // It stays through the round's end, and what they helped with was in that round.
+    assert_eq!(operator(&mut t), "ASH");
+    assert_eq!(t.ended()[0].lines[0].assists, 2);
+    phase(&mut t, "planning");
+    assert_eq!(operator(&mut t), "");
+    t.take("player_operator_changed", &json!({"playerId": 1, "operatorName": {"value": "IANA"}}));
+    phase(&mut t, "prep");
+    assert_eq!(operator(&mut t), "IANA");
+}
+
+#[test]
+fn another_match_clears_the_board_before_its_first_round_is_there() {
+    let mut s = Store::default();
+    s.take(past("a", 3, 1, [0, 4]), Some(Duration::ZERO));
+    assert!(s.sheet().is_some());
+    s.pass();
+    // Its last round is still offered for some minutes.
+    s.take(past("a", 3, 1, [0, 4]), Some(Duration::ZERO));
+    assert!(s.sheet().is_none());
+    s.take(past("b", 0, 1, [0, 1]), Some(Duration::ZERO));
+    assert_eq!(s.sheet().unwrap().id, "b");
+}
+
+#[test]
+fn nobody_is_crossed_out_before_the_first_round_or_into_the_next() {
+    let mut t = table();
+    // The game counts everybody as dead until the first round begins.
+    let mut down = |kinds: &[&str]| {
+        kinds.iter().for_each(|k| if *k == "dies" { dies(&mut t, 2, 3) } else { phase(&mut t, k) });
+        t.take("player_ping_updated", &json!({"playerId": 1, "ping": 30}));
+        t.news().unwrap().seats.iter().filter(|s| s.dead).map(|s| s.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(down(&[]).len(), 0);
+    assert_eq!(down(&["intro", "planning"]).len(), 0);
+    let mut u = table();
+    phase(&mut u, "intro");
+    (1..5).for_each(|n| { u.take("player_life_state_changed", &json!({"playerId": n, "lifeState": "normal"})); });
+    phase(&mut u, "prep");
+    dies(&mut u, 2, 3);
+    let dead = |t: &mut Table| t.news().unwrap().seats.iter().filter(|s| s.dead).map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(dead(&mut u), ["Birch"]);
+    // Still so while the round's end is shown; gone as the next one is planned.
+    phase(&mut u, "results");
+    assert_eq!(dead(&mut u), ["Birch"]);
+    phase(&mut u, "intro");
+    assert!(dead(&mut u).is_empty());
+}

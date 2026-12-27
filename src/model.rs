@@ -1283,6 +1283,7 @@ impl Config {
             self.theme = ThemeMode::Christmas;
         }
         self.discord.score_areas.iter_mut().for_each(ScoreAreas::mend);
+        self.siege.bring_over(self.match_card.damage.take());
     }
 }
 
@@ -1342,6 +1343,9 @@ pub struct Config {
     pub discord: DiscordCfg,
     pub tracker: TrackerCfg,
     pub match_card: MatchCardCfg,
+    /// Everything about what Padloom shows over Rainbow Six Siege.
+    #[serde(deserialize_with = "crate::siege::cfg::lenient")]
+    pub siege: crate::siege::cfg::Cfg,
     /// The language the app is shown in.
     pub language: crate::lang::Lang,
     /// App look: the original dark blue, neutral dark, or light.
@@ -1745,13 +1749,14 @@ pub struct MatchCardCfg {
     pub boards: bool,
     /// What you are called in games, with commas between, to find your row of a scoreboard.
     pub names: String,
-    /// The damage between you and each enemy, after a round of Siege.
-    pub damage: bool,
+    /// Where 2.18 kept whether the damage report is on; it is one of `siege`'s settings now.
+    #[serde(skip_serializing)]
+    pub damage: Option<bool>,
 }
 
 impl Default for MatchCardCfg {
     fn default() -> Self {
-        Self { on: true, during: During::default(), boards: true, names: String::new(), damage: true }
+        Self { on: true, during: During::default(), boards: true, names: String::new(), damage: None }
     }
 }
 
@@ -2276,6 +2281,7 @@ impl Default for Config {
             discord: DiscordCfg::default(),
             tracker: TrackerCfg::default(),
             match_card: MatchCardCfg::default(),
+            siege: Default::default(),
             language: crate::lang::Lang::System,
             theme: ThemeMode::Default,
             christmas_given: false,
