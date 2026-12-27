@@ -2,7 +2,9 @@
 //! words over it. What the editor shows and what is saved are both drawn here, so they match.
 
 use super::edit::{Dress, Fill, Look, View, Words};
+use super::inputs::{Held, Overlay};
 use super::read::Dots;
+use crate::ui::burn;
 use ab_glyph::{Font, FontVec, ScaleFont};
 use std::sync::OnceLock;
 
@@ -14,7 +16,14 @@ pub struct Scene {
     /// 1 as it is, 0 black.
     pub light: f32,
     pub words: Vec<Words>,
+    /// What was held just then, and how it is shown.
+    pub held: Option<(Held, Overlay)>,
+    /// The caption, and the word in it that stands out.
+    pub said: Option<(Words, Option<Lit>)>,
 }
+
+/// Which word is in another colour, by how many letters come before it, and the colour.
+pub type Lit = (usize, [u8; 3]);
 
 /// Which colour comes first in the picture made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,7 +130,7 @@ impl Tint {
 
 /// Words made into a picture: red, green, blue already scaled by how solid each dot is.
 struct Sprite {
-    of: (Words, u32, u32),
+    of: (Words, Option<Lit>, u32, u32),
     w: usize,
     h: usize,
     rgba: Vec<u8>,
@@ -132,6 +141,30 @@ pub struct Painter {
     sprites: Vec<Sprite>,
     /// The picture's first dots under the blurred backdrop, very small.
     haze: Vec<[f32; 3]>,
+    /// What draws the overlay, once there has been one.
+    burner: Option<burn::Burner>,
+}
+
+/// Lays a picture that is partly see-through over another, its left and top at a place.
+fn lay_over(out: &mut [u8], (w, h): (usize, usize), rgba: &[u8], wide: usize, (left, top): (i64, i64), solid: f32) {
+    let solid = (solid.clamp(0.0, 1.0) * 256.0) as u32;
+    for (y, row) in rgba.chunks_exact(wide.max(1) * 4).enumerate() {
+        let to_y = top + y as i64;
+        if !(0..h as i64).contains(&to_y) {
+            continue;
+        }
+        for (x, p) in row.chunks_exact(4).enumerate() {
+            let to_x = left + x as i64;
+            if p[3] == 0 || !(0..w as i64).contains(&to_x) {
+                continue;
+            }
+            let d = &mut out[(to_y as usize * w + to_x as usize) * 4..][..4];
+            let rest = 255 - (p[3] as u32 * solid >> 8);
+            for (c, from) in [(0, 2), (1, 1), (2, 0)] {
+                d[c] = ((p[from] as u32 * solid >> 8) + (d[c] as u32 * rest + 127) / 255).min(255) as u8;
+            }
+        }
+    }
 }
 
 /// Works through a picture's rows on several threads at once.
@@ -182,8 +215,16 @@ impl Painter {
             }
             tint.put(row);
         });
+        if let Some((held, o)) = &scene.held {
+            let [left, top, wide, high] = burn::place(o, held.kbm, w as f32, h as f32);
+            let s = self.burner.get_or_insert_default().draw(held, o.keys, (wide.round() as usize).max(1), (high.round() as usize).max(1));
+            lay_over(out, (w, h), &s.rgba, s.w, (left.round() as i64, top.round() as i64), o.solid);
+        }
         for words in &scene.words {
-            self.write(words, w, h, out);
+            self.write(words, None, w, h, out);
+        }
+        if let Some((words, lit)) = &scene.said {
+            self.write(words, *lit, w, h, out);
         }
         if light < 256 || order == Order::Rgba {
             rows(out, w * 4, |_, row| {
@@ -204,7 +245,7 @@ impl Painter {
     /// The whole picture made small, red first.
     pub fn small(&mut self, src: &Dots, w: usize, h: usize) -> Vec<u8> {
         let mut out = Vec::new();
-        self.draw(src, &Scene { view: View::default(), look: Look::default(), light: 1.0, words: Vec::new() }, w, h, Order::Rgba, &mut out);
+        self.draw(src, &Scene { view: View::default(), look: Look::default(), light: 1.0, words: Vec::new(), held: None, said: None }, w, h, Order::Rgba, &mut out);
         out
     }
 
@@ -242,40 +283,23 @@ impl Painter {
         self.haze = dots;
     }
 
-    fn write(&mut self, words: &Words, w: usize, h: usize, out: &mut [u8]) {
+    fn write(&mut self, words: &Words, lit: Option<Lit>, w: usize, h: usize, out: &mut [u8]) {
         if words.text.trim().is_empty() {
             return;
         }
-        let of = (Words { x: 0.0, y: 0.0, from: 0, to: 0, clip: 0, ..words.clone() }, w as u32, h as u32);
+        let of = (Words { x: 0.0, y: 0.0, from: 0, to: 0, clip: 0, ..words.clone() }, lit, w as u32, h as u32);
         let i = self.sprites.iter().position(|s| s.of == of).unwrap_or_else(|| {
             if self.sprites.len() >= 24 {
                 self.sprites.remove(0);
             }
-            let (sw, sh, rgba) = letter(words, w as f32, h as f32);
+            let (sw, sh, rgba) = letter(words, lit, w as f32, h as f32);
             self.sprites.push(Sprite { of, w: sw, h: sh, rgba });
             self.sprites.len() - 1
         });
         let s = &self.sprites[i];
         let left = (words.x * w as f32 - s.w as f32 / 2.0).round() as i64;
         let top = (words.y * h as f32 - s.h as f32 / 2.0).round() as i64;
-        for y in 0..s.h {
-            let to_y = top + y as i64;
-            if !(0..h as i64).contains(&to_y) {
-                continue;
-            }
-            for x in 0..s.w {
-                let to_x = left + x as i64;
-                let p = &s.rgba[(y * s.w + x) * 4..][..4];
-                if p[3] == 0 || !(0..w as i64).contains(&to_x) {
-                    continue;
-                }
-                let d = &mut out[(to_y as usize * w + to_x as usize) * 4..][..4];
-                let rest = 255 - p[3] as u32;
-                for (c, from) in [(0, 2), (1, 1), (2, 0)] {
-                    d[c] = (p[from] as u32 + (d[c] as u32 * rest + 127) / 255).min(255) as u8;
-                }
-            }
-        }
+        lay_over(out, (w, h), &s.rgba, s.w, (left, top), 1.0);
     }
 }
 
@@ -427,12 +451,21 @@ fn lay(words: &Words, frame_w: f32, frame_h: f32) -> Laid {
 }
 
 /// Makes words into a picture for a frame of this size: its width, height and dots.
-fn letter(words: &Words, frame_w: f32, frame_h: f32) -> (usize, usize, Vec<u8>) {
+fn letter(words: &Words, lit: Option<Lit>, frame_w: f32, frame_h: f32) -> (usize, usize, Vec<u8>) {
     let Laid { size, lines, step, edge, pad, w, h } = lay(words, frame_w, frame_h);
     let mut ink = vec![0f32; w * h];
+    // How much of each dot is the word that stands out: from its first letter to a space.
+    let mut out = vec![0f32; if lit.is_some() { w * h } else { 0 }];
+    let (mut letters, mut on) = (0, false);
     for (n, (line, wide)) in lines.iter().enumerate() {
         let mut x = (w as f32 - wide) / 2.0;
         for c in line.trim_end().chars() {
+            if c.is_whitespace() {
+                on = false;
+            } else {
+                on |= lit.is_some_and(|l| l.0 == letters);
+                letters += 1;
+            }
             let Some(f) = font_for(c) else { continue };
             let s = f.as_scaled(size);
             // Fonts stand at different heights in their lines; each is stood on the same one.
@@ -445,11 +478,15 @@ fn letter(words: &Words, frame_w: f32, frame_h: f32) -> (usize, usize, Vec<u8>) 
                     if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
                         let i = py as usize * w + px as usize;
                         ink[i] = (ink[i] + v).min(1.0);
+                        if on {
+                            out[i] = 1.0;
+                        }
                     }
                 });
             }
             x += s.h_advance(f.glyph_id(c));
         }
+        on = false;
     }
     // What is behind the letters: how solid the black is at each dot.
     let mut back = vec![0f32; w * h];
@@ -489,9 +526,10 @@ fn letter(words: &Words, frame_w: f32, frame_h: f32) -> (usize, usize, Vec<u8>) 
         }
     }
     let mut rgba = Vec::with_capacity(w * h * 4);
-    for (v, b) in ink.iter().zip(&back) {
+    for (i, (v, b)) in ink.iter().zip(&back).enumerate() {
         let solid = v + b * (1.0 - v);
-        rgba.extend(words.colour.map(|c| (c as f32 * v).round() as u8));
+        let colour = lit.filter(|_| out[i] > 0.0).map_or(words.colour, |l| l.1);
+        rgba.extend(colour.map(|c| (c as f32 * v).round() as u8));
         rgba.push((solid * 255.0).round() as u8);
     }
     (w, h, rgba)
@@ -536,7 +574,7 @@ mod tests {
     }
 
     fn scene() -> Scene {
-        Scene { view: View::default(), look: Look::default(), light: 1.0, words: Vec::new() }
+        Scene { view: View::default(), look: Look::default(), light: 1.0, words: Vec::new(), held: None, said: None }
     }
 
     fn draw(src: &[u8], (sw, sh): (usize, usize), scene: &Scene, (w, h): (usize, usize)) -> Vec<u8> {
@@ -630,6 +668,22 @@ mod tests {
             // The corners are left alone.
             assert_eq!(out[..3], [90, 90, 90]);
         }
+    }
+
+    #[test]
+    fn the_word_being_said_stands_out() {
+        let src = [90u8, 90, 90, 255].repeat(320 * 180);
+        let at = |lit: Option<Lit>| {
+            let out = draw(&src, (320, 180), &Scene { said: Some((words("one two six", Dress::Outline), lit)), ..scene() }, (320, 180));
+            let found = |is: &dyn Fn(&[u8]) -> bool| -> Vec<usize> { out.chunks_exact(4).enumerate().filter(|(_, p)| is(p)).map(|(i, _)| i % 320).collect() };
+            (found(&|p| p[2] > 240 && p[1] > 240 && p[0] < 20), found(&|p| p[2] < 20 && p[1] > 240 && p[0] < 20))
+        };
+        let (rest, lit) = at(Some((3, [0, 255, 0])));
+        // The second word is green, with yellow on both sides of it and none in it.
+        let (l, r) = (*lit.iter().min().unwrap(), *lit.iter().max().unwrap());
+        assert!(lit.len() > 60 && (l + r).abs_diff(320) < 60, "{l} {r}");
+        assert!(rest.iter().any(|x| *x < l) && rest.iter().any(|x| *x > r) && !rest.iter().any(|x| (l..=r).contains(x)));
+        assert!(at(None).1.is_empty());
     }
 
     #[test]

@@ -6,7 +6,8 @@ use super::edit::{Edit, Spot};
 use super::join;
 use super::look::{Order, Painter, Scene, to_nv12};
 use super::read::Reel;
-use super::sound::Mix;
+use super::sound::{self, Mix};
+use super::tag::{self, Voice};
 use super::video::SECOND;
 use crate::model::ClipQuality;
 use std::path::{Path, PathBuf};
@@ -181,13 +182,17 @@ fn bits(edit: &Edit, size: (u32, u32), fps: u32) -> u32 {
 }
 
 /// How much of the clip is kept, when it can simply be copied: only its end is taken off,
-/// nothing else is changed, and it has one sound track at most (two are mixed into one, since
-/// players play only the first).
+/// nothing else is changed, and its first sound track has all of its sound in it (players play
+/// only that one, so a voice beside it is mixed in).
 fn copied(edit: &Edit, how: &How) -> Option<i64> {
     let run = edit.only_cut().filter(|r| r.from == 0)?;
     let as_is = sized(edit.canvas(), how.side) == edit.canvas() && edit.canvas() == edit.clips[0].size;
     let fits = how.max_bytes.is_none_or(|m| std::fs::metadata(&edit.clips[0].path).is_ok_and(|f| f.len() <= m));
-    (as_is && fits && join::info(&edit.clips[0].path).is_ok_and(|i| i.sounds <= 1)).then_some(run.to)
+    (as_is && fits && join::info(&edit.clips[0].path).is_ok_and(|i| first_is_all(&sound::voices(&edit.clips[0].path, i.sounds as usize)))).then_some(run.to)
+}
+
+fn first_is_all(voices: &[Voice]) -> bool {
+    voices.len() <= 1 || (voices[0] == Voice::All && !voices.contains(&Voice::Mic))
 }
 
 /// Saves an edit. `told` hears how far along it is, 0 to 1; setting `stop` ends it early.
@@ -205,6 +210,10 @@ fn make(edit: &Edit, out: &Path, how: &How, told: &(dyn Fn(f32) + Sync), stop: &
     if let Some(to) = copied(edit, how) {
         let to = if to >= edit.clips[0].length { i64::MAX / 4 } else { to };
         join::join(&[join::Part { path: edit.clips[0].path.clone(), from: 0, to }], out)?;
+        // Its sound tracks came along, so what they are does too.
+        if let Some(t) = tag::read(&edit.clips[0].path) {
+            let _ = tag::write(out, &tag::Tag { id: String::new(), ..t });
+        }
         told(1.0);
         return Ok(Some(size_of(out)));
     }
@@ -391,6 +400,34 @@ pub mod tests {
         film.finish().unwrap();
     }
 
+    /// Makes a clip for pictures of the app: PADLOOM_DEMO=from;to adds the sound tracks a clip
+    /// recorded with Discord open has to a video that has none of them.
+    #[test]
+    #[ignore]
+    fn a_demo_clip_is_made() {
+        let Ok(names) = std::env::var("PADLOOM_DEMO") else { return };
+        let (from, to) = names.split_once(';').unwrap();
+        super::super::video::start_media().unwrap();
+        let info = join::info(Path::new(from)).unwrap();
+        let length = info.length.min(14 * SECOND);
+        let frames = (length as f64 / SECOND as f64 * 48_000.0) as i64;
+        let talk = |i: i64, every: i64, on: i64, off: i64| if (i / 4800 + off) % every < on { 0.35 + 0.65 * ((i / 700) as f64 * 0.7).sin().abs() } else { 0.0 };
+        let tapes: Vec<PathBuf> = (info.sounds as i64..4).map(|t| {
+            let path = scratch(&format!("demo {t}.pcm"));
+            let pcm: Vec<u8> = (0..frames).flat_map(|i| {
+                let game = 0.25 + 0.3 * ((i / 9000) as f64 * 0.37).sin().abs();
+                let loud = match t { 0 => game + talk(i, 60, 22, 8) * 0.4, 1 => talk(i, 47, 14, 30), 2 => game, _ => talk(i, 60, 22, 8) * 0.8 };
+                let v = ((i as f64 * 0.05).sin() * loud * 9000.0) as i16;
+                [v.to_le_bytes(), v.to_le_bytes()].concat()
+            }).collect();
+            std::fs::write(&path, pcm).unwrap();
+            path
+        }).collect();
+        join::join_with_sound(&[join::Part { path: from.into(), from: 0, to: length }], &[tapes], Path::new(to)).unwrap();
+        tag::write(Path::new(to), &tag::Tag { id: tag::new_id(), sounds: if info.sounds == 5 { vec![Voice::All, Voice::Rest, Voice::Discord, Voice::Mic, Voice::Mic] } else { vec![Voice::All, Voice::Mic, Voice::Rest, Voice::Discord] } }).unwrap();
+        println!("{:?}", join::info(Path::new(to)));
+    }
+
     fn tone(i: i64, track: usize) -> i16 {
         let hz = if track == 0 { 300.0 + 100.0 * (i / 48_000) as f64 } else { 2000.0 };
         ((i as f64 * hz * std::f64::consts::TAU / 48_000.0).sin() * 8000.0) as i16
@@ -522,6 +559,54 @@ pub mod tests {
         let out = saved(&open(&a), "small.mp4", How { side: 0, max_bytes: Some(60_000) });
         assert!(std::fs::metadata(&out).unwrap().len() <= 60_000);
         assert_eq!(numbers(&out).len(), 45);
+    }
+
+    #[test]
+    fn overlay_and_captions_are_in_what_is_saved() {
+        use super::super::captions::{Said, Style, lines};
+        use super::super::inputs::{self, Overlay};
+        let src = scratch("bare.mp4");
+        reel(&src, 60, 30, 1);
+        inputs::pretend(&src, inputs::made_up(2 * SECOND));
+        let mut e = open(&src);
+        (e.overlay, e.captions) = (Some(Overlay { on: false, ..Overlay::default() }), Some(Style { on: false, ..Style::default() }));
+        e.clips[0].said = Some(super::super::hear::Spoken { lines: lines(vec![Said { text: "stairs".into(), from: 0, to: 2 * SECOND, ..Default::default() }]), done: true });
+        assert!(copied(&e, &How::default()).is_some(), "switched off, the clip is copied as it is");
+        let dots = |p: &Path| join::picture(p, SECOND / 2).unwrap().2;
+        let bare = dots(&saved(&e, "bare out.mp4", How::default()));
+        // How much of an area, as left, top, right and bottom, isn't as it was.
+        let changed = |now: &[u8], a: [usize; 4]| (a[1]..a[3]).flat_map(|y| (a[0]..a[2]).map(move |x| (y * W + x) * 4)).filter(|i| now[*i].abs_diff(bare[*i]) > 40).count();
+        let (low_left, low_middle, top) = ([0, 100, 120, 180], [130, 120, 190, 160], [0, 0, 320, 90]);
+        e.overlay = Some(Overlay::default());
+        let one = dots(&saved(&e, "overlay.mp4", How::default()));
+        assert!(changed(&one, low_left) > 300 && changed(&one, top) == 0, "{} {}", changed(&one, low_left), changed(&one, top));
+        assert_eq!(changed(&one, low_middle), 0);
+        e.overlay = Some(Overlay { on: false, ..Overlay::default() });
+        e.captions = Some(Style::default());
+        let out = saved(&e, "captions.mp4", How::default());
+        let two = dots(&out);
+        assert!(changed(&two, low_middle) > 60 && changed(&two, [0, 100, 90, 180]) == 0 && changed(&two, top) == 0, "{}", changed(&two, low_middle));
+        // The pictures under them are the same ones, in the same order.
+        assert_eq!(numbers(&out), (0..60).collect::<Vec<_>>());
+        inputs::forget(&src);
+    }
+
+    #[test]
+    fn a_copy_says_what_its_sounds_are() {
+        let src = scratch("tagged.mp4");
+        reel(&src, 60, 30, 3);
+        let sounds = vec![Voice::All, Voice::Rest, Voice::Discord];
+        tag::write(&src, &tag::Tag { id: "one".into(), sounds: sounds.clone() }).unwrap();
+        let mut e = open(&src);
+        e.trim(at(40), false);
+        let out = saved(&e, "tagged end.mp4", How::default());
+        assert_eq!(join::info(&out).unwrap().sounds, 3);
+        // What was pressed belongs to the clip it was cut from, whose times it goes by.
+        assert_eq!(tag::read(&out).map(|t| (t.id, t.sounds)), Some((String::new(), sounds)));
+        // With one of them muted it can't be a copy.
+        e.clips[0].mute.discord = true;
+        assert!(copied(&e, &How::default()).is_none());
+        assert_eq!(join::info(&saved(&e, "tagged quiet.mp4", How::default())).unwrap().sounds, 1);
     }
 
     #[test]

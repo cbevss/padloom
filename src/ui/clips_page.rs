@@ -1,14 +1,16 @@
 //! The Clips page: the clips saved so far, the recorder that makes them, and, once a clip is
 //! opened, its editor.
 
-use super::App;
-use super::clip_editor::{Ask, Editor};
+use super::{App, burn};
+use super::clip_editor::{Ask, Editor, captions as speech};
 use super::clip_icons::{self as art, Coat, Icon};
 use super::theme::*;
 use crate::clips::edit::{Edit, Spot};
+use crate::clips::inputs::{self, Overlay};
 use crate::clips::save::{self, How};
+use crate::clips::captions::{self, Style};
 use crate::clips::{self, Clip, Doing, State, join, notes, video::SECOND};
-use crate::model::{ClipQuality, ClipsCfg, Config};
+use crate::model::{ClipQuality, ClipsCfg, Config, KbmSize};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Rect, Rounding, Sense, Stroke, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -156,7 +158,11 @@ impl Job {
     }
 
     /// Saves an edit as a new clip.
-    pub(super) fn film(ctx: &egui::Context, edit: Edit, out: PathBuf, how: How, copy: bool) -> Self {
+    pub(super) fn film(ctx: &egui::Context, mut edit: Edit, out: PathBuf, how: How, copy: bool) -> Self {
+        // The overlay as it is now, wherever it is put on another clip meanwhile.
+        edit.overlay = Some(edit.overlay());
+        edit.captions = Some(edit.captions());
+        inputs::forget(&out);
         // The new clip is of the same game, whatever it is called, and the moments marked in
         // the clips it is made of are in it too.
         let about: Vec<notes::About> = edit.clips.iter().map(|c| notes::about(&c.path)).collect();
@@ -321,6 +327,8 @@ pub(super) fn rename(from: &Path, name: &str) -> Result<PathBuf, ()> {
     for _ in 0..8 {
         if std::fs::rename(from, &to).is_ok() {
             notes::moved(from, &to);
+            inputs::forget(from);
+            inputs::forget(&to);
             if game.is_some() {
                 notes::change(&to, |a| a.game = game);
             }
@@ -442,6 +450,24 @@ fn settings(ui: &mut egui::Ui, c: &mut ClipsCfg) {
         toggle_row(ui, "Record the PC's sound", "Everything the PC plays: the game, and voice chat with it. Your own microphone is the switch below", &mut c.sound);
         toggle_row(ui, "Record my microphone", "Your voice, as a sound track of its own, so the editor can set how loud it is apart from the game", &mut c.mic);
         toggle_row(ui, "Play a sound when a clip is saved", "Windows' own notification sound", &mut c.beep);
+        ui.add_space(6.0);
+        section_title(ui, "Captions");
+        toggle_row(ui, "Auto captions", "What you say in the microphone, written over the clip when you open it in the editor. Change any word there and Padloom learns how you say it. It all happens on this PC", &mut c.captions);
+        if c.captions {
+            if !c.mic {
+                ui.label(rt("Captions need your microphone: switch on “Record my microphone” above.").size(12.5).color(pal().muted));
+            }
+            setting_row(ui, "Speech model", "Accurate takes longer to write and understands more", |ui| speech::model_picks(ui, &mut c.caption_model));
+            speech::model_box(ui, &mut c.caption_model);
+        }
+        ui.add_space(6.0);
+        section_title(ui, "Controller overlay");
+        toggle_row(ui, "Show what I press on clips", "Your controller, or your keyboard and mouse, over the clip. It is never on screen while you play: it shows in the editor, where you drag it anywhere, and in clips saved from there", &mut c.overlay);
+        if c.overlay {
+            setting_row(ui, "Keys it can show", "No other keys are kept. A bigger keyboard also keeps what you type in a game's chat, for anyone you send the clip to with the overlay on", |ui| {
+                segmented(ui, &mut c.overlay_keys, &[(KbmSize::Complete, "Full size"), (KbmSize::Full, "Compact"), (KbmSize::Gaming, "Gaming")]);
+            });
+        }
     });
 }
 
@@ -721,7 +747,7 @@ impl Page {
             paint.galley(tag.center() - text.size() / 2.0, text, white);
         }
         let mut left = pic.left() + 10.0;
-        for (on, icon, col) in [(card.about.star && !active, Icon::StarFull, GOLD), (card.about.edit.is_some(), Icon::Pen, white), (card.about.marks.iter().any(|m| m.score), Icon::Goal, MINT)] {
+        for (on, icon, col) in [(card.about.star && !active, Icon::StarFull, GOLD), (card.about.edit.as_ref().is_some_and(|e| !e.untouched()), Icon::Pen, white), (card.about.marks.iter().any(|m| m.score), Icon::Goal, MINT)] {
             if on {
                 let c = pos2(left + 9.0, pic.bottom() - 18.0);
                 icon.paint(&paint, c, 14.0, col);
@@ -902,9 +928,25 @@ impl App {
         }
         page.finish();
 
+        let shows = if self.snapshot.is_some() { &demo } else { &cfg.clips };
+        inputs::set_usual(shows.overlay.then_some(shows.overlay_look));
+        captions::set_usual(shows.captions.then_some(shows.caption_look));
+        let model = shows.caption_model;
+        burn::set_glow(cfg.overlay.glow.rgb().map(|[r, g, b]| egui::Color32::from_rgb(r, g, b)));
         if let Some(mut editor) = page.editor.take() {
+            editor.model = model;
             let asked = editor.show(ctx, page.job.is_some(), &page.cards);
             page.loud = Some(editor.loud);
+            // The next clip begins with the overlay where it was put on this one.
+            if let Some(o) = editor.overlay_chosen() {
+                let look = &mut if self.snapshot.is_some() { &mut demo } else { &mut cfg.clips }.overlay_look;
+                *look = Overlay { on: true, ..o };
+            }
+            let shows = if self.snapshot.is_some() { &mut demo } else { &mut cfg.clips };
+            if let Some(s) = editor.captions_chosen() {
+                shows.caption_look = Style { on: true, ..s };
+            }
+            shows.caption_model = editor.model;
             let mut keep = true;
             match asked {
                 Some(Ask::Close) => keep = false,

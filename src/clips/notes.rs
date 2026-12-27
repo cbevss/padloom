@@ -78,6 +78,11 @@ pub fn only_in_memory() {
     }
 }
 
+/// Whether nothing is to be kept on disk.
+pub fn in_memory() -> bool {
+    BOOK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|b| b.file.is_none())
+}
+
 fn name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }

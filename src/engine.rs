@@ -880,6 +880,11 @@ fn run(shared: Arc<Shared>) {
                 p.snap.gyro = p.product.map(crate::motion::take).unwrap_or_default();
             }
         }
+        // What is held goes with the clip being recorded: as it is on the real controller.
+        crate::clips::inputs::feed(inputs.first().map(|p| {
+            let kind = ControllerKind::detect(p.vendor, p.product, &p.name);
+            (&p.snap, kind, kind == ControllerKind::PlayStation && ControllerKind::is_edge(p.vendor, p.product, &p.name))
+        }));
         // The DualSense's mute button switches its orange light on and off, as it does on a PS5.
         crate::mutelight::pressed(inputs.iter().any(|p| p.vendor == Some(SONY) && p.product.is_some_and(|id| [0x0CE6, 0x0DF2].contains(&id)) && p.snap.buttons[Btn::Misc1.index()]));
         // Directly read controllers have no disconnect event, so let go of any that have gone.

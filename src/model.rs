@@ -1872,11 +1872,22 @@ pub struct ClipsCfg {
     pub on_score: bool,
     /// Record your microphone too, as a sound track of its own.
     pub mic: bool,
+    /// Keep what is held on the controller, or the keyboard and mouse, to show over the clip.
+    pub overlay: bool,
+    /// The keyboard layout whose keys are kept with a clip; no others are.
+    pub overlay_keys: KbmSize,
+    /// Where the overlay was put last: it starts there on the next clip.
+    pub overlay_look: crate::clips::inputs::Overlay,
+    /// Write what is said in the microphone over a clip opened in the editor.
+    pub captions: bool,
+    pub caption_model: crate::clips::hear::Model,
+    /// How the captions looked last.
+    pub caption_look: crate::clips::captions::Style,
 }
 
 impl Default for ClipsCfg {
     fn default() -> Self {
-        Self { enabled: false, seconds: 30, fps: 60, max_height: 1080, on_score: false, mic: false, quality: ClipQuality::Medium, sound: true, beep: true, save_key: None, record_key: None }
+        Self { enabled: false, seconds: 30, fps: 60, max_height: 1080, on_score: false, mic: false, quality: ClipQuality::Medium, sound: true, beep: true, save_key: None, record_key: None, overlay: true, overlay_keys: KbmSize::Gaming, overlay_look: Default::default(), captions: true, caption_model: Default::default(), caption_look: Default::default() }
     }
 }
 

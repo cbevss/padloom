@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BANNERS, FRIEND, LOGIN, MINUTE, SECOND, id, own, psn, siege, world, xbox } from "./fakes.mjs";
+import { BANNERS, FRIEND, MINUTE, SECOND, id, own, psn, siege, world, xbox } from "./fakes.mjs";
 
 // Nordwind has a Ubisoft account with a profile on PC, PlayStation and Xbox. Birch has another.
 const NORD = id(1), NORD_PS = id(11), NORD_XB = id(12), BIRCH = id(2), BIRCH_PS = id(21);
@@ -475,16 +475,16 @@ test("everyone behind one half of an IPv6 address counts as one", async () => {
 // ---- by a friend request ----
 
 /** The town with the maker, who has signed in the Ubisoft account that friend requests go to, and no service that knows consoles. */
-async function friendly({ lasting = true, out = false, login = null, ...more } = {}) {
+async function friendly({ lasting = true, out = false, ...more } = {}) {
   const w = town({ linked: false, ...more }), boss = w.user("Rook1");
   const admin = await w.signIn(boss);
   await w.env.ACCOUNTS.get("accounts").setAdmin(boss, true);
   w.lasting = lasting;
   const rule = (what) => w.api("admin/claims", what, admin), read = async () => (await w.api("admin/claims", undefined, admin)).ubisoft;
-  // What Ubisoft gives the maker's PC for the email and password.
+  // What Ubisoft's page keeps once the maker has signed in there.
   const given = lasting ? { remember: "lasting-ticket-of-the-maker" } : { ticket: "short-ticket-of-the-maker", session: "a-session-of-the-maker" };
-  const enter = () => (w.remembered.add(given.remember), w.tickets.add(given.ticket), rule({ do: "ubisoft", ...given, ...(login ? { login } : {}) }));
-  if (!out) assert.deepEqual(await enter(), { status: 200, ok: true, on: true, name: FRIEND.name, problem: null, saved: Boolean(login), unsaved: null });
+  const enter = () => (w.remembered.add(given.remember), w.tickets.add(given.ticket), rule({ do: "ubisoft", ...given }));
+  if (!out) assert.deepEqual(await enter(), { status: 200, ok: true, on: true, name: FRIEND.name, problem: null });
   return { w, rule, read, enter };
 }
 /** Signs in the plain way and says that a friend request will come from the account of a profile. */
@@ -712,12 +712,12 @@ test("until the maker has signed in at Ubisoft there is no such way", async () =
     const { begun, said } = await asks(w, user, NORD);
     assert.deepEqual([begun.routes[0].state, begun.friend, said.status, (await w.api(`claims/public?ids=${NORD}`)).routes.ubisoft], ["unavailable", undefined, 501, false]);
   };
-  assert.deepEqual(await read(), { on: false, name: null, problem: null, saved: false });
+  assert.deepEqual(await read(), { on: false, name: null, problem: null });
   await shut();
   await enter();
   assert.equal((await w.api(`claims/public?ids=${NORD}`)).routes.ubisoft, true);
   assert.equal((await rule({ do: "ubisoft", out: true })).ok, true);
-  assert.deepEqual(await read(), { on: false, name: null, problem: null, saved: false });
+  assert.deepEqual(await read(), { on: false, name: null, problem: null });
   await shut();
   // Nobody but an admin can do any of that.
   assert.equal((await w.api("admin/claims", { do: "ubisoft", out: true }, await w.signIn(user))).status, 404);
@@ -731,14 +731,14 @@ test("a sign-in that Ubisoft doesn't take, or that can't read friends, changes n
   assert.equal((await rule({ do: "ubisoft", remember: "lasting-ticket-of-the-maker" })).problem, "unreachable");
   w.ubisoft = "friendless";
   assert.equal((await rule({ do: "ubisoft", remember: "lasting-ticket-of-the-maker" })).problem, "friends");
-  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null, saved: false });
+  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null });
 });
 
 test("it stays signed in by itself for as long as Ubisoft lets it, with or without a lasting ticket", async () => {
   for (const lasting of [true, false]) {
     const { w, read } = await friendly({ lasting });
     await w.wait(40 * 24 * 60 * MINUTE);
-    assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null, saved: false });
+    assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null });
     // Cleared out of memory, and with a ticket that Ubisoft has dropped before its time.
     w.env.ACCOUNTS.evict("accounts");
     if (lasting) w.tickets.clear();
@@ -753,13 +753,13 @@ test("an outage at Ubisoft signs nobody out, and a refusal does, and is told to 
   const { w, read, enter } = await friendly();
   w.ubisoft = "down";
   await w.wait(3 * 24 * 60 * MINUTE);
-  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: "unreachable", saved: false });
+  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: "unreachable" });
   w.ubisoft = "ok";
   await w.wait(60 * MINUTE);
-  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null, saved: false });
+  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null });
   w.ubisoft = "refused";
   await w.wait(2 * 24 * 60 * MINUTE);
-  assert.deepEqual(await read(), { on: false, name: FRIEND.name, problem: "refused", saved: false });
+  assert.deepEqual(await read(), { on: false, name: FRIEND.name, problem: "refused" });
   const tries = w.asked.length;
   await w.wait(5 * 24 * 60 * MINUTE);
   assert.equal(w.asked.length, tries, "it isn't tried over and over");
@@ -776,85 +776,26 @@ test("a claim made by a friend request can't be looked at again by itself, and i
   assert.equal(w.rows("claims")[0].status, "verified");
 });
 
-test("with the login saved it signs itself back in once Ubisoft has signed it out", async () => {
-  for (const lasting of [true, false]) {
-    const { w, read } = await friendly({ lasting, login: LOGIN }), all = { on: true, name: FRIEND.name, problem: null, saved: true };
-    assert.deepEqual([await read(), w.logins], [all, 1]);
-    // It isn't used for as long as the ticket is good.
-    await w.wait(10 * 24 * 60 * MINUTE);
-    assert.deepEqual([await read(), w.logins], [all, 1]);
-    // Signed out everywhere, and with somebody waiting: they notice nothing.
-    const { look } = await asks(w, w.user("Birch"), NORD);
-    w.tickets.clear(), w.remembered.clear(), w.env.ACCOUNTS.evict("accounts");
-    w.friends.set(NORD, RECEIVED);
-    await w.wait(6 * SECOND);
-    assert.equal((await look()).claim.status, "verified");
-    assert.deepEqual([await read(), w.logins], [all, 2]);
-    // The same with nobody there, by itself, however often.
-    w.tickets.clear(), w.remembered.clear();
-    await w.wait(2 * 24 * 60 * MINUTE);
-    assert.deepEqual([await read(), w.logins], [all, 3]);
-  }
+test("Ubisoft's check for programs signs nobody out, and a sign-in it turns away is told apart", async () => {
+  const { w, read, enter } = await friendly();
+  w.ubisoft = "checked";
+  await w.wait(3 * 24 * 60 * MINUTE);
+  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: "blocked" });
+  // Not tried more than once an hour or so.
+  const tries = w.asked.length;
+  await w.wait(24 * 60 * MINUTE);
+  assert.ok(w.asked.length > tries && w.asked.length <= tries + 25, `${w.asked.length - tries}`);
+  w.ubisoft = "ok";
+  await w.wait(3 * 60 * MINUTE);
+  assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null });
+
+  const other = await friendly({ out: true });
+  other.w.ubisoft = "checked";
+  assert.deepEqual([await other.enter(), await other.read()], [{ status: 200, ok: false, problem: "blocked" }, { on: false, name: null, problem: null }]);
 });
 
-test("without the Worker's key no login is saved", async () => {
-  const { w, rule } = await friendly({ out: true });
-  w.remembered.add("lasting-ticket-of-the-maker");
-  w.env.STATS_CC_KEY = "";
-  const said = await rule({ do: "ubisoft", remember: "lasting-ticket-of-the-maker", login: LOGIN });
-  assert.deepEqual([said.on, said.saved, said.unsaved, w.rows("ubisoft")[0].login], [true, false, "unreachable", null]);
-});
-
-test("a saved login lies there locked, and goes when the maker signs out", async () => {
-  const { w, rule, read } = await friendly({ login: LOGIN }), kept = w.rows("ubisoft")[0].login;
-  assert.ok(kept.length > 40 && ![LOGIN.email, LOGIN.password, btoa(LOGIN.email)].some((t) => w.everything().includes(t)));
-  // The same login never looks the same twice, and with another key of the Worker's it can't be opened.
-  assert.notEqual((await friendly({ login: LOGIN })).w.rows("ubisoft")[0].login, kept);
-  assert.equal((await rule({ do: "ubisoft", out: true })).ok, true);
-  assert.deepEqual([w.count("ubisoft"), (await read()).saved], [0, false]);
-
-  const other = await friendly({ login: LOGIN });
-  other.w.env.STATS_CC_KEY = "another";
-  other.w.tickets.clear(), other.w.remembered.clear();
-  await other.w.wait(2 * 24 * 60 * MINUTE);
-  assert.deepEqual([await other.read(), other.w.logins], [{ on: false, name: FRIEND.name, problem: "refused", saved: false }, 1]);
-});
-
-test("a password that isn't right any more, or a two-step code, is never tried twice", async () => {
-  for (const [change, problem] of [[{ password: "changed" }, "refused"], [{ login: "code" }, "code"]]) {
-    const { w, read } = await friendly({ login: LOGIN });
-    Object.assign(w, change);
-    w.tickets.clear(), w.remembered.clear();
-    await w.wait(30 * 24 * 60 * MINUTE);
-    assert.deepEqual([await read(), w.logins, w.rows("ubisoft")[0].login], [{ on: false, name: FRIEND.name, problem, saved: false }, 2, null]);
-  }
-});
-
-test("when Ubisoft can't take the login just now it is tried again, not often, until it does", async () => {
-  for (const [how, most] of [[{ login: "limited" }, 25], [{ login: "blocked" }, 2]]) {
-    const { w, read } = await friendly({ login: LOGIN });
-    Object.assign(w, how);
-    w.tickets.clear(), w.remembered.clear();
-    await w.wait(2 * 24 * 60 * MINUTE);
-    assert.deepEqual(await read(), { on: false, name: FRIEND.name, problem: how.login, saved: true });
-    assert.ok(w.logins > 1 && w.logins <= 1 + most, `${how.login}: ${w.logins}`);
-    w.login = "ok";
-    await w.wait(25 * 60 * MINUTE);
-    assert.deepEqual(await read(), { on: true, name: FRIEND.name, problem: null, saved: true });
-  }
-});
-
-test("a login that doesn't work from here isn't saved, and the maker is told so", async () => {
-  const { w, rule, read } = await friendly({ out: true });
-  w.remembered.add("lasting-ticket-of-the-maker");
-  const save = (login) => rule({ do: "ubisoft", remember: "lasting-ticket-of-the-maker", login });
-  for (const [how, login, why] of [["code", LOGIN, "code"], ["blocked", LOGIN, "blocked"], ["ok", { ...LOGIN, password: "wrong" }, "refused"], ["ok", { email: 7 }, "refused"], ["ok", {}, "refused"]]) {
-    w.login = how;
-    assert.deepEqual(await save(login), { status: 200, ok: true, on: true, name: FRIEND.name, problem: null, saved: false, unsaved: why });
-    assert.deepEqual([w.rows("ubisoft")[0].login, (await read()).on], [null, true]);
-  }
-  w.login = "ok";
-  assert.equal((await save(LOGIN)).saved, true);
-  // Signing in again without it lets go of it.
-  assert.equal((await rule({ do: "ubisoft", remember: "lasting-ticket-of-the-maker" })).saved, false);
+test("an email and a password sent along by an older Padloom are kept nowhere", async () => {
+  const { w, rule } = await friendly(), login = { email: "claims@example.test", password: "made up" };
+  assert.deepEqual(await rule({ do: "ubisoft", remember: "lasting-ticket-of-the-maker", login }), { status: 200, ok: true, on: true, name: FRIEND.name, problem: null });
+  assert.ok(![login.email, login.password].some((l) => w.everything().includes(l)));
 });

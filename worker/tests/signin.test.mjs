@@ -26,7 +26,7 @@ test("anything but for=claim is a normal sign-in", async () => {
 });
 
 test("signing in to claim keeps the PlayStation and Xbox connections for ten minutes, and no key", async () => {
-  const w = world(), user = w.user("Nordwind", [psn("7000000001", "Nordwind"), xbox("2533000000000001", "Nord wind", { verified: false }), xbox("2533000000000002", "Old", { revoked: true }), { id: "x1", name: "nordwind", type: "github", verified: true }]);
+  const w = world(), user = w.user("Nordwind", [psn("7000000001", "Nordwind"), xbox("2533000000000001", "Nord wind", { verified: false }), xbox("2533000000000002", "Old", { revoked: true }), { id: "github-of-nordwind", name: "nordwind", type: "github", verified: true }]);
   const { scope, code, kept } = await w.browse(user, { claim: true });
   assert.equal(scope, "identify connections");
   assert.equal(w.revoked.length, 1);

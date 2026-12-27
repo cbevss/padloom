@@ -193,6 +193,13 @@ impl Drop for Player {
     }
 }
 
+/// What was held at a moment, if the overlay is shown and it was recorded.
+pub fn held(edit: &Edit, spot: Spot) -> Option<(super::inputs::Held, super::inputs::Overlay)> {
+    let o = edit.overlay();
+    let log = super::inputs::of(&edit.clips.get(spot.clip).filter(|_| o.on)?.path)?;
+    Some((log.at(spot.at, o.what)?, log.fitted(o)))
+}
+
 /// What the edit makes of a moment, but for its dots.
 pub fn scene(edit: &Edit, spot: Spot) -> Scene {
     Scene {
@@ -200,6 +207,8 @@ pub fn scene(edit: &Edit, spot: Spot) -> Scene {
         look: edit.look,
         light: edit.light(edit.when(spot)),
         words: edit.words.iter().filter(|w| w.clip == spot.clip && (w.from..w.to).contains(&spot.at)).cloned().collect(),
+        held: held(edit, spot),
+        said: Some(edit.captions()).filter(|s| s.on).and_then(|s| edit.caption(spot).map(|(line, word)| super::captions::drawn(line, word, &s))),
     }
 }
 

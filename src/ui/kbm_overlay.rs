@@ -481,7 +481,7 @@ pub struct Pick<'a> {
     pub accent: Color32,
 }
 
-fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, glow: Color32, pick: Option<&Pick>) -> Option<u16> {
+fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, extra: &dyn Fn(Extra) -> bool, glow: Color32, pick: Option<&Pick>) -> Option<u16> {
     crate::mice::start();
     let model = crate::mice::current();
     let keys = keys(size);
@@ -579,7 +579,7 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
         }
     }
     let m = Rect::from_min_size(pos2(origin.x + unit * (row_w + MOUSE_GAP), origin.y), vec2(unit * (mouse_w - MOUSE_GAP), total.y));
-    if let Some(vk) = mouse(ui, &p, m, model, down, &crate::mice::extra_down, glow, pick) {
+    if let Some(vk) = mouse(ui, &p, m, model, down, extra, glow, pick) {
         clicked = Some(vk);
     }
     clicked
@@ -587,12 +587,17 @@ fn draw(ui: &egui::Ui, rect: Rect, size: KbmSize, down: &dyn Fn(u16) -> bool, gl
 
 /// Paints the keyboard and mouse into `rect`. `down` says whether a key or mouse button is held.
 pub fn paint(ui: &egui::Ui, rect: Rect, size: KbmSize, down: impl Fn(u16) -> bool, glow: Color32) {
-    draw(ui, rect, size, &down, glow, None);
+    draw(ui, rect, size, &down, &crate::mice::extra_down, glow, None);
+}
+
+/// Paints it with nothing lit but what `down` says, whatever the mouse is doing now.
+pub fn paint_only(ui: &egui::Ui, rect: Rect, size: KbmSize, down: impl Fn(u16) -> bool, glow: Color32) {
+    draw(ui, rect, size, &down, &|_| false, glow, None);
 }
 
 /// Paints it with keys you can click. Returns the key or mouse button that was clicked.
 pub fn paint_pick(ui: &egui::Ui, rect: Rect, size: KbmSize, down: impl Fn(u16) -> bool, glow: Color32, pick: &Pick) -> Option<u16> {
-    draw(ui, rect, size, &down, glow, Some(pick))
+    draw(ui, rect, size, &down, &crate::mice::extra_down, glow, Some(pick))
 }
 
 #[cfg(test)]

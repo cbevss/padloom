@@ -229,9 +229,9 @@ export class Accounts extends DurableObject {
     return this.friends.about();
   }
 
-  /** The maker signs that account in, with what Ubisoft gave them for it and the login where they want it saved, or out. */
-  async setUbisoft(admin, { out = false, remember, ticket, session, login }) {
-    const said = out === true ? this.friends.signOut() : await this.friends.signIn({ remember: remember ?? null, ticket: ticket ?? null, session: session ?? null, login: login ?? null });
+  /** The maker signs that account in, with what Ubisoft gave them for it, or out. */
+  async setUbisoft(admin, { out = false, remember, ticket, session }) {
+    const said = out === true ? this.friends.signOut() : await this.friends.signIn({ remember: remember ?? null, ticket: ticket ?? null, session: session ?? null });
     this.owned.note(admin, out === true ? "ubisoft_out" : "ubisoft_in", "", said.ok ? "ok" : said.problem);
     await this.wake();
     return said;

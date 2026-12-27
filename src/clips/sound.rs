@@ -4,6 +4,7 @@
 
 use super::audio::{RATE, Resampler, to_stereo};
 use super::edit::Edit;
+use super::tag::{self, Voice};
 use super::video::SECOND;
 use std::collections::HashMap;
 use std::fs::File;
@@ -71,6 +72,34 @@ impl Track {
         }
     }
 
+    /// How loud each hundredth of a second is, 0 to 255.
+    pub fn wave(&self) -> Vec<u8> {
+        self.wave.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// What is said from one moment to another, as speech is listened to: one side, 16,000
+    /// samples a second.
+    pub fn speech(&self, from: i64, to: i64) -> Vec<f32> {
+        // What is too high for that rate is taken out first, or it would come back as noise.
+        const REACH: usize = 24;
+        static SOFT: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+        let soft = SOFT.get_or_init(|| {
+            let each = |i: i32| {
+                let (x, k) = (i as f32, std::f32::consts::PI);
+                let sinc = if i == 0 { 1.0 } else { (k * x * 0.31).sin() / (k * x * 0.31) };
+                sinc * (0.5 + 0.5 * (k * x / (REACH as f32 + 1.0)).cos())
+            };
+            let all: Vec<f32> = (-(REACH as i32)..=REACH as i32).map(each).collect();
+            let sum: f32 = all.iter().sum();
+            all.iter().map(|v| v / sum / 65536.0).collect()
+        });
+        let count = (frames(to.max(from)) - frames(from)) as usize / 3;
+        let mut got = vec![[0i16; 2]; count * 3 + REACH * 2 + 1];
+        self.read(frames(from) - REACH as i64, &mut got);
+        let one: Vec<f32> = got.iter().map(|s| s[0] as f32 + s[1] as f32).collect();
+        (0..count).map(|n| one[n * 3..].iter().zip(soft).map(|(s, k)| s * k).sum()).collect()
+    }
+
     fn push(&self, buffer: &mut std::io::BufWriter<&File>, pcm: &[i16]) -> std::io::Result<()> {
         let bytes = unsafe { std::slice::from_raw_parts(pcm.as_ptr().cast::<u8>(), pcm.len() * 2) };
         buffer.write_all(bytes)?;
@@ -95,6 +124,8 @@ impl Track {
 /// Every sound track of a file, opened up in the background.
 pub struct Sound {
     pub tracks: Vec<Track>,
+    /// What each of them holds.
+    pub voices: Vec<Voice>,
     done: AtomicBool,
     dropped: AtomicBool,
 }
@@ -112,7 +143,8 @@ impl Sound {
         let _ = super::video::start_media();
         let streams = streams(path).unwrap_or_default();
         let tracks: Vec<Track> = streams.iter().filter_map(|_| Track::new().ok()).collect();
-        let s = Arc::new(Sound { tracks, done: AtomicBool::new(false), dropped: AtomicBool::new(false) });
+        let voices = voices(path, tracks.len());
+        let s = Arc::new(Sound { tracks, voices, done: AtomicBool::new(false), dropped: AtomicBool::new(false) });
         open.insert(path.to_path_buf(), Arc::downgrade(&s));
         let (weak, path) = (Arc::downgrade(&s), path.to_path_buf());
         let _ = std::thread::Builder::new().name("padloom-clip-sound-open".into()).spawn(move || {
@@ -155,6 +187,12 @@ fn streams(path: &Path) -> Result<Vec<u32>> {
         i += 1;
     }
     Ok(out)
+}
+
+/// What each of a file's sound tracks holds. A clip Padloom recorded says so itself; in any
+/// other the first is taken to be the game, and what comes after it a voice.
+pub fn voices(path: &Path, count: usize) -> Vec<Voice> {
+    tag::read(path).map(|t| t.sounds).filter(|s| s.len() == count).unwrap_or_else(|| (0..count).map(|n| if n == 0 { Voice::All } else { Voice::Mic }).collect())
 }
 
 fn open_up(path: &Path, stream: u32, n: usize, to: &Weak<Sound>) -> Result<()> {
@@ -238,7 +276,8 @@ struct Lane {
 pub struct Mix {
     clips: Vec<Arc<Sound>>,
     lanes: Vec<Lane>,
-    loud: [f32; 2],
+    /// How loud each track of each clip is.
+    loud: Vec<Vec<f32>>,
     music: Option<(Arc<Sound>, i64, f32)>,
     fade: [i64; 2],
     length: i64,
@@ -256,7 +295,8 @@ impl Mix {
             lane
         }).collect();
         let music = edit.music.as_ref().map(|m| (Sound::of(&m.path), frames(m.from), m.loud));
-        Self { clips, loud: edit.loud, music, fade: edit.fade.map(frames), length: lanes.last().map_or(0, |l| l.ends), lanes }
+        let loud = clips.iter().enumerate().map(|(n, c)| edit.gains(n, &c.voices)).collect();
+        Self { clips, loud, music, fade: edit.fade.map(frames), length: lanes.last().map_or(0, |l| l.ends), lanes }
     }
 
     /// How many samples the video's sound is.
@@ -281,7 +321,7 @@ impl Mix {
         for lane in self.lanes.iter().filter(|l| l.starts < end && l.ends > at) {
             let (a, b) = (lane.starts.max(at), lane.ends.min(end));
             for (n, track) in self.clips[lane.clip].tracks.iter().enumerate() {
-                let loud = self.loud[n.min(1)];
+                let loud = self.loud[lane.clip].get(n).copied().unwrap_or(0.0);
                 if loud <= 0.0 {
                     continue;
                 }
@@ -405,7 +445,7 @@ mod tests {
         let t = Track::new().unwrap();
         let pcm: Vec<i16> = (0..seconds * RATE as usize).flat_map(|i| [wave(i); 2]).collect();
         t.push(&mut std::io::BufWriter::new(&t.file), &pcm).unwrap();
-        Arc::new(Sound { tracks: vec![t], done: AtomicBool::new(true), dropped: AtomicBool::new(false) })
+        Arc::new(Sound { tracks: vec![t], voices: vec![Voice::All], done: AtomicBool::new(true), dropped: AtomicBool::new(false) })
     }
 
     fn tone(hz: f64, loud: f64) -> impl Fn(usize) -> i16 {
@@ -420,7 +460,7 @@ mod tests {
             }
             lane
         }).collect();
-        Mix { clips: vec![sound], loud: edit.loud, music, fade: edit.fade.map(frames), length: lanes.last().map_or(0, |l| l.ends), lanes }
+        Mix { loud: vec![edit.gains(0, &sound.voices)], clips: vec![sound], music, fade: edit.fade.map(frames), length: lanes.last().map_or(0, |l| l.ends), lanes }
     }
 
     fn run(m: &Mix, from: f64, seconds: f64) -> Vec<i16> {

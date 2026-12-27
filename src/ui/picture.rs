@@ -248,7 +248,8 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, m
         // pressed, and stays lit for as long as the controller's light is on.
         if e == Element::Button(Btn::Misc1) && matches!(model, PictureModel::DualSense | PictureModel::DualSenseEdge) {
             glow = Color32::from_rgb(255, 146, 30);
-            if crate::mutelight::on() {
+            // In a clip, the light as it is now says nothing.
+            if opts.slot != "clip" && crate::mutelight::on() {
                 level = 1.0;
             }
         }

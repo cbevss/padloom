@@ -430,6 +430,17 @@ fn fonts_dir() -> std::path::PathBuf {
     std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts")
 }
 
+/// The fonts and the style for a window of its own that is only drawn from, never shown.
+pub fn apply_quietly(ctx: &egui::Context) {
+    let made = FONT_DEFS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    ctx.set_fonts(made.unwrap_or_else(|| {
+        let mut fonts = FontDefinitions::default();
+        load_system_fonts(&mut fonts);
+        fonts
+    }));
+    apply_style(ctx);
+}
+
 /// Fonts and style. Called once per window at start.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();

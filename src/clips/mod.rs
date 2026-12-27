@@ -6,7 +6,10 @@
 //! nothing leaves this PC.
 
 pub mod audio;
+pub mod captions;
 pub mod edit;
+pub mod hear;
+pub mod inputs;
 pub mod join;
 pub mod look;
 pub mod notes;
@@ -14,8 +17,11 @@ pub mod play;
 pub mod read;
 pub mod save;
 pub mod sound;
+pub mod tag;
 pub mod tape;
 pub mod video;
+pub mod voice;
+pub mod whisper;
 
 use crate::model::{ClipQuality, ClipsCfg};
 use crate::scripts::Inputs;
@@ -25,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use tag::Voice;
 use video::SECOND;
 
 /// How long each piece of the recording is.
@@ -339,7 +346,8 @@ struct Next {
 struct Rec {
     screen: video::Screen,
     shape: video::Shape,
-    /// Listening to the PC's sound and to the microphone, and what has been heard.
+    /// Listening to the PC's sound and to the microphone, and what has been heard: one for each
+    /// of the sounds in the recorder's `shape`.
     sounds: Vec<(audio::Listener, tape::Tape)>,
     open: Option<Open>,
     next: Option<Next>,
@@ -397,7 +405,7 @@ struct Recorder {
     long_from: Option<(u64, Instant)>,
     rec: Option<Rec>,
     /// What the pieces there are were recorded as: ones of another shape can't be joined to them.
-    shape: Option<(video::Shape, usize)>,
+    shape: Option<(video::Shape, Vec<Voice>)>,
     jobs: Vec<Job>,
     /// How many times in a row recording broke off.
     broke: u32,
@@ -414,14 +422,13 @@ impl Recorder {
         let to = video::fit(screen.w, screen.h, cfg.max_height);
         let fps = if cfg.fps <= 30 { 30 } else { 60 };
         let origin = Instant::now();
-        let mut sounds = Vec::new();
-        for (wanted, mic) in [(cfg.sound, false), (cfg.mic, true)] {
-            if wanted {
-                sounds.push((audio::Listener::start(mic), tape::Tape::new(origin)));
-            }
-        }
+        // All there is to hear comes first: other players play the first sound track alone.
+        // Discord, and everything but Discord, come after it for the editor to choose from.
+        let voices: Vec<Voice> = [(cfg.sound, Voice::All), (cfg.mic, Voice::Mic), (cfg.sound, Voice::Rest), (cfg.sound, Voice::Discord)].into_iter().filter(|v| v.0).map(|v| v.1).collect();
+        let sounds = voices.iter().map(|v| (audio::Listener::start(*v), tape::Tape::new(origin))).collect();
         let shape = video::Shape { from: (screen.w, screen.h), to, fps, bits_per_second: bit_rate(cfg.quality, to, fps) };
-        if self.shape.is_some_and(|s| s != (shape, sounds.len())) {
+        let now = Some((shape, voices));
+        if self.shape.is_some() && self.shape != now {
             // The screen's size changed: what there is of a long recording is saved, and a new one begun.
             if self.long_from.is_some() {
                 self.end_long(cfg, game);
@@ -429,7 +436,7 @@ impl Recorder {
             }
             self.pieces.clear();
         }
-        self.shape = Some((shape, sounds.len()));
+        self.shape = now;
         self.rec = Some(Rec { screen, shape, sounds, open: None, next: None, ended: None });
         Ok(())
     }
@@ -489,19 +496,27 @@ impl Recorder {
         }
         let dir = folder();
         let _ = std::fs::create_dir_all(&dir);
+        let voices = self.shape.as_ref().map(|s| s.1.clone()).unwrap_or_default();
+        // What was held goes with it, taken now: the recorder soon lets go of the oldest.
+        let held = inputs::so_far();
         let out = dir.join(format!("{} {}{}.mp4", file_name(game), stamp(), if long { " recording" } else { "" }));
         let made = std::thread::Builder::new().name("padloom-clip-save".into()).spawn(move || {
             // The last of the sound arrives a moment after it was heard.
             std::thread::sleep(Duration::from_millis(80));
-            let length = put_together(&pieces, from, &out).inspect_err(|_| {
+            let (length, sounds) = put_together(&pieces, &voices, from, &out).inspect_err(|_| {
                 let _ = std::fs::remove_file(&out);
             })?;
             // A clip begins at a picture a video can start from, a little before it was asked to.
             let whole: i64 = pieces.iter().map(|p| p.length).sum();
-            let marks = marks_in(&pieces, (whole - length).clamp(0, from), Vec::from(lock(&MARKS).clone()).as_slice());
+            let from = (whole - length).clamp(0, from);
+            let marks = marks_in(&pieces, from, Vec::from(lock(&MARKS).clone()).as_slice());
             if !marks.is_empty() {
                 notes::change(&out, |a| a.marks = marks);
             }
+            let id = tag::new_id();
+            inputs::keep(&out, &id, &inputs::taken(&held, &pieces, from));
+            let _ = tag::write(&out, &tag::Tag { id, sounds });
+            inputs::forget(&out);
             Ok(out)
         });
         self.jobs.extend(made.ok().map(|made| Job { made, long, beep }));
@@ -608,13 +623,23 @@ impl Recorder {
     }
 }
 
-/// Joins pieces into one video that begins `from` into the first of them.
-fn put_together(pieces: &[Piece], from: i64, out: &Path) -> windows::core::Result<i64> {
+/// Whether there is anything to hear in a file of plain samples.
+fn heard(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|b| b.chunks_exact(2).any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 24))
+}
+
+/// Joins pieces into one video that begins `from` into the first of them. Gives its length and
+/// what its sound tracks hold: Discord has one only where it was heard.
+fn put_together(pieces: &[Piece], voices: &[Voice], from: i64, out: &Path) -> windows::core::Result<(i64, Vec<Voice>)> {
     video::start_media()?;
     let good: Vec<(usize, &Piece)> = pieces.iter().enumerate().filter(|(_, p)| p.files.settled()).collect();
     let videos: Vec<join::Part> = good.iter().map(|(i, p)| join::Part { path: p.files.video.clone(), from: if *i == 0 { from } else { 0 }, to: i64::MAX }).collect();
-    let sounds: Vec<Vec<PathBuf>> = good.iter().map(|(_, p)| p.files.sounds.clone()).collect();
-    join::join_with_sound(&videos, &sounds, out)
+    let of = |v: Voice| voices.iter().position(|x| *x == v);
+    let talk = of(Voice::Discord).is_some_and(|n| good.iter().any(|(_, p)| p.files.sounds.get(n).is_some_and(|s| heard(s))));
+    let kept: Vec<usize> = (0..voices.len()).filter(|n| talk || !matches!(voices[*n], Voice::Rest | Voice::Discord)).collect();
+    let sounds: Vec<Vec<PathBuf>> = good.iter().map(|(_, p)| kept.iter().filter_map(|n| p.files.sounds.get(*n).cloned()).collect()).collect();
+    let length = join::join_with_sound(&videos, &sounds, out)?;
+    Ok((length, kept.iter().map(|n| voices[*n]).collect()))
 }
 
 fn run() {
@@ -622,6 +647,8 @@ fn run() {
     // Pieces left by a run that was cut short.
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::create_dir_all(&tmp);
+    // What was kept for clips long gone, looked for once each time Padloom starts.
+    let _ = std::thread::Builder::new().name("padloom-clip-tidy".into()).spawn(|| inputs::tidy(&library().into_iter().map(|c| c.path).collect::<Vec<_>>()));
     let mut r = Recorder::new(tmp);
     // Waits as short as a picture need a finer clock than Windows keeps by itself.
     unsafe { windows::Win32::Media::timeBeginPeriod(1) };
@@ -750,6 +777,9 @@ fn run() {
                 std::thread::sleep(Duration::from_millis(300));
             }
         }
+        // What is held is kept for as far back as the pieces go, and only while one is being made.
+        let back = |cfg: &ClipsCfg| if r.long_from.is_some() { Duration::MAX } else { Duration::from_secs(cfg.seconds as u64 + 15) };
+        inputs::record(want.as_ref().filter(|cfg| cfg.overlay && r.rec.is_some()).map(|cfg| (cfg.overlay_keys, back(cfg))));
         r.state.long_since = r.long_from.map(|l| l.1);
         if told.elapsed() >= Duration::from_millis(200) {
             told = Instant::now();
@@ -779,8 +809,9 @@ pub fn test_record(secs: f32, out: &Path) -> String {
         let (first, into) = last_stretch(&lengths, cfg.seconds as i64 * SECOND);
         let parts: Vec<Piece> = r.pieces.iter().skip(first).cloned().collect();
         let t = Instant::now();
-        let length = put_together(&parts, into, out)?;
-        let mut said = format!("{shape:?}\npieces {lengths:?}, from piece {first} at {into}\njoined: {} in {:?}, {:?}, {} bytes\n", join::clock(length), t.elapsed(), join::info(out)?, std::fs::metadata(out).map(|m| m.len()).unwrap_or(0));
+        let voices = r.shape.as_ref().map(|s| s.1.clone()).unwrap_or_default();
+        let (length, sounds) = put_together(&parts, &voices, into, out)?;
+        let mut said = format!("{shape:?}\nsounds {sounds:?} of {voices:?}\npieces {lengths:?}, from piece {first} at {into}\njoined: {} in {:?}, {:?}, {} bytes\n", join::clock(length), t.elapsed(), join::info(out)?, std::fs::metadata(out).map(|m| m.len()).unwrap_or(0));
         let (w, h, rgba) = join::picture(out, length * 3 / 4)?;
         said += &format!("picture {w}x{h} saved: {}", image::RgbaImage::from_raw(w as u32, h as u32, rgba).is_some_and(|i| i.save(out.with_extension("png")).is_ok()));
         drop((r, parts));
@@ -854,6 +885,32 @@ mod tests {
         assert!(bit_rate(ClipQuality::High, (1920, 1080), 60) > hd);
         assert!(bit_rate(ClipQuality::Medium, (1280, 720), 60) < hd);
         assert!(bit_rate(ClipQuality::Medium, (1920, 1080), 30) < hd);
+    }
+
+    #[test]
+    fn discord_has_a_track_only_where_it_was_heard() {
+        use save::tests::{reel, scratch};
+        let voices = [Voice::All, Voice::Mic, Voice::Rest, Voice::Discord];
+        let pieces = |talk: i16| -> Vec<Piece> {
+            (0..2u64).map(|n| {
+                let dir = scratch(&format!("pieces {talk}")).with_extension("");
+                std::fs::create_dir_all(&dir).unwrap();
+                let files = Scrap::new(&dir, n, voices.len());
+                reel(&files.video, 30, 30, 0);
+                for (v, path) in voices.iter().zip(&files.sounds) {
+                    let loud = if *v == Voice::Discord { if n == 1 { talk } else { 0 } } else { 4000 };
+                    std::fs::write(path, (0..96_000).flat_map(|i| (if i / 100 % 2 == 0 { loud } else { -loud }).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                }
+                files.close(true);
+                Piece { id: n, files: Arc::new(files), began: Instant::now(), length: SECOND }
+            }).collect()
+        };
+        for (talk, want) in [(0, vec![Voice::All, Voice::Mic]), (3000, voices.to_vec())] {
+            let out = scratch(&format!("put together {talk}.mp4"));
+            let (length, had) = put_together(&pieces(talk), &voices, 0, &out).unwrap();
+            assert_eq!((had.clone(), join::info(&out).unwrap().sounds as usize), (want, had.len()));
+            assert!((length - 2 * SECOND).abs() < SECOND / 10, "{length}");
+        }
     }
 
     /// Works on real files in the clips folder, so it is run by hand:

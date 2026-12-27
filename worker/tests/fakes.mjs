@@ -23,7 +23,6 @@ export const SECOND = 1000, MINUTE = 60 * SECOND, SITE = "https://padloom.test";
 const UPSTREAM = "https://stats.test/siege/v2", DISCORD = "https://discord.test", LINKS = "https://links.test/linked", UBISOFT = "https://ubisoft.test";
 /** The Ubisoft account that is Padloom's own. */
 export const FRIEND = { me: "99999999-0000-4000-8000-000000000099", name: "Padloom-Claims" };
-export const LOGIN = { email: "claims@example.test", password: "a p\u00e5ssword: made up" };
 /** A made-up uuid for each number. */
 export const id = (n) => `${String(n).padStart(8, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -107,8 +106,6 @@ export function world({ linked = true, limits = {} } = {}) {
     discord: "ok", stats: "ok", linker: "ok", ubisoft: "ok",
     /** The friends of Padloom's Ubisoft account, by id, each with how it stands. And the tickets Ubisoft takes. */
     friends: new Map(), tickets: new Set(), remembered: new Set(), lasting: true,
-    /** What its password is, how Ubisoft takes it ("ok", "code", "blocked", "limited"), and how often it was given. */
-    password: LOGIN.password, login: "ok", logins: 0,
     /** Discord's keys given out and handed back, and all that was asked of anyone. */
     tokens: new Map(), revoked: [], asked: [], codes: new Map(),
   };
@@ -176,14 +173,9 @@ export function world({ linked = true, limits = {} } = {}) {
     if (path === "/v3/profiles/sessions") {
       assert.deepEqual([options.method, JSON.parse(options.body)], ["POST", { rememberMe: true }]);
       if (w.ubisoft === "limited") return said({ httpCode: 429 }, 429);
-      const [, kind, text] = /^(rm_v1|Ubi_v1) t=(\S+)$/.exec(authorization) || [], [, plain] = /^Basic (\S+)$/.exec(authorization) || [];
-      if (plain) {
-        w.logins++;
-        if (w.login === "blocked") return said({ httpCode: 409 }, 409);
-        if (w.login === "limited") return said({ httpCode: 429 }, 429);
-        if (Buffer.from(plain, "base64").toString() !== `${LOGIN.email}:${w.password}`) return said({ httpCode: 401, message: "Invalid credentials" }, 401);
-        if (w.login === "code") return said({ ticket: null, twoFactorAuthenticationTicket: secret() });
-      } else if (!(kind === "rm_v1" ? w.remembered : w.tickets).has(text) || w.ubisoft === "refused") return said({ httpCode: 401, message: "Invalid credentials" }, 401);
+      if (w.ubisoft === "checked") return new Response("<html>", { status: 403, headers: { "content-type": "text/html", "x-datadome": "protected" } });
+      const [, kind, text] = /^(rm_v1|Ubi_v1) t=(\S+)$/.exec(authorization) || [];
+      if (!(kind === "rm_v1" ? w.remembered : w.tickets).has(text) || w.ubisoft === "refused") return said({ httpCode: 401, message: "Invalid credentials" }, 401);
       const ticket = secret(), remember = secret();
       w.tickets.add(ticket);
       w.remembered.add(remember);
@@ -218,7 +210,7 @@ export function world({ linked = true, limits = {} } = {}) {
   w.api = async (path, body, token, more = {}) => {
     const got = await w.go(`/api/${path}`, { method: body === undefined ? "GET" : "POST", body, token, ...more }), text = await got.text();
     // Whatever is asked, nobody is ever told a stable id or a key of Discord's.
-    for (const never of [...[...w.users.values()].flatMap((u) => u.connections.map((c) => c.id)), ...w.tokens.keys(), ...w.revoked, ...w.tickets, ...w.remembered, "links-key", LOGIN.email, LOGIN.password]) assert.ok(!text.includes(never), `${path} gave away ${never}`);
+    for (const never of [...[...w.users.values()].flatMap((u) => u.connections.map((c) => c.id)), ...w.tokens.keys(), ...w.revoked, ...w.tickets, ...w.remembered, "links-key"]) assert.ok(!text.includes(never), `${path} gave away ${never}`);
     return { status: got.status, ...JSON.parse(text) };
   };
 

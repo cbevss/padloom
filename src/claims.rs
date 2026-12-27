@@ -1000,11 +1000,11 @@ mod tests {
         until("shut", &|h| h.possible() == Some(false));
         stop();
         // They do so once, and padloom.app has it from then on.
-        let given = crate::ubisoft::sign_in_for_test(&site);
+        let given = json!({ "do": "ubisoft", "remember": "the-makers-own-lasting-ticket" });
         assert_eq!(call_status(&given), 403, "nobody else can put an account in");
         account::enter(&text(&start["boss"]["id"]), &text(&start["boss"]["token"]));
         let said = account::call("/api/admin/claims", Some(given)).unwrap();
-        assert_eq!((said["on"].as_bool(), said["name"].as_str(), said["saved"].as_bool()), (Some(true), Some("Padloom-Claims"), Some(true)));
+        assert_eq!((said["on"].as_bool(), said["name"].as_str()), (Some(true), Some("Padloom-Claims")));
 
         // Somebody with a request from long ago: it has to be sent anew.
         account::enter(&text(&start["birch"]["id"]), &text(&start["birch"]["token"]));

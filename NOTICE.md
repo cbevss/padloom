@@ -35,6 +35,46 @@ License (text below). It was changed so that how often controllers are read can 
 are in `src/platform/windows_wgi/gamepad.rs` and `src/lib.rs`, marked "for Padloom". Its example was
 left out.
 
+## whisper.cpp
+
+`vendor/whisper.cpp/` is a copy of whisper.cpp 1.8.3 (https://github.com/ggml-org/whisper.cpp), with
+the ggml library that comes with it, Copyright (c) 2023-2024 The ggml authors. MIT License (text
+below). `ggml/src/ggml-cpu/llamafile/sgemm.cpp` is Copyright 2024 Mozilla Foundation, and part of
+`ggml/src/ggml-cpu/ops.cpp` is Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng, under the same
+license. Only what Padloom builds is there: the parts for graphics cards and other processors were
+left out. It was changed so that a game being played comes first; the changes are in
+`ggml/src/ggml.c` and `ggml/src/ggml-cpu/ggml-cpu.c`, marked "for Padloom".
+
+The speech models Padloom downloads when asked to are OpenAI's Whisper models
+(https://github.com/openai/whisper, MIT License, Copyright (c) 2022 OpenAI), in the form whisper.cpp
+publishes them (https://huggingface.co/ggerganov/whisper.cpp). They are not part of Padloom.
+
+## Microsoft Edge WebView2
+
+The window with Ubisoft's sign-in page (`src/ubisoft.rs`) uses Microsoft's WebView2 loader, which is
+built into Padloom by the webview2-com crate (https://github.com/wravery/webview2-rs, MIT License,
+text below). The loader is Copyright (C) Microsoft Corporation. All rights reserved.
+
+> Redistribution and use in source and binary forms, with or without modification, are permitted
+> provided that the following conditions are met:
+>
+> - Redistributions of source code must retain the above copyright notice, this list of conditions
+>   and the following disclaimer.
+> - Redistributions in binary form must reproduce the above copyright notice, this list of conditions
+>   and the following disclaimer in the documentation and/or other materials provided with the
+>   distribution.
+> - The name of Microsoft Corporation, or the names of its contributors may not be used to endorse or
+>   promote products derived from this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+> IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+> FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+> CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+> DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+> IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+> OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 ## Protocol references
 
 As in Joule, only the **format** of each battery protocol is used from these projects.

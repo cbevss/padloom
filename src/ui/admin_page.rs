@@ -4,7 +4,7 @@
 //! The Admin tab is in English only: nobody else is shown it. What it asks for is refused by
 //! padloom.app to anyone who isn't an admin there (worker/admin.js), tab or no tab.
 
-use super::theme::{card, display, figures, ghost_button, lerp_color, page_frame, page_scroll, pal, primary_button, rt, section_title, segmented, semibold, setting_row, toggle_row, ts, CTL_H};
+use super::theme::{card, display, figures, ghost_button, lerp_color, page_frame, page_scroll, pal, primary_button, rt, section_title, segmented, semibold, setting_row, ts, CTL_H};
 use super::tracker_look::{bold, chip, dress, faint, gold, ink, line, loss, muted, note, num, plain, two_lines, win};
 use super::tracker_page::PLATFORMS;
 use super::tracker_people::portrait;
@@ -99,27 +99,18 @@ pub(super) struct Ui {
 struct Ubisoft {
     /// Nothing until padloom.app has said so, which one that knows no such account never does.
     about: Value,
-    email: String,
-    password: String,
-    /// The login isn't to be saved.
-    once: bool,
-    /// What a two-step code is to go with, and the code.
-    ticket: Option<String>,
-    code: String,
     doing: Option<Job>,
+    /// It is Ubisoft's own page that is waited for.
+    signing_in: bool,
     said: Option<(String, bool)>,
 }
 
-/// Goes on with what Ubisoft said: padloom.app is given what it is for. An account that wants a
-/// two-step code can't be signed back in to without one, so its login isn't sent anywhere.
-fn on_from(next: Result<ubisoft::Next, &'static str>, login: Option<(String, String)>) -> Result<Value, String> {
-    match next? {
-        ubisoft::Next::Code(ticket) => Ok(json!({ "code": ticket })),
-        ubisoft::Next::Done(given) => account::call("/api/admin/claims", Some(match login {
-            Some((email, password)) => ubisoft::with_login(given, &email, &password),
-            None => given,
-        }))
-        .map_err(|(status, kind)| problem(status, &kind)),
+/// Opens Ubisoft's sign-in page and gives padloom.app what came of it. Nothing where the window was
+/// closed instead.
+fn enter() -> Result<Value, String> {
+    match ubisoft::sign_in()? {
+        Some(given) => account::call("/api/admin/claims", Some(given)).map_err(|(status, kind)| problem(status, &kind)),
+        None => Ok(Value::Null),
     }
 }
 
@@ -127,51 +118,35 @@ fn on_from(next: Result<ubisoft::Next, &'static str>, login: Option<(String, Str
 fn ubisoft_problem(kind: &str) -> &'static str {
     match kind {
         "refused" => "Ubisoft signed you in, but wouldn't let padloom.app go on with it. Try again.",
+        "blocked" => "Ubisoft signed you in, but its check for programs turned padloom.app away, so nobody can claim a profile this way yet.",
         "friends" => "Ubisoft signed you in, but wouldn't show padloom.app this account's friend requests.",
         "limited" => "Ubisoft says that was too many tries. Wait a while, then try again.",
         _ => "padloom.app couldn't reach Ubisoft. Try again.",
     }
 }
 
-/// Why the login wasn't saved, though the account is signed in.
-fn unsaved(kind: &str) -> &'static str {
-    match kind {
-        "code" => "Signed in, but the login wasn't saved: Ubisoft asks for a two-step code, which only you can give.",
-        "blocked" => "Signed in, but the login wasn't saved: Ubisoft doesn't let padloom.app sign in with it.",
-        "refused" => "Signed in, but the login wasn't saved: Ubisoft didn't take it from padloom.app.",
-        _ => "Signed in, but the login wasn't saved: Ubisoft couldn't check it just now. Sign out and in again later to save it.",
-    }
-}
-
 impl Ubisoft {
     /// Takes in what came of signing in or out.
     fn hear(&mut self, got: Result<Value, String>) {
-        match got {
-            Err(why) => self.said = Some((why, true)),
+        self.signing_in = false;
+        self.said = match got {
+            Err(why) => Some((why, true)),
+            Ok(Value::Null) => None,
+            Ok(v) if v["ok"].as_bool() != Some(true) => Some((ubisoft_problem(v["problem"].as_str().unwrap_or("")).into(), true)),
             Ok(v) => {
-                if let Some(ticket) = v["code"].as_str() {
-                    self.ticket = Some(ticket.into());
-                    return;
-                }
-                *self = Ubisoft { email: std::mem::take(&mut self.email), once: self.once, about: std::mem::take(&mut self.about), ..Default::default() };
-                if v["ok"].as_bool() != Some(true) {
-                    self.said = Some((ubisoft_problem(v["problem"].as_str().unwrap_or("")).into(), true));
-                } else {
-                    self.said = v["unsaved"].as_str().map(|why| (unsaved(why).into(), true));
-                    self.about = if v["on"].is_boolean() { v } else { json!({ "on": false }) };
-                }
+                self.about = if v["on"].is_boolean() { v } else { json!({ "on": false }) };
+                None
             }
-        }
+        };
     }
 
     fn show(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         section_title(ui, "Claiming by friend request");
-        let on = self.about["on"].as_bool() == Some(true);
         let name = self.about["name"].as_str().unwrap_or("").to_string();
         let free = self.doing.is_none();
-        if on {
+        if self.about["on"].as_bool() == Some(true) {
             setting_row(ui, &format!("Signed in to Ubisoft as {name}"), "Whoever claims a profile sends this account a friend request. padloom.app looks for it by itself, also while your PC is off", |ui| {
-                if ui.add_enabled(free, ghost_button("Sign out of Ubisoft")).on_hover_text("Nobody can claim a profile this way then, and a saved login is deleted").clicked() {
+                if ui.add_enabled(free, ghost_button("Sign out of Ubisoft")).on_hover_text("Nobody can claim a profile this way then").clicked() {
                     self.said = None;
                     self.doing = Some(Job::new(ctx, "/api/admin/claims".into(), Some(json!({ "do": "ubisoft", "out": true }))));
                 }
@@ -179,69 +154,25 @@ impl Ubisoft {
                     ui.spinner();
                 }
             });
-            let saved = self.about["saved"].as_bool() == Some(true);
-            note(ui, if saved { "The login is saved. If Ubisoft signs the account out, padloom.app signs back in by itself." } else { "The login isn't saved. If Ubisoft signs the account out, you have to sign in here again." }, muted());
+            note(ui, "padloom.app keeps the account signed in by itself. If Ubisoft ever signs it out, you have to sign in here again.", muted());
             if self.about["problem"].is_string() {
                 note(ui, "Ubisoft couldn't be reached the last time. padloom.app tries again by itself.", gold());
             }
         } else {
-            if self.about["saved"].as_bool() == Some(true) {
-                note(ui, format!("Ubisoft has signed {name} out and doesn't take the saved login just now. padloom.app keeps trying. You can also sign in here."), gold());
-                if ui.add_enabled(free, ghost_button("Delete the saved login")).clicked() {
-                    self.said = None;
-                    self.doing = Some(Job::new(ctx, "/api/admin/claims".into(), Some(json!({ "do": "ubisoft", "out": true }))));
-                }
-            } else {
-                match self.about["problem"].as_str() {
-                    Some("code") => note(ui, format!("Ubisoft has signed {name} out and wants a two-step code. Sign in again, so that people can claim their profiles."), gold()),
-                    Some(_) => note(ui, format!("Ubisoft has signed {name} out. Sign in again, so that people can claim their profiles."), gold()),
-                    None => {}
-                }
+            if self.about["problem"].is_string() {
+                note(ui, format!("Ubisoft has signed {name} out. Sign in again, so that people can claim their profiles."), gold());
             }
-            note(ui, "Sign in to the Ubisoft account that people should send their friend request to. They are shown its name.", muted());
-            ui.add_space(4.0);
-            let mut go = false;
-            let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, wide: f32, hidden: bool| {
-                let typed = ui.add_enabled(free, egui::TextEdit::singleline(text).password(hidden).hint_text(plain(hint).color(faint())).desired_width(wide).margin(egui::Margin::symmetric(10.0, 7.0)).char_limit(128));
-                typed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if let Some(ticket) = self.ticket.clone() {
-                    go |= field(ui, &mut self.code, "Two-step code", 150.0, false);
-                    let ready = free && self.code.trim().len() >= 4;
-                    go |= ui.add_enabled(ready, primary_button("Continue")).clicked();
-                    if ui.add_enabled(free, ghost_button("Cancel")).clicked() {
-                        (self.ticket, self.code, self.said) = (None, String::new(), None);
-                    } else if go && ready {
-                        let code = std::mem::take(&mut self.code);
-                        self.said = None;
-                        self.doing = Some(Job::of(ctx, move || on_from(ubisoft::with_code(&ticket, &code), None)));
-                    }
-                } else {
-                    go |= field(ui, &mut self.email, "Ubisoft email", 240.0, false);
-                    go |= field(ui, &mut self.password, "Password", 190.0, true);
-                    let ready = free && self.email.contains('@') && !self.password.is_empty();
-                    go |= ui.add_enabled(ready, primary_button("Sign in to Ubisoft")).clicked();
-                    if go && ready {
-                        let (email, password) = (self.email.clone(), std::mem::take(&mut self.password));
-                        self.said = None;
-                        let save = !self.once;
-                        self.doing = Some(Job::of(ctx, move || on_from(ubisoft::sign_in(&email, &password), save.then_some((email, password)))));
-                    }
+            setting_row(ui, "Sign in to the account people send their friend request to", "Ubisoft's own page opens in a small window. Leave \u{201C}Keep me logged\u{201D} ticked there. Padloom never sees your password", |ui| {
+                if ui.add_enabled(free, primary_button("Sign in to Ubisoft")).clicked() {
+                    (self.said, self.signing_in) = (None, true);
+                    self.doing = Some(Job::of(ctx, enter));
                 }
                 if !free {
                     ui.spinner();
                 }
             });
-            if self.ticket.is_some() {
-                note(ui, "Ubisoft wants the code it sent you, or the one your authenticator app shows. With two-step on, padloom.app can't sign back in by itself, so the login isn't saved.", muted());
-            } else {
-                ui.add_space(4.0);
-                let says = if self.once { "Your password only goes to Ubisoft. If the account gets signed out, you have to sign in here again" } else { "padloom.app keeps the email and password encrypted, and signs back in by itself. Signing out here deletes them" };
-                let mut save = !self.once;
-                toggle_row(ui, "Save the login", says, &mut save);
-                self.once = !save;
+            if self.signing_in {
+                note(ui, "Sign in in the window that opened. It closes by itself once Ubisoft has let you in.", muted());
             }
         }
         if let Some((words, bad)) = &self.said {
@@ -812,7 +743,7 @@ impl App {
         (t.asked, t.open) = (Some((0, t.query.clone())), v["open"].as_str().map(str::to_string));
         (t.counts, t.counted, t.found) = (Some(v["counts"].clone()), Some(Instant::now()), Some(v["found"].clone()));
         t.disputes = v["disputes"].as_array().cloned().unwrap_or_default();
-        (t.ubisoft.about, t.ubisoft.ticket) = (v["ubisoft"].clone(), v["ubisoft_code"].as_str().map(String::from));
+        (t.ubisoft.about, t.ubisoft.signing_in) = (v["ubisoft"].clone(), v["ubisoft_open"].as_bool() == Some(true));
         t.gathered = v["gathered"].is_object().then(|| gathered(&v["gathered"]));
     }
 }
@@ -839,24 +770,21 @@ mod tests {
 
     #[test]
     fn signing_in_to_ubisoft_goes_on_from_what_was_said() {
-        let mut u = Ubisoft { email: "me@example.test".into(), about: json!({ "on": false }), ..Default::default() };
+        let mut u = Ubisoft { about: json!({ "on": false }), signing_in: true, ..Default::default() };
         let on = |u: &Ubisoft| u.about["on"].as_bool() == Some(true);
-        u.hear(Ok(json!({ "code": "two" })));
-        assert!(u.ticket.as_deref() == Some("two") && !on(&u));
-        // A code that wasn't right can be typed again.
-        u.hear(Err("wrong".into()));
-        assert!(u.ticket.is_some() && u.said.as_ref().unwrap().1);
-        u.hear(Ok(json!({ "ok": false, "problem": "friends" })));
-        assert!(u.ticket.is_none() && !on(&u) && u.said.as_ref().unwrap().0.contains("friend requests"));
-        u.hear(Ok(json!({ "ok": true, "on": true, "name": "Padloom-Claims", "problem": null, "saved": true, "unsaved": null })));
-        assert!(on(&u) && u.said.is_none() && u.about["name"] == "Padloom-Claims" && u.password.is_empty());
-        // Signed in all the same when only saving the login didn't work.
-        for why in ["code", "blocked", "refused", "unreachable"] {
-            u.hear(Ok(json!({ "ok": true, "on": true, "name": "Padloom-Claims", "problem": null, "saved": false, "unsaved": why })));
-            assert!(on(&u) && u.said.as_ref().unwrap().0.contains("wasn't saved"));
+        // They closed the window: nothing has changed and there is nothing to say.
+        u.hear(Ok(Value::Null));
+        assert!(!u.signing_in && !on(&u) && u.said.is_none());
+        for (why, says) in [("friends", "friend requests"), ("blocked", "turned padloom.app away"), ("refused", "Try again")] {
+            u.hear(Ok(json!({ "ok": false, "problem": why })));
+            assert!(!on(&u) && u.said.as_ref().is_some_and(|(words, bad)| *bad && words.contains(says)));
         }
+        u.hear(Ok(json!({ "ok": true, "on": true, "name": "Padloom-Claims", "problem": null })));
+        assert!(on(&u) && u.said.is_none() && u.about["name"] == "Padloom-Claims");
+        u.hear(Err("offline".into()));
+        assert!(on(&u) && u.said.as_ref().is_some_and(|(_, bad)| *bad));
         u.hear(Ok(json!({ "ok": true })));
-        assert!(!on(&u));
+        assert!(!on(&u) && u.said.is_none());
     }
 
     #[test]

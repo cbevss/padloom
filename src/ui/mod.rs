@@ -12,6 +12,7 @@ mod script_library;
 mod kbm_page;
 mod battery_page;
 mod battery_dock;
+pub mod burn;
 mod discord_page;
 mod clip_editor;
 mod clip_icons;
@@ -53,6 +54,11 @@ mod transfer;
 mod admin_page;
 
 pub use overlay::run_overlay;
+
+/// The keys a layout of the keyboard picture shows.
+pub fn overlay_keys(size: crate::model::KbmSize) -> Vec<u16> {
+    kbm_overlay::keys(size).iter().map(|k| k.vk).collect()
+}
 pub use battery_dock::run as run_battery_dock;
 pub use host::{Host, wake};
 

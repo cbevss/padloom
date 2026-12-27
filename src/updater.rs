@@ -61,12 +61,18 @@ pub(crate) fn agent() -> Result<ureq::Agent, String> {
         .build())
 }
 
+/// Opens a file on the web to be read as it comes in, however long that takes, as long as
+/// something keeps coming.
+pub(crate) fn stream(url: &str) -> Result<impl Read, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| tf!("TLS setup failed: {e}"))?;
+    let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(60)).user_agent("Padloom-Updater").build();
+    Ok(agent.get(url).call().map_err(|e| tf!("Download failed: {e}"))?.into_reader())
+}
+
 /// Brings a file from the web onto the disk, however large it is and however long that takes, as
 /// long as something keeps coming. Says its SHA-256.
 fn fetch(url: &str, to: &Path) -> Result<String, String> {
-    let tls = native_tls::TlsConnector::new().map_err(|e| tf!("TLS setup failed: {e}"))?;
-    let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(60)).user_agent("Padloom-Updater").build();
-    let mut from = agent.get(url).call().map_err(|e| tf!("Download failed: {e}"))?.into_reader();
+    let mut from = stream(url)?;
     let unwritten = |e: std::io::Error| tf!("Can't write next to {}: {e}", to.with_extension("").display());
     let mut file = std::fs::File::create(to).map_err(unwritten)?;
     let (mut hash, mut part) = (Sha256::new(), vec![0; 256 * 1024]);

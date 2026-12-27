@@ -2,17 +2,15 @@
 // (claims.js). Only someone signed in to a Ubisoft account can send one from it, so a request that
 // comes while a claim waits for it shows whose the account is.
 //
-// It is an account of Padloom's maker, who signs in to it on Padloom's Admin page. That goes straight
-// from their PC to Ubisoft (src/ubisoft.rs). What comes here is the lasting ticket Ubisoft gives for
-// "keep me signed in". With that the Worker gets itself a ticket whenever it needs one, whether or
-// not the maker's PC is on, and a new lasting one with each.
+// It is an account of Padloom's maker, who signs in to it on Ubisoft's own page, which Padloom's Admin
+// page opens for them (src/ubisoft.rs). What comes here is the lasting ticket Ubisoft gives for "Keep
+// me logged in". With that the Worker gets itself a ticket whenever it needs one, whether or not the
+// maker's PC is on, and a new lasting one with each.
 //
-// Where the maker wants the login saved, the email and password come here too. They are only used to
-// sign back in once Ubisoft doesn't take the lasting ticket any more. They are kept encrypted, with a
-// key made from a secret of the Worker's that isn't in the store, are never given back to anyone, and
-// are gone once the maker signs out or Ubisoft says they are wrong. An account that asks for a
-// two-step code can't be signed back in to like that. Without a saved login the maker has to sign in
-// again, and until then nobody can claim a profile this way.
+// The email and password never come here, and would be of no use: Ubisoft's check for programs turns
+// away everything but its own page that signs in with them. It leaves the tickets alone. Once Ubisoft
+// doesn't take the lasting one any more the maker has to sign in again, and until then nobody can
+// claim a profile this way.
 //
 // The addresses are those of Ubisoft Connect. They aren't documented by Ubisoft:
 //
@@ -34,59 +32,35 @@ const EARLY = 20 * MINUTE, LASTS = 2 * 60 * MINUTE;
 /** The friends are read once in this time at most, however many people are waiting. */
 const KEPT = 5 * SECOND;
 /** How long to leave it after Ubisoft couldn't be asked. */
-const REST = { limited: 10 * MINUTE, unreachable: 30 * SECOND };
-/** How long to leave it until the saved login is tried again. A wrong password is never tried twice. */
-const AGAIN = { limited: 60 * MINUTE, unreachable: 10 * MINUTE, blocked: DAY };
+const REST = { limited: 10 * MINUTE, unreachable: 30 * SECOND, blocked: 60 * MINUTE };
 /** What a friend request that came in is called, and one that was accepted since. One that Padloom's account sent is neither. */
 const PENDING = /^pendingreceived\w*$/i, FRIENDS = /^friends$/i;
 const TICKET = /^[\x21-\x7e]{16,8192}$/;
-const text = new TextEncoder(), base64 = (bytes) => btoa(String.fromCharCode(...bytes)), bytesOf = (said) => Uint8Array.from(atob(said), (c) => c.charCodeAt(0));
-
-/** What the login is locked with. With another STATS_CC_KEY it can't be opened any more, and the maker signs in once more. */
-async function lock(env) {
-  const from = await crypto.subtle.importKey("raw", text.encode(env.STATS_CC_KEY), "HKDF", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: text.encode("padloom: the saved ubisoft login") }, from, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-}
-async function locked(env, login) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  return `${base64(iv)}.${base64(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await lock(env), text.encode(JSON.stringify(login)))))}`;
-}
-/** The login again, or null when it can't be opened. */
-async function opened(env, kept) {
-  try {
-    const [iv, rest] = kept.split(".").map(bytesOf);
-    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await lock(env), rest)));
-  } catch {
-    return null;
-  }
-}
-/** An email and a password as they can be, or null. */
-const loginOf = (l) => (typeof l?.email === "string" && typeof l.password === "string" && /^[^\s:@]+@[^\s:@]+$/.test(l.email) && l.email.length <= 254 && l.password && l.password.length <= 256 ? { email: l.email, password: l.password } : null);
+/** Whether an answer is that of Ubisoft's check for programs, which says nothing about the ticket. */
+const checked = (got) => got.status === 403 && (got.headers.has("x-datadome") || !/json/i.test(got.headers.get("content-type") || ""));
 
 export class Friends {
   constructor(sql, env) {
     this.sql = sql;
     this.env = env;
     // `remember` is the lasting ticket. Without one, `ticket` is renewed by itself for as long as it holds.
-    // `login` is the saved one, locked. With neither ticket but a login it is about to sign back in.
     this.sql.exec(`CREATE TABLE IF NOT EXISTS ubisoft (
-      n INTEGER PRIMARY KEY CHECK (n = 1), me TEXT, name TEXT, ticket TEXT, session TEXT, remember TEXT, ends INTEGER NOT NULL, got INTEGER NOT NULL, problem TEXT, rest INTEGER NOT NULL DEFAULT 0, login TEXT) WITHOUT ROWID`);
+      n INTEGER PRIMARY KEY CHECK (n = 1), me TEXT, name TEXT, ticket TEXT, session TEXT, remember TEXT, ends INTEGER NOT NULL, got INTEGER NOT NULL, problem TEXT, rest INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID`);
   }
 
   kept() {
     return this.sql.exec("SELECT * FROM ubisoft").toArray()[0] || null;
   }
 
-  /** Whether the account is signed in, by what name, what was wrong the last time it was asked for, and whether it can sign back in by itself. */
+  /** Whether the account is signed in, by what name, and what was wrong the last time it was asked for. */
   about() {
     const k = this.kept();
-    return { on: Boolean(k && (k.remember || k.ticket)), name: k?.name || null, problem: k?.problem || null, saved: Boolean(k?.login) };
+    return { on: Boolean(k && (k.remember || k.ticket)), name: k?.name || null, problem: k?.problem || null };
   }
 
   /** When the ticket has to be renewed so that being signed in lasts, or null. A lasting one is used once a day. */
   due() {
     const k = this.kept();
-    if (k?.login && !k.remember && !k.ticket) return k.rest;
     return !k || !(k.remember || k.ticket) ? null : Math.max(k.problem ? k.rest + REST.limited : 0, k.remember ? k.got + DAY : k.ends - EARLY);
   }
 
@@ -97,53 +71,44 @@ export class Friends {
     });
   }
 
-  /** A new session for a login, for the lasting ticket, or for the one there is, or { problem }. */
-  async open({ remember, ticket, session }, login = null) {
+  /** A new session for the lasting ticket, or for the one there is, or { problem }. */
+  async open({ remember, ticket, session }) {
     try {
-      const as = login ? { authorization: `Basic ${base64(text.encode(`${login.email}:${login.password}`))}` } : remember ? { authorization: `rm_v1 t=${remember}` } : { authorization: `Ubi_v1 t=${ticket}`, "ubi-sessionid": session };
+      const as = remember ? { authorization: `rm_v1 t=${remember}` } : { authorization: `Ubi_v1 t=${ticket}`, "ubi-sessionid": session };
       const got = await this.asked("sessions", "POST", as, JSON.stringify({ rememberMe: true }));
-      if ([403, 409].includes(got.status) && login) return { problem: "blocked" };
+      if (checked(got)) return { problem: "blocked" };
       if (got.status !== 200) return { problem: got.status === 429 ? "limited" : [400, 401, 403, 409].includes(got.status) ? "refused" : "unreachable" };
       const s = await got.json(), me = String(s?.profileId || s?.userId || "").toLowerCase(), name = line(s?.nameOnPlatform, 40);
-      if (!s?.ticket || !s.sessionId || !me || !name) return { problem: s?.twoFactorAuthenticationTicket ? (login ? "code" : "refused") : "unreachable" };
-      return { me, name, ticket: s.ticket, session: s.sessionId, remember: s.rememberMeTicket || (login ? null : remember) || null, ends: Date.parse(s.expiration) || Date.now() + LASTS };
+      if (!s?.ticket || !s.sessionId || !me || !name) return { problem: s?.twoFactorAuthenticationTicket ? "refused" : "unreachable" };
+      return { me, name, ticket: s.ticket, session: s.sessionId, remember: s.rememberMeTicket || remember || null, ends: Date.parse(s.expiration) || Date.now() + LASTS };
     } catch {
       return { problem: "unreachable" };
     }
   }
 
-  keep(k, login) {
-    this.put({ ...k, got: Date.now(), problem: null, rest: 0, login });
+  keep(k) {
+    this.put({ ...k, got: Date.now(), problem: null, rest: 0 });
   }
 
   put(k) {
     this.sql.exec("DELETE FROM ubisoft");
-    this.sql.exec("INSERT INTO ubisoft (n, me, name, ticket, session, remember, ends, got, problem, rest, login) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", k.me, k.name, k.ticket, k.session, k.remember, k.ends, k.got, k.problem, k.rest, k.login);
+    this.sql.exec("INSERT INTO ubisoft (n, me, name, ticket, session, remember, ends, got, problem, rest) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)", k.me, k.name, k.ticket, k.session, k.remember, k.ends, k.got, k.problem, k.rest);
   }
 
   async renew() {
     const was = this.kept();
-    if (!was || !(was.remember || was.ticket || was.login)) throw new Error("signed out");
+    if (!was || !(was.remember || was.ticket)) throw new Error("signed out");
     if (was.rest > Date.now()) throw new Error(was.problem);
-    let got = was.remember || was.ticket ? await this.open(was) : { problem: "refused" };
-    // Signed out by Ubisoft: back in with the saved login, where there is one.
-    const back = got.problem === "refused" && Boolean(was.login);
-    if (back) {
-      const login = await opened(this.env, was.login);
-      got = login ? await this.open({}, login) : { problem: "refused" };
-      // The same login never leads to another account than the one people are told to add.
-      if (!got.problem && got.me !== was.me) got = { problem: "refused" };
-    }
+    const got = await this.open(was);
     const now = this.kept();
     // Signed out, or in to another account, meanwhile.
     if (now?.got !== was.got || now.me !== was.me) throw new Error("signed out");
     if (!got.problem) {
-      this.keep(got, was.login);
+      this.keep(got);
       return this.kept();
     }
-    console.log(back ? "Padloom's Ubisoft account couldn't be signed back in to:" : "Padloom's Ubisoft account couldn't be signed in to:", got.problem);
-    if (back && AGAIN[got.problem]) this.sql.exec("UPDATE ubisoft SET ticket = NULL, session = NULL, remember = NULL, problem = ?, rest = ?", got.problem, Date.now() + AGAIN[got.problem]);
-    else if (back || got.problem === "refused") this.sql.exec("UPDATE ubisoft SET ticket = NULL, session = NULL, remember = NULL, login = NULL, problem = ?", got.problem);
+    console.log("Padloom's Ubisoft account couldn't be signed in to:", got.problem);
+    if (got.problem === "refused") this.sql.exec("UPDATE ubisoft SET ticket = NULL, session = NULL, remember = NULL, problem = ?", got.problem);
     else this.sql.exec("UPDATE ubisoft SET problem = ?, rest = ?", got.problem, Date.now() + REST[got.problem]);
     throw new Error(got.problem);
   }
@@ -200,31 +165,18 @@ export class Friends {
     this.last = null;
   }
 
-  /**
-   * Takes over the account the maker has just signed in to, once it is certain that its friends can be read.
-   * A login to be saved is tried at once: `unsaved` is why it wasn't, when it doesn't work from here.
-   */
-  async signIn({ remember = null, ticket = null, session = null, login = null }) {
+  /** Takes over the account the maker has just signed in to, once it is certain that its friends can be read. */
+  async signIn({ remember = null, ticket = null, session = null }) {
     const good = (t) => typeof t === "string" && TICKET.test(t);
     if (remember === null ? !good(ticket) || !good(session) : !good(remember)) return { ok: false, problem: "refused" };
     const got = await this.open({ remember, ticket, session });
     if (got.problem) return { ok: false, problem: got.problem };
-    let saved = null, unsaved = null;
-    if (login !== null) {
-      const said = loginOf(login), back = said ? await this.open({}, said) : { problem: "refused" };
-      // Without the key there is nothing to lock it with.
-      unsaved = back.problem || (back.me !== got.me ? "refused" : this.env.STATS_CC_KEY ? null : "unreachable");
-      if (!unsaved) {
-        saved = await locked(this.env, said);
-        Object.assign(got, back);
-      }
-    }
     const was = this.kept();
-    this.keep(got, saved);
+    this.keep(got);
     this.last = null;
     try {
       await this.read();
-      return { ok: true, ...this.about(), unsaved };
+      return { ok: true, ...this.about() };
     } catch {
       this.sql.exec("DELETE FROM ubisoft");
       if (was) this.put(was);

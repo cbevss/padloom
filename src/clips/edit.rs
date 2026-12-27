@@ -2,6 +2,10 @@
 //! picture is framed and coloured, the words over it, and its sound. The clips themselves are
 //! never touched: an edit is played and saved as it says, and can be changed or undone.
 
+use super::captions::{self, Line, Style};
+use super::hear::Spoken;
+use super::inputs::{self, Overlay};
+use super::tag::Voice;
 use super::video::SECOND;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -35,6 +39,27 @@ pub struct Source {
     /// The size of its pictures.
     pub size: (u32, u32),
     pub parts: Vec<Part>,
+    #[serde(default, skip_serializing_if = "Mute::none")]
+    pub mute: Mute,
+    /// What was said into the microphone. None until it has been listened to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<Spoken>,
+}
+
+/// Which of a clip's sounds aren't heard.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct Mute {
+    /// The game, and whatever else the PC played.
+    pub game: bool,
+    pub discord: bool,
+    pub mic: bool,
+}
+
+impl Mute {
+    fn none(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The shape of the finished picture.
@@ -127,9 +152,23 @@ pub struct Edit {
     pub words: Vec<Words>,
     /// How loud the game and the microphone are; 1 is as recorded.
     pub loud: [f32; 2],
+    /// How loud Discord is, where it was recorded by itself.
+    #[serde(default = "as_recorded")]
+    pub loud_discord: f32,
     pub music: Option<Music>,
     /// How long it takes to come up from black, and to go to it.
     pub fade: [i64; 2],
+    /// What was held on the controller or the keyboard, over the picture. None until it is
+    /// changed here: then it is as it was put last, or not there if it is switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<Overlay>,
+    /// How the captions look, in the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<Style>,
+}
+
+fn as_recorded() -> f32 {
+    1.0
 }
 
 /// A kept part, and when it is reached in the finished video.
@@ -165,14 +204,14 @@ impl Run {
 
 impl Edit {
     pub fn new(path: PathBuf, length: i64, size: (u32, u32)) -> Self {
-        let mut edit = Self { clips: Vec::new(), view: View::default(), look: Look::default(), words: Vec::new(), loud: [1.0; 2], music: None, fade: [0; 2] };
+        let mut edit = Self { clips: Vec::new(), view: View::default(), look: Look::default(), words: Vec::new(), loud: [1.0; 2], loud_discord: 1.0, music: None, fade: [0; 2], overlay: None, captions: None };
         edit.add(path, length, size);
         edit
     }
 
     /// Puts another clip after the ones there are.
     pub fn add(&mut self, path: PathBuf, length: i64, size: (u32, u32)) {
-        self.clips.push(Source { path, length, size, parts: vec![Part { from: 0, to: length.max(1), keep: true, speed: 1.0 }] });
+        self.clips.push(Source { path, length, size, parts: vec![Part { from: 0, to: length.max(1), keep: true, speed: 1.0 }], mute: Mute::default(), said: None });
     }
 
     /// The kept parts in order.
@@ -417,17 +456,71 @@ impl Edit {
         part(t, self.fade[0]).min(part(length - t, self.fade[1]))
     }
 
+    /// The one stretch that is kept, when nothing else is done to the clip.
+    fn just_cut(&self) -> Option<Run> {
+        let runs = self.runs();
+        let same = Edit { clips: self.clips.clone(), ..Edit::new(PathBuf::new(), 1, (2, 2)) };
+        (runs.len() == 1 && runs[0].speed == 1.0 && *self == same && self.clips.iter().all(|c| c.mute.none())).then(|| runs[0])
+    }
+
     /// The one stretch that is kept, when keeping it is all there is to do: the clip can then
     /// be copied rather than made again.
     pub fn only_cut(&self) -> Option<Run> {
-        let runs = self.runs();
-        let same = Edit { clips: self.clips.clone(), ..Edit::new(PathBuf::new(), 1, (2, 2)) };
-        (runs.len() == 1 && runs[0].speed == 1.0 && *self == same).then(|| runs[0])
+        // Where the overlay and the captions would be is nothing to do while they don't show.
+        if self.overlay_shows() || self.captions_show() { None } else { Edit { overlay: None, captions: None, ..self.clone() }.just_cut() }
     }
 
     /// True when nothing has been done to the clip.
     pub fn untouched(&self) -> bool {
-        self.clips.len() == 1 && self.only_cut().is_some_and(|r| r.from == 0 && r.to >= self.clips[0].length)
+        self.clips.len() == 1 && self.just_cut().is_some_and(|r| r.from == 0 && r.to >= self.clips[0].length)
+    }
+
+    /// How the overlay is shown.
+    pub fn overlay(&self) -> Overlay {
+        self.overlay.unwrap_or_else(inputs::usual)
+    }
+
+    /// Whether the overlay is on, and any of the clips has something to show in it.
+    pub fn overlay_shows(&self) -> bool {
+        self.overlay().on && self.clips.iter().any(|c| inputs::of(&c.path).is_some())
+    }
+
+    /// How the captions are shown.
+    pub fn captions(&self) -> Style {
+        self.captions.unwrap_or_else(captions::usual)
+    }
+
+    /// The captions of a clip that can be shown: with the microphone muted, what was said into it
+    /// isn't written over the picture either.
+    pub fn lines(&self, clip: usize) -> &[Line] {
+        self.clips.get(clip).filter(|c| !c.mute.mic).and_then(|c| c.said.as_ref()).map_or(&[], |s| &s.lines)
+    }
+
+    /// Whether captions are on, and any of the clips has some.
+    pub fn captions_show(&self) -> bool {
+        self.captions().on && (0..self.clips.len()).any(|c| !self.lines(c).is_empty())
+    }
+
+    /// The caption on screen at a moment, and which of its words is being said.
+    pub fn caption(&self, spot: Spot) -> Option<(&Line, usize)> {
+        let lines = self.lines(spot.clip);
+        captions::showing(lines, spot.at).map(|(n, word)| (&lines[n], word))
+    }
+
+    /// How loud each sound track of a clip is, by what they hold.
+    pub fn gains(&self, clip: usize, voices: &[Voice]) -> Vec<f32> {
+        let mute = self.clips.get(clip).map(|c| c.mute).unwrap_or_default();
+        let of = |quiet: bool, loud: f32| if quiet { 0.0 } else { loud };
+        let (game, discord, mic) = (of(mute.game, self.loud[0]), of(mute.discord, self.loud_discord), of(mute.mic, self.loud[1]));
+        // Where the two are as loud as each other the track with both in it is played, as it
+        // was heard; otherwise each from its own.
+        let apart = voices.contains(&Voice::Rest) && voices.contains(&Voice::Discord) && game != discord;
+        voices.iter().map(|v| match v {
+            Voice::Mic => mic,
+            Voice::All => if apart { 0.0 } else { game },
+            Voice::Rest => if apart { game } else { 0.0 },
+            Voice::Discord => if apart { discord } else { 0.0 },
+        }).collect()
     }
 }
 
@@ -463,6 +556,13 @@ impl History {
                 }
             }
         }
+    }
+
+    /// Takes in something that wasn't done by hand, such as captions that have been written: it
+    /// isn't undone, whichever way the edit goes from here.
+    pub fn quietly(&mut self, change: impl Fn(&mut Edit)) {
+        let all = [&mut self.now, &mut self.seen].into_iter().chain(&mut self.past).chain(&mut self.undone).chain(&mut self.before);
+        all.for_each(change);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -605,6 +705,79 @@ mod tests {
         assert!(e.untouched() && e.words.is_empty());
         e.drop_clip(0);
         assert_eq!(e.clips.len(), 1);
+    }
+
+    #[test]
+    fn each_sound_is_muted_by_itself() {
+        use Voice::*;
+        let mut e = ten();
+        let all = [All, Mic, Rest, Discord];
+        assert_eq!(e.gains(0, &all), [1.0, 1.0, 0.0, 0.0]);
+        e.clips[0].mute.mic = true;
+        assert_eq!(e.gains(0, &all), [1.0, 0.0, 0.0, 0.0], "the rest is as it was heard");
+        assert!(!e.untouched() && e.only_cut().is_none());
+        e.clips[0].mute = Mute { discord: true, ..Mute::default() };
+        assert_eq!(e.gains(0, &all), [0.0, 1.0, 1.0, 0.0]);
+        e.clips[0].mute = Mute { game: true, ..Mute::default() };
+        assert_eq!(e.gains(0, &all), [0.0, 1.0, 0.0, 1.0]);
+        e.clips[0].mute = Mute::default();
+        (e.loud[0], e.loud_discord) = (0.5, 1.5);
+        assert_eq!(e.gains(0, &all), [0.0, 1.0, 0.5, 1.5]);
+        // A clip from before Discord had a track of its own.
+        assert_eq!(e.gains(0, &[All, Mic]), [0.5, 1.0]);
+        // Each clip of a montage has its own.
+        e.add("b.mp4".into(), S, (1920, 1080));
+        e.clips[1].mute.mic = true;
+        assert_eq!((e.gains(0, &all)[1], e.gains(1, &all)[1]), (1.0, 0.0));
+        e.move_clip(1, 0);
+        assert!(e.clips[0].mute.mic && !e.clips[1].mute.mic);
+    }
+
+    #[test]
+    fn captions_go_with_their_clip_and_hide_with_the_microphone() {
+        use crate::clips::captions::Said;
+        let line = |text: &str, at: i64| Line { words: vec![Said { text: text.into(), from: at, to: at + SECOND / 2, ..Default::default() }] };
+        let style = |on| Some(Style { on, ..Style::default() });
+        let mut e = Edit::new("a.mp4".into(), 10 * SECOND, (1920, 1080));
+        e.trim(Spot { clip: 0, at: 2 * SECOND }, true);
+        e.captions = style(true);
+        assert!(e.only_cut().is_some(), "nothing was said");
+        e.clips[0].said = Some(Spoken { lines: vec![line("early", SECOND), line("nice", 5 * SECOND)], done: true });
+        assert!(e.captions_show() && e.only_cut().is_none());
+        // The words are where they are in the clip, whatever was cut and however fast it goes.
+        e.set_speed(0, 1, 2.0);
+        let at = |e: &Edit, t: i64| e.caption(e.spot(t)).map(|c| c.0.text());
+        assert_eq!((at(&e, 0), at(&e, SECOND * 16 / 10).as_deref()), (None, Some("nice")));
+        e.set_speed(0, 1, 1.0);
+        e.clips[0].mute.mic = true;
+        assert!(!e.captions_show());
+        e.clips[0].mute.mic = false;
+        e.captions = style(false);
+        assert!(!e.captions_show() && e.only_cut().is_some());
+        // Captions that come in aren't undone, and nothing before them is lost.
+        let mut h = History::new(Edit::new("a.mp4".into(), 10 * SECOND, (1920, 1080)));
+        h.now.loud[0] = 0.5;
+        h.settle(false);
+        h.quietly(|e| e.clips[0].said = Some(Spoken { lines: vec![line("nice", 0)], done: true }));
+        h.settle(false);
+        h.undo();
+        assert_eq!((h.now.loud[0], h.now.clips[0].said.as_ref().map(|s| s.lines.len()), h.can_undo()), (1.0, Some(1), false));
+    }
+
+    #[test]
+    fn an_edit_from_before_there_were_overlays_opens() {
+        let mut e = ten();
+        e.split(at(3 * S));
+        let mut old = serde_json::to_value(&e).unwrap();
+        old.as_object_mut().unwrap().remove("loud_discord");
+        assert!(old.get("overlay").is_none() && old["clips"][0].get("mute").is_none());
+        assert_eq!(serde_json::from_value::<Edit>(old).unwrap(), e);
+        // Moving the overlay is a change, though the clip can be copied while it isn't shown.
+        e.overlay = Some(Overlay { on: false, x: 0.4, ..Overlay::default() });
+        assert!(!e.untouched());
+        let mut whole = ten();
+        whole.overlay = e.overlay;
+        assert!(!whole.untouched() && whole.only_cut().is_some());
     }
 
     #[test]

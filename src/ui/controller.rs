@@ -71,6 +71,11 @@ pub fn paint(ui: &egui::Ui, rect: Rect, set: Option<&Set>, snap: &PadSnapshot, k
     super::picture::paint(ui, rect, set, snap, PictureModel::from_kind(kind, opts.edge), opts);
 }
 
+/// Says when a part was pressed, for a picture of a moment that has been.
+pub fn flash_since(ctx: &egui::Context, slot: &str, e: Element, at: f64) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("flash", slot, e)), at));
+}
+
 /// Brightness of a pressed part: a quick bright flash on press that settles to a steady fill while
 /// held, then off on release. `active` is the press amount (0..1). Keyed per drawing slot.
 pub fn flash(ctx: &egui::Context, slot: &str, e: Element, active: f32) -> f32 {

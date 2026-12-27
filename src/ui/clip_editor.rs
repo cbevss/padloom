@@ -2,11 +2,18 @@
 //! what can be done to it. Nothing here touches the clip's file: what is done is an edit (see
 //! `clips::edit`) that is played as it stands and saved as a new clip.
 
+pub(super) mod captions;
+
 use super::clip_icons::{self as art, Coat, Icon, picks, slide, slide_row};
 use super::clips_page::{Card, DISCORD_BYTES, Job, NOTHING, Note, Strip, free_name, megabytes, name_of, rename, stem, title_of};
 use super::theme::*;
+use super::burn;
+use crate::clips::hear::Model;
+use crate::clips::inputs::{self, Device, Overlay};
+use crate::clips::tag::Voice;
+use crate::model::KbmSize;
 use crate::clips::edit::{Dress, Edit, Fill, History, Look, Music, SHORTEST, SPEEDS, Shape, Spot, Words};
-use crate::clips::play::{Player, clock};
+use crate::clips::play::{self, Player, clock};
 use crate::clips::save::{self, How};
 use crate::clips::sound::Sound;
 use crate::clips::{self, join, look, notes, video::SECOND};
@@ -35,12 +42,14 @@ pub(super) enum Ask {
     Video,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     Frame,
     Look,
     Words,
+    Captions,
     Sound,
+    Overlay,
     Clips,
 }
 
@@ -63,6 +72,12 @@ enum Hold {
     Words(egui::Vec2),
     /// The words' corner: how big they were and how far from their middle it was taken.
     Size(f32, f32),
+    /// The overlay, and its corner in the same way.
+    Overlay(egui::Vec2),
+    Grow(f32, f32),
+    /// And the captions.
+    Captions(egui::Vec2),
+    Swell(f32, f32),
 }
 
 struct Export {
@@ -94,6 +109,11 @@ pub(super) struct Editor {
     /// The moment asked for, shown until the player gets there.
     want: Option<(Spot, Instant)>,
     word: Option<usize>,
+    captions: captions::Captions,
+    /// The speech model captions are written with.
+    pub(super) model: Model,
+    /// It stands still for a picture of the app.
+    posed: bool,
     export: Option<Export>,
     renaming: Option<String>,
     find: String,
@@ -191,6 +211,9 @@ impl Editor {
             hold: None,
             want: None,
             word: None,
+            captions: Default::default(),
+            model: Model::default(),
+            posed: false,
             export: None,
             renaming: None,
             find: String::new(),
@@ -205,7 +228,9 @@ impl Editor {
     /// Remembers the edit with its clip, to go on with later.
     pub(super) fn keep_edit(&mut self) {
         let now = &self.hist.now;
-        notes::change(&self.path, |a| a.edit = (!now.untouched()).then(|| now.clone()));
+        // Captions take a while to write, so they are kept even where nothing else was done.
+        let worth = !now.untouched() || now.clips.iter().any(|c| c.said.is_some());
+        notes::change(&self.path, |a| a.edit = worth.then(|| now.clone()));
         self.kept = (now.clone(), Instant::now());
     }
 
@@ -278,9 +303,26 @@ impl Editor {
         p.from[2] < c.size.0 as f32 - 1.0 || p.from[3] < c.size.1 as f32 - 1.0
     }
 
-    /// Whether any clip has a microphone track of its own.
-    fn voice(&self) -> bool {
-        self.sounds.iter().any(|(p, s)| s.tracks.len() > 1 && self.hist.now.clips.iter().any(|c| c.path == *p))
+    /// What the sound tracks of a clip hold.
+    fn voices(&self, clip: usize) -> &[Voice] {
+        let path = self.hist.now.clips.get(clip).map(|c| &c.path);
+        self.sounds.iter().find(|s| Some(&s.0) == path).map_or(&[], |s| &s.1.voices)
+    }
+
+    /// Whether any clip has a track with this on it.
+    fn heard(&self, voice: Voice) -> bool {
+        (0..self.hist.now.clips.len()).any(|c| self.voices(c).contains(&voice))
+    }
+
+    /// The overlay's settings as chosen here, for the next clip to begin with.
+    pub(super) fn overlay_chosen(&self) -> Option<Overlay> {
+        self.hist.now.overlay.filter(|_| self.hold.is_none())
+    }
+
+    /// The overlay, to be changed: from here on this clip has its own.
+    fn overlay_mut(&mut self) -> &mut Overlay {
+        let now = self.hist.now.overlay();
+        self.hist.now.overlay.get_or_insert(now)
     }
 
     /// Takes in what the threads behind the page have made, and opens what is missing.
@@ -411,6 +453,7 @@ impl Editor {
     pub(super) fn show(&mut self, ctx: &egui::Context, busy: bool, cards: &[Card]) -> Option<Ask> {
         self.update(ctx);
         let mut ask = self.keys(ctx);
+        ask = ask.or(self.listen(ctx));
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg)).show(ctx, |ui| {
             self.area = ui.max_rect();
             let all = self.area.shrink2(vec2(18.0, 12.0));
@@ -466,6 +509,8 @@ impl Editor {
             if !self.hist.now.untouched() && art::button(ui, Icon::Undo, "Start over", "Puts the clip back to how it was recorded. Undo brings your edit back", Coat::Bare, true).clicked() {
                 let c = self.hist.now.clips.iter().find(|c| c.path == self.path).unwrap_or(&self.hist.now.clips[0]).clone();
                 self.hist.now = Edit::new(c.path, c.length, c.size);
+                // What was said stays said; its captions have a button of their own to begin again.
+                self.hist.now.clips[0].said = c.said;
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(name) = &mut self.renaming {
@@ -538,7 +583,26 @@ impl Editor {
             let (wide, high) = look::words_size(w, pic.width(), pic.height());
             (n, Rect::from_center_size(pic.min + vec2(w.x * pic.width(), w.y * pic.height()), vec2(wide, high)))
         }).collect();
+        // Where the overlay is, if it shows just now.
+        let overlay = play::held(&self.hist.now, head).map(|(held, o)| {
+            let [left, top, wide, high] = burn::place(&o, held.kbm, w as f32, h as f32);
+            let k = pic.width() / w as f32;
+            (held.kbm, Rect::from_min_size(pic.min + vec2(left, top) * k, vec2(wide, high) * k))
+        });
+        // And the caption.
+        let style = self.hist.now.captions();
+        let caption = self.hist.now.caption(head).filter(|_| style.on).map(|(line, word)| {
+            let (words, _) = crate::clips::captions::drawn(line, word, &style);
+            let (wide, high) = look::words_size(&words, pic.width(), pic.height());
+            Rect::from_center_size(pic.min + vec2(style.x * pic.width(), style.y * pic.height()), vec2(wide, high))
+        });
         let resp = ui.interact(r, ui.id().with("clip-stage"), Sense::click_and_drag());
+        let on_caption = |at: Pos2| caption.filter(|b| b.contains(at));
+        let swollen = caption.filter(|_| self.tab == Tab::Captions);
+        let swell = |at: Pos2| swollen.filter(|b| b.right_bottom().distance(at) < 12.0);
+        let on_overlay = |at: Pos2| overlay.filter(|o| o.1.contains(at));
+        let grip = if self.tab == Tab::Overlay { overlay } else { None };
+        let grip = |at: Pos2| grip.filter(|o| o.1.right_bottom().distance(at) < 12.0);
         let under = |at: Pos2| on_show.iter().rev().find(|(_, b)| b.contains(at)).copied();
         let chosen = self.word;
         let corner = |at: Pos2| on_show.iter().find(|(n, b)| Some(*n) == chosen && b.right_bottom().distance(at) < 12.0).copied();
@@ -551,10 +615,20 @@ impl Editor {
                 self.word = Some(n);
                 self.tab = Tab::Words;
                 Some(Hold::Words(at - b.center()))
+            } else if let Some(b) = swell(at) {
+                Some(Hold::Swell(style.size, b.center().distance(at).max(4.0)))
+            } else if let Some(b) = on_caption(at) {
+                self.tab = Tab::Captions;
+                Some(Hold::Captions(at - b.center()))
+            } else if let Some((_, b)) = grip(at) {
+                Some(Hold::Grow(self.hist.now.overlay().size, b.center().distance(at).max(4.0)))
+            } else if let Some((_, b)) = on_overlay(at) {
+                self.tab = Tab::Overlay;
+                Some(Hold::Overlay(at - b.center()))
             } else {
                 movable.then_some(Hold::View)
             };
-            if matches!(self.hold, Some(Hold::Words(_) | Hold::Size(..))) {
+            if matches!(self.hold, Some(Hold::Words(_) | Hold::Size(..) | Hold::Overlay(_) | Hold::Grow(..) | Hold::Captions(_) | Hold::Swell(..))) {
                 self.player.pause();
             }
         }
@@ -585,6 +659,33 @@ impl Editor {
                         w.size = (was * b.center().distance(at) / from).clamp(0.03, 0.4);
                     }
                 }
+                Hold::Captions(off) => {
+                    let to = (at - off - pic.min) / pic.size();
+                    guide = ((to.x - 0.5).abs() < 0.012, (to.y - 0.5).abs() < 0.015);
+                    let s = self.captions_mut();
+                    s.x = if guide.0 { 0.5 } else { to.x.clamp(0.0, 1.0) };
+                    s.y = if guide.1 { 0.5 } else { to.y.clamp(0.0, 1.0) };
+                }
+                Hold::Swell(was, from) => {
+                    if let Some(b) = caption {
+                        self.captions_mut().size = (was * b.center().distance(at) / from).clamp(0.03, 0.2);
+                    }
+                }
+                Hold::Overlay(off) => {
+                    let to = (at - off - pic.min) / pic.size();
+                    guide = ((to.x - 0.5).abs() < 0.012, (to.y - 0.5).abs() < 0.015);
+                    let kbm = overlay.is_some_and(|o| o.0);
+                    let o = self.overlay_mut();
+                    (o.x, o.y) = (if guide.0 { 0.5 } else { to.x }, if guide.1 { 0.5 } else { to.y });
+                    // It stops at the edges, and comes away from them at once.
+                    let [left, top, wide, high] = burn::place(o, kbm, w as f32, h as f32);
+                    (o.x, o.y) = ((left + wide / 2.0) / w as f32, (top + high / 2.0) / h as f32);
+                }
+                Hold::Grow(was, from) => {
+                    if let Some((_, b)) = overlay {
+                        self.overlay_mut().size = (was * b.center().distance(at) / from).clamp(*inputs::SIZES.start(), *inputs::SIZES.end());
+                    }
+                }
             }
         }
         if resp.drag_stopped() {
@@ -595,6 +696,14 @@ impl Editor {
                 Some((n, _)) => {
                     self.word = Some(n);
                     self.tab = Tab::Words;
+                    self.player.pause();
+                }
+                None if resp.interact_pointer_pos().and_then(on_caption).is_some() && self.tab != Tab::Captions => {
+                    self.tab = Tab::Captions;
+                    self.player.pause();
+                }
+                None if resp.interact_pointer_pos().and_then(on_overlay).is_some() && self.tab != Tab::Overlay => {
+                    self.tab = Tab::Overlay;
                     self.player.pause();
                 }
                 None => drop(self.act(ui.ctx(), Do::Play)),
@@ -615,15 +724,25 @@ impl Editor {
                 paint.circle(b.right_bottom(), 5.5, Color32::WHITE, Stroke::new(1.5_f32, p.accent));
             }
         }
+        let boxes = [(caption, Tab::Captions), (overlay.map(|o| o.1), Tab::Overlay)];
+        for (b, tab) in boxes.into_iter().filter_map(|(b, tab)| Some((b?, tab))) {
+            let picked = self.tab == tab && !self.player.playing();
+            if picked || over.is_some_and(|at| b.contains(at) && under(at).is_none() && (tab == Tab::Captions || on_caption(at).is_none())) {
+                paint.rect_stroke(b, Rounding::same(4.0), Stroke::new(1.5_f32, if picked { p.accent } else { Color32::from_white_alpha(140) }));
+            }
+            if picked {
+                paint.circle(b.right_bottom(), 5.5, Color32::WHITE, Stroke::new(1.5_f32, p.accent));
+            }
+        }
         if let Some(at) = over {
-            if corner(at).is_some() {
+            if corner(at).is_some() || grip(at).is_some() || swell(at).is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
-            } else if under(at).is_some() {
+            } else if under(at).is_some() || on_overlay(at).is_some() || on_caption(at).is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::Move);
             } else if movable && self.tab == Tab::Frame {
                 ui.ctx().set_cursor_icon(if resp.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
             }
-            if !self.player.playing() && self.hold.is_none() && self.tex.is_some() && self.tab != Tab::Words && under(at).is_none() {
+            if !self.player.playing() && self.hold.is_none() && self.tex.is_some() && !matches!(self.tab, Tab::Words | Tab::Overlay | Tab::Captions) && under(at).is_none() && on_overlay(at).is_none() && on_caption(at).is_none() {
                 paint.circle_filled(pic.center(), 30.0, Color32::from_black_alpha(140));
                 Icon::Play.paint(&paint, pic.center() + vec2(1.0, 0.0), 26.0, Color32::WHITE);
             }
@@ -1056,7 +1175,8 @@ impl Editor {
             paint.text(whole.intersect(view).center(), Align2::CENTER_CENTER, ts("No sound"), FontId::proportional(12.0), p.faint);
             return;
         }
-        let two = sound.tracks.len() > 1;
+        let two = sound.voices.contains(&Voice::Mic);
+        let gains = edit.gains(clip, &sound.voices);
         let mid = if two { r.top() + r.height() * 0.62 } else { r.center().y };
         const STEP: f32 = 3.0;
         // On the same places however far along the timeline is moved, so the wave holds still.
@@ -1065,16 +1185,20 @@ impl Editor {
         while x < whole.right().min(view.right()) {
             let (from, to) = (line.at(clip, x), line.at(clip, x + STEP));
             let keep = edit.part_at(Spot { clip, at: from }).is_some_and(|n| source.parts[n].keep);
-            let tall = |track: usize, room: f32| (sound.tracks[track].peak(from, to) * edit.loud[track.min(1)]).min(1.0).sqrt() * room;
+            // As loud as they are set: what is muted lies flat.
+            let tall = |mic: bool, room: f32| {
+                let loudest = sound.tracks.iter().zip(&sound.voices).zip(&gains).filter(|((_, v), g)| (**v == Voice::Mic) == mic && **g > 0.0).map(|((t, _), g)| t.peak(from, to) * g).fold(0.0, f32::max);
+                loudest.min(1.0).sqrt() * room
+            };
             let bar = |a: f32, b: f32, col: Color32| {
                 paint.rect_filled(Rect::from_min_max(pos2(x + 0.5, a), pos2(x + STEP - 0.5, b)), Rounding::same(1.0), if keep { col } else { p.faint.gamma_multiply(0.35) });
             };
             if two {
                 // The game above, the microphone under it.
-                bar(mid - 0.5 - tall(0, mid - r.top() - 3.0), mid - 0.5, p.teal);
-                bar(mid + 0.5, mid + 0.5 + tall(1, r.bottom() - mid - 3.0), p.face_y);
+                bar(mid - 0.5 - tall(false, mid - r.top() - 3.0), mid - 0.5, p.teal);
+                bar(mid + 0.5, mid + 0.5 + tall(true, r.bottom() - mid - 3.0), p.face_y);
             } else {
-                let h = tall(0, r.height() / 2.0 - 3.0).max(0.5);
+                let h = tall(false, r.height() / 2.0 - 3.0).max(0.5);
                 bar(mid - h, mid + h, p.teal);
             }
             x += STEP;
@@ -1085,20 +1209,27 @@ impl Editor {
     fn panel(&mut self, ui: &mut egui::Ui, r: Rect, cards: &[Card]) -> Option<Ask> {
         let p = pal();
         ui.painter().rect(r, Rounding::same(10.0), p.card, Stroke::new(1.0_f32, p.border));
-        let tabs = [(Tab::Frame, Icon::Frame, "Frame"), (Tab::Look, Icon::Look, "Look"), (Tab::Words, Icon::Words, "Text"), (Tab::Sound, Icon::Sound, "Sound"), (Tab::Clips, Icon::Clip, "Clips")];
-        // Each is as wide as its name, with what is left shared out between them.
+        let tabs = [(Tab::Frame, Icon::Frame, "Frame"), (Tab::Look, Icon::Look, "Look"), (Tab::Words, Icon::Words, "Text"), (Tab::Captions, Icon::Captions, "Captions"), (Tab::Sound, Icon::Sound, "Sound"), (Tab::Overlay, Icon::Pad, "Overlay"), (Tab::Clips, Icon::Clip, "Clips")];
+        // Each is as wide as its name, with what is left shared out between them. Where the names
+        // don't fit beside each other they go in two rows.
         let room = r.width() - 12.0;
         let names = |size: f32| tabs.map(|t| ui.painter().layout_no_wrap(ts(t.2), FontId::proportional(size), Color32::WHITE).size().x);
-        let size = [11.5, 10.5, 9.5].into_iter().find(|s| names(*s).iter().sum::<f32>() + 8.0 * tabs.len() as f32 <= room).unwrap_or(8.5);
+        let one = [11.5, 10.5].into_iter().find(|s| names(*s).iter().sum::<f32>() + 8.0 * tabs.len() as f32 <= room);
+        let size = one.unwrap_or(11.0);
         let needs = names(size);
+        let in_row = if one.is_some() { tabs.len() } else { tabs.len().div_ceil(2) };
+        let rows = tabs.len().div_ceil(in_row) as f32;
         // The same width for all where the longest name has room in it.
-        let even = room / tabs.len() as f32;
-        let fits = needs.iter().all(|w| w + 8.0 <= even);
+        let even = room / in_row as f32;
+        let fits = one.is_none() || needs.iter().all(|w| w + 8.0 <= even);
         let spare = (room - needs.iter().sum::<f32>()) / tabs.len() as f32;
         let mut left = r.left() + 6.0;
         for (n, (tab, icon, name)) in tabs.into_iter().enumerate() {
+            if n % in_row == 0 {
+                left = r.left() + 6.0;
+            }
             let wide = if fits { even } else { needs[n] + spare };
-            let b = Rect::from_min_size(pos2(left, r.top() + 6.0), vec2(wide, 48.0));
+            let b = Rect::from_min_size(pos2(left, r.top() + 6.0 + (n / in_row) as f32 * 50.0), vec2(wide, 48.0));
             left += wide;
             let resp = ui.interact(b, ui.id().with(("clip-tab", n)), Sense::click());
             let on = self.tab == tab;
@@ -1115,8 +1246,9 @@ impl Editor {
                 self.tab = tab;
             }
         }
-        ui.painter().hline(r.shrink(12.0).x_range(), r.top() + 60.0, Stroke::new(1.0_f32, p.border));
-        let body = Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 62.0), pos2(r.right() - 6.0, r.bottom() - 6.0));
+        let foot = r.top() + 10.0 + rows * 50.0;
+        ui.painter().hline(r.shrink(12.0).x_range(), foot, Stroke::new(1.0_f32, p.border));
+        let body = Rect::from_min_max(pos2(r.left() + 14.0, foot + 2.0), pos2(r.right() - 6.0, r.bottom() - 6.0));
         let mut ui = inside(ui, body, Layout::top_down(Align::Min));
         egui::ScrollArea::vertical().id_salt("clip-panel").auto_shrink([false, false]).show(&mut ui, |ui| {
             ui.set_max_width(body.width() - 10.0);
@@ -1126,7 +1258,9 @@ impl Editor {
                 Tab::Frame => self.frame_tab(ui),
                 Tab::Look => self.look_tab(ui),
                 Tab::Words => return self.words_tab(ui),
+                Tab::Captions => self.captions_tab(ui),
                 Tab::Sound => return self.sound_tab(ui),
+                Tab::Overlay => self.overlay_tab(ui),
                 Tab::Clips => return self.clips_tab(ui, cards),
             }
             None
@@ -1239,29 +1373,9 @@ impl Editor {
         let shown = format!("{:.0}", w.size * 100.0);
         slide_row(ui, "Text size", &mut w.size, 0.03..=0.4, 0.09, shown);
         head_line(ui, "Style");
-        picks(ui, &mut w.dress, 58.0, &[(Dress::Outline, "Outline"), (Dress::Box, "Box"), (Dress::Plain, "Plain")], |paint, c, dress, ink| {
-            let font = FontId::new(18.0, semibold());
-            match dress {
-                Dress::Outline => {
-                    for d in [vec2(-1.3, 0.0), vec2(1.3, 0.0), vec2(0.0, -1.3), vec2(0.0, 1.3)] {
-                        paint.text(c + d, Align2::CENTER_CENTER, "Aa", font.clone(), Color32::BLACK);
-                    }
-                    paint.text(c, Align2::CENTER_CENTER, "Aa", font, Color32::WHITE);
-                }
-                Dress::Box => {
-                    paint.rect_filled(Rect::from_center_size(c, vec2(34.0, 24.0)), Rounding::same(4.0), Color32::BLACK);
-                    paint.text(c, Align2::CENTER_CENTER, "Aa", font, Color32::WHITE);
-                }
-                Dress::Plain => drop(paint.text(c, Align2::CENTER_CENTER, "Aa", font, ink)),
-            }
-        });
+        dress_picks(ui, &mut w.dress);
         head_line(ui, "Colour");
-        const COLOURS: [([u8; 3], &str); 8] = [([255; 3], "White"), ([255, 214, 10], "Yellow"), ([255, 146, 48], "Orange"), ([255, 69, 58], "Red"), ([255, 100, 180], "Pink"), ([150, 120, 255], "Violet"), ([64, 156, 255], "Blue"), ([64, 214, 120], "Green")];
-        let choices = COLOURS.map(|(c, name)| Swatch { value: c, colour: Color32::from_rgb(c[0], c[1], c[2]), name, follows: false });
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            swatches(ui, &mut w.colour, &choices);
-        });
+        colour_picks(ui, &mut w.colour);
         head_line(ui, "On screen");
         ui.label(egui::RichText::new(tf!("{} to {}", clock(w.from), clock(w.to))).size(13.0).family(figures()).color(p.text));
         let same = head.clip == w.clip;
@@ -1287,14 +1401,31 @@ impl Editor {
 
     fn sound_tab(&mut self, ui: &mut egui::Ui) -> Option<Ask> {
         let percent = |v: f32| format!("{:.0}%", v * 100.0);
-        let voice = self.voice();
+        let (mic, discord) = (self.heard(Voice::Mic), self.heard(Voice::Discord));
+        let clip = self.head().clip;
+        let here = self.voices(clip).to_vec();
         let mut ask = None;
         let edit = &mut self.hist.now;
-        let shown = percent(edit.loud[0]);
-        slide_row(ui, if voice { "Game" } else { "The clip's sound" }, &mut edit.loud[0], 0.0..=2.0, 1.0, shown);
-        if voice {
-            let shown = percent(edit.loud[1]);
-            slide_row(ui, "Microphone", &mut edit.loud[1], 0.0..=2.0, 1.0, shown);
+        let count = edit.clips.len();
+        head_line(ui, "What is heard");
+        if let (true, Some(c)) = (count > 1, edit.clips.get(clip)) {
+            hint(ui, &tf!("The mutes are for the clip at the playhead: {}", title_of(&stem(&c.path))));
+        }
+        if let Some(c) = edit.clips.get_mut(clip) {
+            sound_row(ui, if discord { "Game and PC" } else if mic { "Game" } else { "The clip's sound" }, !here.is_empty(), &mut c.mute.game, &mut edit.loud[0]);
+            if discord {
+                sound_row(ui, "Discord", here.contains(&Voice::Discord), &mut c.mute.discord, &mut edit.loud_discord);
+            }
+            if mic {
+                sound_row(ui, "Microphone", here.contains(&Voice::Mic), &mut c.mute.mic, &mut edit.loud[1]);
+            }
+        }
+        if count > 1 && edit.clips.iter().any(|c| c.mute != edit.clips[clip.min(count - 1)].mute) && art::button(ui, Icon::Copy, "Same for every clip", "Mutes the same sounds in all of them", Coat::Edged, true).clicked() {
+            let mute = edit.clips[clip.min(count - 1)].mute;
+            edit.clips.iter_mut().for_each(|c| c.mute = mute);
+        }
+        if !discord && !here.is_empty() {
+            hint(ui, "Discord has a row of its own here when someone was heard on it while the clip was recorded.");
         }
         ui.add_space(6.0);
         head_line(ui, "Music");
@@ -1344,6 +1475,52 @@ impl Editor {
             }
         }
         ask
+    }
+
+    /// What was held, over the picture.
+    fn overlay_tab(&mut self, ui: &mut egui::Ui) {
+        let logs: Vec<_> = self.hist.now.clips.iter().filter_map(|c| inputs::of(&c.path)).collect();
+        if logs.is_empty() {
+            hint(ui, "Nothing you pressed was kept with this clip.");
+            hint(ui, "Clips recorded with the controller overlay switched on, in the clip settings, can show your controller or your keyboard and mouse here.");
+            return;
+        }
+        let was = self.hist.now.overlay();
+        let mut o = was;
+        switch_row(ui, "Show the overlay", &mut o.on);
+        if o.on {
+            let (pad, keys) = (logs.iter().any(|l| l.has(false)), logs.iter().any(|l| l.has(true)));
+            if pad && keys {
+                head_line(ui, "What it shows");
+                picks(ui, &mut o.what, 58.0, &[(Device::Auto, "What I use"), (Device::Pad, "Controller"), (Device::Keys, "Keyboard")], |paint, c, what, ink| match what {
+                    Device::Auto => {
+                        Icon::Pad.paint(paint, c - vec2(11.0, 0.0), 16.0, ink);
+                        Icon::Keys.paint(paint, c + vec2(11.0, 0.0), 16.0, ink);
+                    }
+                    Device::Pad => Icon::Pad.paint(paint, c, 22.0, ink),
+                    Device::Keys => Icon::Keys.paint(paint, c, 22.0, ink),
+                });
+            }
+            if keys && o.what != Device::Pad {
+                head_line(ui, "Keys");
+                let most = logs.iter().map(|l| l.layouts()).max_by_key(|l| l.len()).unwrap_or(&[]);
+                let names: Vec<(KbmSize, &str)> = [(KbmSize::Small, "Small"), (KbmSize::Gaming, "Gaming"), (KbmSize::Full, "Compact"), (KbmSize::Complete, "Full size")].into_iter().filter(|n| most.contains(&n.0)).collect();
+                o.keys = logs[0].fitted(o).keys;
+                segmented(ui, &mut o.keys, &names);
+            }
+            ui.add_space(4.0);
+            let shown = format!("{:.0}%", o.size * 100.0);
+            slide_row(ui, "Size", &mut o.size, inputs::SIZES, Overlay::default().size, shown);
+            let shown = format!("{:.0}%", o.solid * 100.0);
+            slide_row(ui, "Opacity", &mut o.solid, 0.2..=1.0, 1.0, shown);
+            hint(ui, "Drag it anywhere on the picture. The next clip begins with it in the same place.");
+            if art::button(ui, Icon::Centre, "Back to the corner", "", Coat::Edged, (o.x, o.y, o.size) != (Overlay::default().x, Overlay::default().y, Overlay::default().size)).clicked() {
+                (o.x, o.y, o.size) = (Overlay::default().x, Overlay::default().y, Overlay::default().size);
+            }
+        }
+        if o != was {
+            self.hist.now.overlay = Some(o);
+        }
     }
 
     fn clips_tab(&mut self, ui: &mut egui::Ui, cards: &[Card]) -> Option<Ask> {
@@ -1420,6 +1597,7 @@ impl Editor {
     /// How it is to be saved.
     fn export_box(&mut self, ui: &mut egui::Ui, all: Rect, busy: bool) -> Option<Ask> {
         let p = pal();
+        let writing = self.listening();
         let export = self.export.as_mut()?;
         let edit = &self.hist.now;
         if export.guess.as_ref().is_none_or(|g| g.0 != *edit || g.1 != export.how) {
@@ -1466,6 +1644,9 @@ impl Editor {
                         }
                     });
                 });
+                if writing {
+                    hint(ui, "The captions are still being written. A clip saved now has the ones that are there so far.");
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if art::button(ui, Icon::Clip, "Save clip", "", Coat::Main, !busy).clicked() {
@@ -1498,12 +1679,18 @@ impl Editor {
     /// Gets the editor ready for a picture of the app.
     pub(super) fn pose(&mut self, ctx: &egui::Context, pose: &str) {
         self.player.pause();
+        self.posed = true;
         let length = self.hist.now.clips[0].length;
+        if matches!(pose, "overlay" | "keys" | "all") {
+            inputs::pretend(&self.path, inputs::made_up(length));
+        }
         let at = |share: f32| Spot { clip: 0, at: (length as f32 * share) as i64 };
         self.tab = match pose {
             "look" => Tab::Look,
             "text" | "all" => Tab::Words,
-            "sound" => Tab::Sound,
+            "sound" | "mute" => Tab::Sound,
+            "overlay" | "keys" => Tab::Overlay,
+            "captions" | "speech" => Tab::Captions,
             "clips" => Tab::Clips,
             _ => Tab::Frame,
         };
@@ -1530,6 +1717,20 @@ impl Editor {
                 self.word = Some(0);
             }
             "tall" => (e.view.shape, e.view.fill) = (Shape::Tall, Fill::Blur),
+            "captions" => {
+                use crate::clips::captions::{Said, lines};
+                let text = "okay he's one shot, Kapkan is by the window. nice, I'll plant it now watch the stairs";
+                let words = text.split(' ').enumerate().map(|(n, w)| {
+                    let from = at(0.34).at + n as i64 * SECOND * 28 / 100;
+                    Said { text: w.into(), from, to: from + SECOND / 4, ..Default::default() }
+                }).collect();
+                e.clips[0].said = Some(crate::clips::hear::Spoken { lines: lines(words), done: true });
+                e.captions = Some(Default::default());
+            }
+            "speech" => e.captions = Some(Default::default()),
+            "mute" => e.clips[0].mute.mic = true,
+            "overlay" => e.overlay = Some(Overlay { size: 0.32, ..Overlay::default() }),
+            "keys" => e.overlay = Some(Overlay { what: Device::Keys, x: 0.5, y: 0.9, ..Overlay::default() }),
             "crop" => e.view.shape = Shape::Tall,
             "look" => e.look = Look { bright: 0.04, contrast: 0.18, colour: 0.45, warm: 0.0 },
             "text" => {
@@ -1559,6 +1760,78 @@ impl Editor {
     }
 }
 
+/// How loud one of the sounds is, with a button that mutes it. `here` is whether the clip at the
+/// playhead has it at all.
+fn sound_row(ui: &mut egui::Ui, name: &str, here: bool, mute: &mut bool, loud: &mut f32) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (icon, tip) = if *mute { (Icon::Quiet, "Muted: press to hear it again") } else { (Icon::Sound, "Mute it in this clip") };
+        ui.push_id(name, |ui| {
+            let b = art::button(ui, icon, "", tip, if *mute { Coat::Main } else { Coat::Edged }, here);
+            b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, here, *mute, format!("{}: {}", ts(name), ts(tip))));
+            if b.clicked() {
+                *mute = !*mute;
+            }
+        });
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.label(rt(name).size(12.5).color(if *mute { p.faint } else { p.text }));
+                let shown = if *mute { ts("Muted") } else { format!("{:.0}%", *loud * 100.0) };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(egui::RichText::new(shown).size(12.5).family(figures()).color(if *mute { p.faint } else { p.text })));
+            });
+            let wide = ui.available_width();
+            ui.add_enabled_ui(!*mute, |ui| {
+                let r = slide(ui, wide, loud, 0.0..=2.0, 1.0);
+                r.widget_info(|| egui::WidgetInfo::slider(true, *loud as f64, ts(name)));
+            });
+        });
+    });
+}
+
+/// How words are set off from the picture.
+fn dress_picks(ui: &mut egui::Ui, dress: &mut Dress) {
+    picks(ui, dress, 58.0, &[(Dress::Outline, "Outline"), (Dress::Box, "Box"), (Dress::Plain, "Plain")], |paint, c, dress, ink| {
+        let font = FontId::new(18.0, semibold());
+        match dress {
+            Dress::Outline => {
+                for d in [vec2(-1.3, 0.0), vec2(1.3, 0.0), vec2(0.0, -1.3), vec2(0.0, 1.3)] {
+                    paint.text(c + d, Align2::CENTER_CENTER, "Aa", font.clone(), Color32::BLACK);
+                }
+                paint.text(c, Align2::CENTER_CENTER, "Aa", font, Color32::WHITE);
+            }
+            Dress::Box => {
+                paint.rect_filled(Rect::from_center_size(c, vec2(34.0, 24.0)), Rounding::same(4.0), Color32::BLACK);
+                paint.text(c, Align2::CENTER_CENTER, "Aa", font, Color32::WHITE);
+            }
+            Dress::Plain => drop(paint.text(c, Align2::CENTER_CENTER, "Aa", font, ink)),
+        }
+    });
+}
+
+fn colour_picks(ui: &mut egui::Ui, colour: &mut [u8; 3]) {
+    const COLOURS: [([u8; 3], &str); 8] = [([255; 3], "White"), ([255, 214, 10], "Yellow"), ([255, 146, 48], "Orange"), ([255, 69, 58], "Red"), ([255, 100, 180], "Pink"), ([150, 120, 255], "Violet"), ([64, 156, 255], "Blue"), ([64, 214, 120], "Green")];
+    let choices = COLOURS.map(|(c, name)| Swatch { value: c, colour: Color32::from_rgb(c[0], c[1], c[2]), name, follows: false });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        swatches(ui, colour, &choices);
+    });
+}
+
+/// A switch with its name before it.
+fn switch_row(ui: &mut egui::Ui, name: &str, on: &mut bool) {
+    let wide = ui.available_width();
+    ui.horizontal(|ui| {
+        // A long name goes on below itself, not under the switch.
+        ui.allocate_ui_with_layout(vec2(wide - 50.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(wide - 50.0);
+            ui.add(egui::Label::new(rt(name).size(13.5).color(pal().text)).wrap());
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, on));
+    });
+}
+
 /// A small heading in the panel.
 fn head_line(ui: &mut egui::Ui, text: &str) {
     ui.label(rt(text).size(13.0).family(semibold()).color(pal().text));
@@ -1569,31 +1842,33 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::clips::save::tests::{reel, scratch};
     use egui::{Event, Modifiers, PointerButton};
 
     /// The editor on a page of its own, driven as a hand on the mouse and the keys would.
-    struct Desk {
-        ctx: egui::Context,
-        e: Editor,
+    pub struct Desk {
+        pub ctx: egui::Context,
+        pub(super) e: Editor,
         at: f64,
     }
 
     impl Desk {
-        fn new(path: &Path) -> Self {
+        pub fn new(path: &Path) -> Self {
             let ctx = egui::Context::default();
             apply(&ctx);
             notes::only_in_memory();
             let e = Editor::open(&ctx, path, "Clip".into(), 0).unwrap();
             let mut d = Self { ctx, e, at: 0.0 };
             d.e.player.pause();
+            // A model on this PC isn't to be put to work by a test.
+            d.e.posed = true;
             d.wait(|e| e.tex.is_some() && e.strips.iter().all(|s| s.1.ready()) && e.sounds.iter().all(|s| s.1.done()));
             d
         }
 
-        fn frame(&mut self, events: Vec<Event>) -> Option<Ask> {
+        pub(super) fn frame(&mut self, events: Vec<Event>) -> Option<Ask> {
             self.at += 1.0 / 60.0;
             let modifiers = events.iter().find_map(|e| if let Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }).unwrap_or_default();
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1060.0, 760.0))), time: Some(self.at), events, modifiers, ..Default::default() };
@@ -1602,7 +1877,7 @@ mod tests {
             ask
         }
 
-        fn wait(&mut self, until: impl Fn(&Editor) -> bool) {
+        pub(super) fn wait(&mut self, until: impl Fn(&Editor) -> bool) {
             let began = Instant::now();
             while !until(&self.e) {
                 assert!(began.elapsed() < Duration::from_secs(40), "waited too long");
@@ -1611,7 +1886,7 @@ mod tests {
             }
         }
 
-        fn key(&mut self, key: Key, modifiers: Modifiers) -> Option<Ask> {
+        pub(super) fn key(&mut self, key: Key, modifiers: Modifiers) -> Option<Ask> {
             let press = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
             let ask = self.frame(vec![press(true)]);
             self.frame(vec![press(false)]);
@@ -1622,13 +1897,13 @@ mod tests {
             self.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
         }
 
-        fn click(&mut self, at: Pos2) -> Option<Ask> {
+        pub(super) fn click(&mut self, at: Pos2) -> Option<Ask> {
             self.frame(vec![Event::PointerMoved(at)]);
             let a = self.press(at, true);
             a.or(self.press(at, false))
         }
 
-        fn drag(&mut self, from: Pos2, to: Pos2) {
+        pub(super) fn drag(&mut self, from: Pos2, to: Pos2) {
             self.frame(vec![Event::PointerMoved(from)]);
             self.press(from, true);
             for i in 1..=8 {
@@ -1639,10 +1914,19 @@ mod tests {
         }
 
         /// Where a moment of the only clip is on the timeline: a lane's top and the way down it.
-        fn on_line(&self, secs: f32, down: f32) -> Pos2 {
+        pub(super) fn on_line(&self, secs: f32, down: f32) -> Pos2 {
             let all = self.e.area.shrink2(vec2(18.0, 12.0));
             let length = self.e.hist.now.clips[0].length as f32 / SECOND as f32;
             pos2(all.left() + 14.0 + (all.width() - 28.0) * secs / length, all.bottom() - self.e.lanes() + 6.0 + down)
+        }
+
+        /// Where the clip's picture is shown.
+        pub(super) fn picture(&self) -> Rect {
+            let all = self.e.area.shrink2(vec2(18.0, 12.0));
+            let (left, right) = (all.left(), all.right() - (all.width() * 0.3).clamp(236.0, 300.0) - 12.0);
+            let stage = Rect::from_min_max(pos2(left, all.top() + 46.0), pos2(right, all.bottom() - self.e.lanes() - 42.0 - 6.0 - 46.0)).shrink(2.0);
+            let k = (stage.width() / 320.0).min(stage.height() / 180.0);
+            Rect::from_center_size(stage.center(), vec2(320.0, 180.0) * k)
         }
 
         fn kept(&self) -> Vec<(f32, f32)> {
@@ -1766,7 +2050,7 @@ mod tests {
         let mut d = Desk::new(&path);
         d.click(d.on_line(0.5, FILM));
         d.key(Key::T, Modifiers::NONE);
-        assert!(d.e.tab == Tab::Words && d.e.word == Some(0) && d.e.voice());
+        assert!(d.e.tab == Tab::Words && d.e.word == Some(0) && d.e.heard(Voice::Mic));
         d.frame(vec![]);
         let w = d.e.hist.now.words[0].clone();
         assert!((w.from - SECOND / 2).abs() < SECOND / 20 && w.to - w.from == 3 * SECOND);
@@ -1782,11 +2066,7 @@ mod tests {
         // On the picture, up to its middle.
         d.click(d.on_line(1.5, FILM));
         d.wait(|e| e.want.is_none());
-        let all = d.e.area.shrink2(vec2(18.0, 12.0));
-        let (left, right) = (all.left(), all.right() - (all.width() * 0.3).clamp(236.0, 300.0) - 12.0);
-        let stage = Rect::from_min_max(pos2(left, all.top() + 46.0), pos2(right, all.bottom() - d.e.lanes() - 42.0 - 6.0 - 46.0)).shrink(2.0);
-        let k = (stage.width() / 320.0).min(stage.height() / 180.0);
-        let pic = Rect::from_center_size(stage.center(), vec2(320.0, 180.0) * k);
+        let pic = d.picture();
         d.drag(pic.min + vec2(0.5, 0.8) * pic.size(), pic.min + vec2(0.3, 0.502) * pic.size());
         let w = d.e.hist.now.words[0].clone();
         assert!((w.x - 0.3).abs() < 0.02 && w.y == 0.5, "{w:?}");
@@ -1796,9 +2076,66 @@ mod tests {
         d.e.hist.now.view.shape = Shape::Tall;
         d.e.hist.now.words.clear();
         d.frame(vec![]);
-        d.drag(stage.center(), stage.center() - vec2(2000.0, 0.0));
+        d.drag(pic.center(), pic.center() - vec2(2000.0, 0.0));
         let v = d.e.hist.now.view;
         assert!(v.x > 0.8 && v.x < 0.85 && v.y == 0.5, "{v:?}");
+    }
+
+    #[test]
+    fn the_overlay_is_dragged_and_sized_on_the_picture() {
+        let path = scratch("overlay by hand.mp4");
+        reel(&path, 240, 60, 1);
+        inputs::pretend(&path, inputs::made_up(4 * SECOND));
+        let mut d = Desk::new(&path);
+        d.e.hist.quietly(|e| e.overlay = Some(Overlay::default()));
+        d.click(d.on_line(1.0, FILM));
+        d.wait(|e| e.want.is_none());
+        let pic = d.picture();
+        let place = |o: &Overlay| {
+            let [x, y, w, h] = burn::place(o, true, 320.0, 180.0);
+            Rect::from_min_size(pic.min + vec2(x, y) * (pic.width() / 320.0), vec2(w, h) * (pic.width() / 320.0))
+        };
+        let was = d.e.hist.now.overlay();
+        d.drag(place(&was).center(), pic.min + vec2(0.6, 0.35) * pic.size());
+        let o = d.e.hist.now.overlay();
+        assert!((o.x - 0.6).abs() < 0.02 && (o.y - 0.35).abs() < 0.02 && d.e.tab == Tab::Overlay, "{o:?}");
+        assert_eq!(d.e.overlay_chosen(), Some(o));
+        // It stops at the edge of the picture.
+        d.drag(place(&o).center(), pic.min - vec2(300.0, 300.0));
+        let at = place(&d.e.hist.now.overlay());
+        assert!((at.min - pic.min).length() < 1.0, "{at:?} {pic:?}");
+        // Bigger by its corner.
+        let to = at.min + at.size() * 1.3;
+        d.drag(at.right_bottom(), to);
+        let big = d.e.hist.now.overlay();
+        assert!((place(&big).right_bottom() - to).length() < 3.0 && big.size > o.size * 1.2, "{big:?}");
+        for _ in 0..3 {
+            d.key(Key::Z, Modifiers::COMMAND);
+        }
+        assert_eq!(d.e.hist.now.overlay(), was);
+        inputs::forget(&path);
+    }
+
+    #[test]
+    fn each_sound_has_a_mute_of_its_own() {
+        use crate::clips::{edit::Mute, tag};
+        let path = scratch("mutes by hand.mp4");
+        reel(&path, 120, 60, 4);
+        tag::write(&path, &tag::Tag { id: String::new(), sounds: vec![Voice::All, Voice::Mic, Voice::Rest, Voice::Discord] }).unwrap();
+        let mut d = Desk::new(&path);
+        d.e.tab = Tab::Sound;
+        d.frame(vec![]);
+        // Whatever there is to press down the side of the tab.
+        let panel = d.e.area.right() - 18.0 - (d.e.area.width() - 36.0).mul_add(0.3, 0.0).clamp(236.0, 300.0);
+        let mut found = Vec::new();
+        for n in 0..32 {
+            d.click(pos2(panel + 26.0, d.e.area.top() + 125.0 + 6.0 * n as f32));
+            let m = std::mem::take(&mut d.e.hist.now.clips[0].mute);
+            if m != Mute::default() && found.last() != Some(&m) {
+                found.push(m);
+            }
+        }
+        assert_eq!(found, [Mute { game: true, ..Default::default() }, Mute { discord: true, ..Default::default() }, Mute { mic: true, ..Default::default() }]);
     }
 
     #[test]
