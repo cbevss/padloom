@@ -1,13 +1,20 @@
 #[path = "src/icon.rs"]
 mod icon;
+#[path = "src/pack_up.rs"]
+mod pack_up;
 
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/pack_up.rs");
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    // The best packing takes a while, so only the app that people get has it.
+    let level = if std::env::var("PROFILE").as_deref() == Ok("release") { 19 } else { 1 };
+    pack_up::folders(&["keyboards", "mice"], &out.join("packed"), level);
+
     let ico_path = out.join("padloom.ico");
 
     let mut dir = ico::IconDir::new(ico::ResourceType::Icon);

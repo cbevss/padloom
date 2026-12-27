@@ -2,7 +2,7 @@
 //! the download is refused unless its SHA-256 matches.
 
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +10,6 @@ use std::time::Duration;
 pub const REPO: &str = "cbevss/padloom";
 const EXE_ASSET: &str = "Padloom.exe";
 const SHA_ASSET: &str = "Padloom.exe.sha256";
-const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 
 pub fn current_version() -> &'static str {
     option_env!("PADLOOM_VERSION_OVERRIDE").unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -60,6 +59,30 @@ pub(crate) fn agent() -> Result<ureq::Agent, String> {
         .timeout(Duration::from_secs(120))
         .user_agent("Padloom-Updater")
         .build())
+}
+
+/// Brings a file from the web onto the disk, however large it is and however long that takes, as
+/// long as something keeps coming. Says its SHA-256.
+fn fetch(url: &str, to: &Path) -> Result<String, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| tf!("TLS setup failed: {e}"))?;
+    let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(60)).user_agent("Padloom-Updater").build();
+    let mut from = agent.get(url).call().map_err(|e| tf!("Download failed: {e}"))?.into_reader();
+    let unwritten = |e: std::io::Error| tf!("Can't write next to {}: {e}", to.with_extension("").display());
+    let mut file = std::fs::File::create(to).map_err(unwritten)?;
+    let (mut hash, mut part) = (Sha256::new(), vec![0; 256 * 1024]);
+    loop {
+        match from.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => {
+                hash.update(&part[..n]);
+                file.write_all(&part[..n]).map_err(unwritten)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(tf!("Download failed: {e}")),
+        }
+    }
+    file.sync_all().map_err(unwritten)?;
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub fn check() -> Result<Option<UpdateInfo>, String> {
@@ -136,16 +159,11 @@ pub fn install(info: &UpdateInfo) -> Result<PathBuf, String> {
             parse_sha_file(&sha_text).ok_or("Checksum file is malformed")?
         }
     };
-    let data = download(&info.exe_url, MAX_DOWNLOAD)?;
-    let actual = sha256_hex(&data);
-    if actual != expected {
-        return Err(tf!("Checksum mismatch (expected {expected}, got {actual}); update refused"));
-    }
-    if data.len() < 2 || &data[..2] != b"MZ" {
-        return Err("Downloaded file is not a Windows executable".into());
-    }
     let staged = exe.with_extension("exe.new");
-    std::fs::write(&staged, &data).map_err(|e| tf!("Can't write next to {}: {e}", exe.display()))?;
+    if let Err(e) = fetched(&info.exe_url, &staged, &expected) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
     let old = old_path(&exe);
     let _ = std::fs::remove_file(&old);
     std::fs::rename(&exe, &old).map_err(|e| {
@@ -158,6 +176,20 @@ pub fn install(info: &UpdateInfo) -> Result<PathBuf, String> {
         return Err(tf!("Can't move the new exe into place: {e}"));
     }
     Ok(exe)
+}
+
+/// The new version next to the one that runs, once it is what GitHub says was published.
+fn fetched(url: &str, staged: &Path, expected: &str) -> Result<(), String> {
+    let actual = fetch(url, staged)?;
+    if actual != expected {
+        return Err(tf!("Checksum mismatch (expected {expected}, got {actual}); update refused"));
+    }
+    let mut first = [0; 2];
+    let read = std::fs::File::open(staged).and_then(|mut f| f.read_exact(&mut first));
+    if read.is_err() || &first != b"MZ" {
+        return Err("Downloaded file is not a Windows executable".into());
+    }
+    Ok(())
 }
 
 pub fn cleanup_old() {
@@ -253,6 +285,38 @@ mod tests {
         assert!(!is_newer("v1.0.9", "1.1.0"));
         assert!(!is_newer("garbage", "1.0.0"));
         assert_eq!(parse_version("v2.3.4-beta"), Some((2, 3, 4)));
+    }
+
+    /// Serves one file on this PC: "MZ" and then so many megabytes. Says where.
+    fn serve(megabytes: usize) -> String {
+        let on = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/Padloom.exe", on.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = on.accept().unwrap();
+            let (mut asked, mut byte) = (Vec::new(), [0]);
+            while !asked.ends_with(b"\r\n\r\n") && c.read(&mut byte).is_ok_and(|n| n == 1) {
+                asked.push(byte[0]);
+            }
+            let part = vec![7_u8; 1 << 20];
+            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\nMZ", 2 + megabytes * part.len());
+            (0..megabytes).for_each(|_| drop(c.write_all(&part)));
+            // Hanging up before all of it is read would cut the end off.
+            let _ = c.read(&mut byte);
+        });
+        at
+    }
+
+    /// v2.18.0 and v2.19.0 couldn't be installed from within Padloom, because everything over 64 MB
+    /// was refused.
+    #[test]
+    fn an_update_may_be_any_size() {
+        let to = std::env::temp_dir().join(format!("padloom-update-{}.new", std::process::id()));
+        let right = "a36d4634eda87db747c67a96001fdc3ec8d0695f82061fcb14ab955dc90a0a0d";
+        assert_eq!(fetched(&serve(65), &to, right), Ok(()));
+        assert_eq!(std::fs::metadata(&to).unwrap().len(), 2 + (65 << 20));
+        // But never one that isn't the one that was published.
+        assert!(fetched(&serve(1), &to, right).unwrap_err().contains(right));
+        std::fs::remove_file(&to).unwrap();
     }
 
     #[test]

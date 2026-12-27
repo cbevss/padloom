@@ -8,6 +8,7 @@
 
 use crate::lighting::hid_paths;
 use crate::mice::{ids, normalise, probe};
+use crate::pack::{Packed, packed};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
@@ -146,16 +147,16 @@ pub struct Pic {
     pub slug: &'static str,
     /// What it is called in the list of keyboards.
     pub name: &'static str,
-    pub real: &'static [u8],
-    pub basic: &'static [u8],
-    pub keys: &'static str,
+    pub real: Packed,
+    pub basic: Packed,
+    pub keys: Packed,
 }
 
 /// For adding a keyboard: `kpic!("g915-tkl", "Logitech G915 TKL")` takes its three files from
 /// `assets/keyboards`.
 macro_rules! kpic {
     ($slug:literal, $name:literal) => {
-        Pic { slug: $slug, name: $name, real: include_bytes!(concat!("../assets/keyboards/", $slug, ".png")), basic: include_bytes!(concat!("../assets/keyboards/", $slug, ".basic.png")), keys: include_str!(concat!("../assets/keyboards/", $slug, ".keys.json")) }
+        Pic { slug: $slug, name: $name, real: packed!("keyboards/", $slug, ".png"), basic: packed!("keyboards/", $slug, ".basic.png"), keys: packed!("keyboards/", $slug, ".keys.json") }
     };
 }
 
@@ -1075,7 +1076,7 @@ fn art_of(pic: &'static Pic) -> Option<Arc<Art>> {
     if let Some((_, art)) = cache.iter().find(|(slug, _)| *slug == pic.slug) {
         return art.clone();
     }
-    let art = Art::decode(pic.slug, pic.real, pic.basic, pic.keys).ok().map(Arc::new);
+    let art = Art::decode(pic.slug, &pic.real.open(), &pic.basic.open(), &pic.keys.text()).ok().map(Arc::new);
     // Only a few are ever looked at; the rest stay as they are in the app.
     if cache.len() >= 8 {
         cache.remove(0);
@@ -1351,9 +1352,9 @@ mod tests {
         for (i, pic) in PICS.iter().enumerate() {
             assert!(slugs.insert(pic.slug), "{} twice", pic.slug);
             // One plan places the keys in both pictures.
-            assert_eq!(size(pic.real), size(pic.basic), "{}", pic.slug);
-            let plan = Plan::parse(pic.keys).unwrap_or_else(|e| panic!("{}: {e}", pic.slug));
-            let raw: serde_json::Value = serde_json::from_str(pic.keys).unwrap();
+            assert_eq!(size(&pic.real.open()), size(&pic.basic.open()), "{}", pic.slug);
+            let plan = Plan::parse(&pic.keys.text()).unwrap_or_else(|e| panic!("{}: {e}", pic.slug));
+            let raw: serde_json::Value = serde_json::from_str(&pic.keys.text()).unwrap();
             assert_eq!(plan.keys.len(), raw["keys"].as_array().unwrap().len(), "{}: a key was dropped", pic.slug);
             assert!(plan.caps.is_some() && plan.caps_basic.is_some(), "{}", pic.slug);
             // A one-handed keypad has a few dozen keys; anything else has the keys every game uses.
@@ -1369,7 +1370,7 @@ mod tests {
             }
             // Decoding every picture takes a while; a spread of them is enough here.
             if i % 16 == 0 {
-                Art::decode(pic.slug, pic.real, pic.basic, pic.keys).unwrap_or_else(|e| panic!("{}: {e}", pic.slug));
+                Art::decode(pic.slug, &pic.real.open(), &pic.basic.open(), &pic.keys.text()).unwrap_or_else(|e| panic!("{}: {e}", pic.slug));
             }
         }
     }

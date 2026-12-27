@@ -4,6 +4,7 @@
 //! Logitech mice over HID++ notifications, Razer mice from their special-key report.
 
 use crate::lighting::hid_paths;
+use crate::pack::{Packed, packed};
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -60,18 +61,18 @@ pub mod part {
 /// pixel which part it belongs to (grey level, a `part` number) and how much of it (alpha).
 pub struct Pic {
     pub slug: &'static str,
-    pub base: &'static [u8],
-    pub map: &'static [u8],
+    pub base: Packed,
+    pub map: Packed,
     /// The same mouse with its own colours and markings, any size, without transparency: the
     /// picture's outline is used to cut it out.
-    pub skin: &'static [u8],
+    pub skin: Packed,
     /// Thumb-grid buttons in the picture: none, 6 or 12.
     pub thumbs: u8,
 }
 
 macro_rules! pic {
     ($slug:literal, $thumbs:literal) => {
-        Pic { slug: $slug, base: include_bytes!(concat!("../assets/mice/", $slug, ".png")), map: include_bytes!(concat!("../assets/mice/", $slug, ".map.png")), skin: include_bytes!(concat!("../assets/mice/", $slug, ".skin.png")), thumbs: $thumbs }
+        Pic { slug: $slug, base: packed!("mice/", $slug, ".png"), map: packed!("mice/", $slug, ".map.png"), skin: packed!("mice/", $slug, ".skin.png"), thumbs: $thumbs }
     };
 }
 
@@ -103,7 +104,7 @@ pub static GENERIC: Model = Model { name: "Mouse", vendor: 0, names: &[], pids: 
 // One picture per shell; several models share one.
 static SUPERSTRIKE: Pic = pic!("superstrike", 0);
 // Drawn for the X3 itself. It is its own design, so its picture is also its skin.
-static PRO_X3: Pic = Pic { slug: "pro-x3", base: include_bytes!("../assets/mice/pro-x3.png"), map: include_bytes!("../assets/mice/pro-x3.map.png"), skin: include_bytes!("../assets/mice/pro-x3.png"), thumbs: 0 };
+static PRO_X3: Pic = Pic { slug: "pro-x3", base: packed!("mice/pro-x3.png"), map: packed!("mice/pro-x3.map.png"), skin: packed!("mice/pro-x3.png"), thumbs: 0 };
 static G305: Pic = pic!("g305", 0);
 static DEX: Pic = pic!("superlight-2-dex", 0);
 static G502X: Pic = pic!("g502-x", 0);

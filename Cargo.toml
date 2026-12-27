@@ -6,7 +6,7 @@ resolver = "3"
 
 [package]
 name = "padloom"
-version = "2.19.0"
+version = "2.19.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Padloom - map game controllers to keyboard and mouse"
@@ -43,8 +43,22 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Devices
 gilrs-core = { path = "vendor/gilrs-core" }
 
 [build-dependencies]
+crc32fast = "1"
 ico = "0.4"
+miniz_oxide = "0.8"
 winresource = "0.1"
+zstd = { version = "0.13", default-features = false }
+
+# These also work while the app is being built, where they would otherwise be slow.
+[profile.dev.package]
+crc32fast = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+zstd-sys = { opt-level = 3 }
+
+[profile.release.package]
+crc32fast = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+zstd-sys = { opt-level = 3 }
 
 [profile.release]
 opt-level = 3

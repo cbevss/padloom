@@ -52,6 +52,7 @@ mod model;
 mod mutelight;
 mod osk;
 mod output;
+mod pack;
 mod pictures;
 mod platform;
 mod presets;

@@ -288,8 +288,8 @@ struct MouseArt {
 
 impl MouseArt {
     fn decode(pic: &Pic) -> Option<Self> {
-        let mut base = image::load_from_memory(pic.base).ok()?.to_rgba8();
-        let map = image::load_from_memory(pic.map).ok()?.to_luma_alpha8();
+        let mut base = image::load_from_memory(&pic.base.open()).ok()?.to_rgba8();
+        let map = image::load_from_memory(&pic.map.open()).ok()?.to_luma_alpha8();
         if base.dimensions() != map.dimensions() {
             return None;
         }
@@ -300,7 +300,7 @@ impl MouseArt {
             }
         }
         let (ids, cover) = map.pixels().map(|p| (p[0], p[1])).unzip();
-        let skin = image::load_from_memory(pic.skin).ok().map(|i| i.to_rgb8());
+        let skin = image::load_from_memory(&pic.skin.open()).ok().map(|i| i.to_rgb8());
         Some(Self { base, ids, cover, skin })
     }
 
@@ -709,7 +709,7 @@ mod tests {
         use crate::keyboards::{Plan, PICS};
         let mut uk = 0;
         for pic in PICS {
-            let plan = Plan::parse(pic.keys).unwrap();
+            let plan = Plan::parse(&pic.keys.text()).unwrap();
             let pairs = joined(&plan.keys);
             // Only ever Enter, and at most one such key on a keyboard.
             assert!(pairs.len() <= 1 && pairs.iter().all(|(t, l)| plan.keys[*t].vk == 0x0D && plan.keys[*l].vk == 0x0D), "{}", pic.slug);
