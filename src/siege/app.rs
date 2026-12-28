@@ -140,7 +140,7 @@ fn place_of(w: HWND) -> [[i32; 2]; 2] {
 
 /// Gives the window the keyboard. Windows only lets a program do that right after a key was
 /// pressed for it, so where it refuses, a tap of Alt says that one was.
-fn to_front(w: HWND) {
+pub(super) fn to_front(w: HWND) {
     // Dev aid: tried out beside a game, it leaves the keyboard where it is.
     if std::env::var_os("PADLOOM_NOTES_OTHER_SCREEN").is_some() {
         return;

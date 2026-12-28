@@ -192,7 +192,32 @@ impl Drop for Panel {
     }
 }
 
-/// Where the pointer is on the whole desk of screens.
+/// The window of the report or of the scoreboard, while it is up.
+fn shown(which: Which) -> Option<HWND> {
+    lock(&OURS).iter().map(|w| *w as HWND).find(|w| unsafe { GetWindowLongPtrW(*w, GWLP_USERDATA) == which as isize && IsWindowVisible(*w) != 0 })
+}
+
+/// Where that is, with the room its shadow takes.
+pub fn place(which: Which) -> Option<[i32; 4]> {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    (unsafe { GetWindowRect(shown(which)?, &mut r) } != 0).then_some([r.left, r.top, r.right, r.bottom])
+}
+
+/// Puts the two over every other window.
+pub fn raise() {
+    for w in [Which::Report, Which::Board].into_iter().filter_map(shown) {
+        unsafe { SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+    }
+}
+
+/// The wheel was turned there: it is for the one of them that is under it.
+pub fn wheel(at: [i32; 2], by: i32) {
+    let under = unsafe { WindowFromPoint(POINT { x: at[0], y: at[1] }) };
+    if let Some(which) = [Which::Report, Which::Board].into_iter().find(|w| shown(*w) == Some(under)) {
+        lock(&MICE[which as usize]).wheel += by;
+    }
+}
+
 /// Whether the mouse button that presses things is down: the right one, for whoever has them
 /// changed over in Windows.
 pub fn primary_down() -> bool {
@@ -202,6 +227,7 @@ pub fn primary_down() -> bool {
     }
 }
 
+/// Where the pointer is on the whole desk of screens.
 pub fn pointer() -> [i32; 2] {
     let mut p = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut p) };

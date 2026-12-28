@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 /// The window, once and for as long as Padloom runs; with nothing to show it only waits.
 pub fn start() {
+    crate::siege::hand::start();
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
         let _ = std::thread::Builder::new().name("padloom-board".into()).spawn(run);

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 /// The window, once and for as long as Padloom runs; with nothing to show it only waits.
 pub fn start() {
+    crate::siege::hand::start();
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
         let _ = std::thread::Builder::new().name("padloom-report".into()).spawn(run);
@@ -430,11 +431,12 @@ impl State {
         let key = cfg.keys.report.as_ref().map(|k| k.label()).unwrap_or_default();
         let open = self.hover.open().map(|o| o.what);
         let beat = here::beat(&cfg.presence, now, moves);
+        let taken = !self.within && show::hand();
         // ---- the report ----
         let over = if open.is_some() && self.over.is_some_and(|o| o.opens().is_some()) { None } else { self.over };
-        let view = |scroll: f32, room: f32| View { cfg, pal: &pal, rounds: &self.rounds, picked: s.picked, tab: s.tab, list: s.list, scroll, over, open, pinned: self.hover.pinned(), room, reach, key: &key, here: &people, beat, within: self.within };
+        let view = |scroll: f32, room: f32| View { cfg, pal: &pal, rounds: &self.rounds, picked: s.picked, tab: s.tab, list: s.list, scroll, over, open, pinned: self.hover.pinned(), room, reach, taken, key: &key, here: &people, beat, within: self.within };
         let high = w.screen.high() / scale - 16.0;
-        let same = format!("{} {:p} {} {} {} {:?} {:?} {} {} {} {} {} {:?} {:.2}", s.turn, Arc::as_ptr(cfg), s.picked, s.tab, s.list, over, open, self.hover.pinned(), reach, s.scroll[s.tab], scale, high, crate::lang::now(), beat) + &people.join(",");
+        let same = format!("{} {:p} {} {} {} {:?} {:?} {} {} {} {} {} {} {:?} {:.2}", s.turn, Arc::as_ptr(cfg), s.picked, s.tab, s.list, over, open, self.hover.pinned(), reach, taken, s.scroll[s.tab], scale, high, crate::lang::now(), beat) + &people.join(",");
         if self.main_of.as_ref() != Some(&same) {
             let v = view(s.scroll[s.tab], high);
             self.main = page::draw(&v, scale);
@@ -693,7 +695,7 @@ pub fn save(rounds: Vec<Report>, picked: usize, look: &str, scale: f32, to: &std
     state.gather(&mut s, &cfg, now);
     let Some(r) = state.rounds.get(picked).cloned() else { return "nothing to draw".into() };
     let pal = Pal::of(&cfg, Which::Report);
-    let view = View { cfg: &cfg, pal: &pal, rounds: &state.rounds, picked, tab: s.tab, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 1000.0, reach: true, key: "", here: &[], beat: 1.0, within: false };
+    let view = View { cfg: &cfg, pal: &pal, rounds: &state.rounds, picked, tab: s.tab, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 1000.0, reach: true, taken: false, key: "", here: &[], beat: 1.0, within: false };
     let fights = if s.tab == 0 { page::listed(&view, &r) } else { r.everybodys() };
     let what = after("f").and_then(|n| fights.get(n)).map(|f| Open::Fight(f.key())).or(after("p").filter(|p| *p < r.players.len()).map(Open::Player));
     if let Some(o) = what {

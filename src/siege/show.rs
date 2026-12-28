@@ -5,7 +5,7 @@
 //! then the damage report. What has to make way isn't forgotten: it is back when the way is
 //! clear, unless its time is over by then or the player closed it.
 
-use super::cfg::{Cfg, Hides, Hold};
+use super::cfg::{Cfg, Hides, Hold, Reach};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,8 @@ pub enum Closed {
     Board,
     ReportPin,
     Report,
+    /// Nothing but the player's hold of the mouse.
+    Mouse,
 }
 
 #[derive(Default)]
@@ -153,6 +155,10 @@ pub struct Show {
     /// The mouse was asked for by its key: held, or switched on and last used then.
     touch_held: bool,
     touch_on: Option<Instant>,
+    /// It was asked for on the scoreboard, and goes with it.
+    touch_board: bool,
+    /// The game had the pointer then: it is taken from it for as long.
+    hand: bool,
     /// Goes up when play goes on, so that opened details close.
     pub calm: u64,
     asks: Vec<Ask>,
@@ -309,7 +315,8 @@ impl Show {
         }
         if front == Front::Other && c.general.only_siege {
             // A key held while the game went away is never let go of as far as we can tell.
-            (self.board.held, self.report.held, self.touch_held, self.touch_on) = (false, false, false, None);
+            (self.board.held, self.report.held) = (false, false);
+            self.let_go();
             (self.board.touched, self.board.until) = (false, None);
             if c.app.unfocused {
                 self.app = false;
@@ -318,6 +325,54 @@ impl Show {
                 (self.board.open, self.board.pinned, self.report.open, self.report.pinned) = (false, false, None, false);
             }
         }
+    }
+
+    // ---- the mouse ----
+
+    fn asked(&self) -> bool {
+        self.touch_held || self.touch_on.is_some()
+    }
+
+    /// The mouse is the game's again.
+    pub fn let_go(&mut self) {
+        (self.touch_held, self.touch_on, self.touch_board, self.hand) = (false, None, false, false);
+    }
+
+    /// The key for the mouse. It is of use only while there is a panel to use the mouse on, and
+    /// the mouse goes with that panel, whatever else is still up. `shows` is whether the game has
+    /// the pointer on the screen: then that reaches the panels as it is.
+    pub fn touch_key(&mut self, c: &Cfg, down: bool, pressed: bool, shows: impl Fn() -> bool, now: Instant) {
+        let (up, asked) = (self.up(c, now), self.asked());
+        let there = up.board || up.report && !(asked && self.touch_board);
+        let idle = c.touch.idle > 0.0 && self.touch_on.is_some_and(|t| now.duration_since(t).as_secs_f32() > c.touch.idle);
+        let on = there
+            && match c.touch.reach {
+                Reach::Held if asked => down,
+                Reach::Held => pressed || down && shows(),
+                Reach::Toggled => asked != pressed && !idle,
+                Reach::Free => asked != pressed && !idle && (asked || !shows()),
+                Reach::Never => false,
+            };
+        if !on {
+            self.let_go();
+            return;
+        }
+        if !asked {
+            (self.touch_board, self.hand) = (up.board, !shows());
+        }
+        let held = c.touch.reach == Reach::Held;
+        (self.touch_held, self.touch_on) = (held, (!held).then(|| self.touch_on.unwrap_or(now)));
+    }
+
+    /// Whether that key would do anything now.
+    pub fn touch_counts(&self, c: &Cfg, shows: impl Fn() -> bool, now: Instant) -> bool {
+        let up = self.up(c, now);
+        (up.board || up.report)
+            && match c.touch.reach {
+                Reach::Held | Reach::Toggled => true,
+                Reach::Free => self.asked() || !shows(),
+                Reach::Never => false,
+            }
     }
 
     // ---- the keys ----
@@ -391,7 +446,8 @@ impl Show {
         }
         // A key held as it opened isn't seen being let go of.
         (self.board.held, self.board.until, self.board.touched) = (false, None, false);
-        (self.app, self.touch_on) = (open, None);
+        self.app = open;
+        self.let_go();
         if open {
             (self.away, self.editor) = (false, false);
             self.opened += 1;
@@ -415,6 +471,7 @@ impl Show {
             _ if up.board && c.board.esc && !self.board.held => Closed::Board,
             _ if up.report && self.report.pinned => Closed::ReportPin,
             _ if up.report => Closed::Report,
+            _ if self.hand => Closed::Mouse,
             _ => return None,
         };
         match closed {
@@ -423,6 +480,7 @@ impl Show {
             Closed::Board => (self.board.open, self.board.until, self.board.touched) = (false, None, false),
             Closed::ReportPin => (self.report.pinned, self.calm) = (false, self.calm + 1),
             Closed::Report => self.close_report(),
+            Closed::Mouse => self.let_go(),
         }
         Some(closed)
     }
@@ -602,7 +660,16 @@ pub fn wishes() -> Vec<Wish> {
 
 /// Whether the mouse was asked for by its key.
 pub fn touch_asked() -> bool {
-    with(|s| s.touch_held || s.touch_on.is_some())
+    with(|s| s.asked())
+}
+
+/// Whether the mouse is to be taken from the game for it.
+pub fn hand() -> bool {
+    with(|s| s.hand)
+}
+
+pub fn let_go() {
+    with(Show::let_go);
 }
 
 /// The mouse was used on a panel.
@@ -621,8 +688,7 @@ pub(super) struct Pressed {
 }
 
 /// What the keys do, one after the other. `keys::poll` says which are down.
-pub(super) fn keys(c: &Cfg, now: Instant, quiet: bool, of: impl Fn(super::keys::Does) -> Pressed) {
-    use super::cfg::Reach;
+pub(super) fn keys(c: &Cfg, now: Instant, quiet: bool, shows: impl Fn() -> bool, of: impl Fn(super::keys::Does) -> Pressed) {
     use super::keys::Does;
     with(|s| {
         let up = |s: &Show| s.up(c, now);
@@ -659,17 +725,7 @@ pub(super) fn keys(c: &Cfg, now: Instant, quiet: bool, of: impl Fn(super::keys::
             (s.editor, s.app) = (!s.editor, false);
         }
         let touch = of(Does::Touch);
-        s.touch_held = c.touch.reach == Reach::Held && touch.down && !quiet;
-        if c.touch.reach == Reach::Toggled {
-            if touch.now && !quiet {
-                s.touch_on = if s.touch_on.is_some() { None } else { Some(now) };
-            }
-            if c.touch.idle > 0.0 && s.touch_on.is_some_and(|t| now.duration_since(t).as_secs_f32() > c.touch.idle) {
-                s.touch_on = None;
-            }
-        } else {
-            s.touch_on = None;
-        }
+        s.touch_key(c, touch.down && !quiet, touch.now && !quiet, shows, now);
         let seen = up(s);
         for (key, ask, there) in [
             (Does::Tab, Ask::BoardOther, seen.board),
@@ -881,6 +937,126 @@ mod tests {
         assert!(!g.up().defuser);
     }
 
+    impl Game {
+        /// The key for the mouse is pressed and let go of, with the game's pointer there or not.
+        fn middle(&mut self, shows: bool) {
+            self.s.touch_key(&self.c, true, true, || shows, self.now);
+            self.look(shows);
+        }
+        /// One look while nothing is pressed.
+        fn look(&mut self, shows: bool) {
+            self.s.touch_key(&self.c, false, false, || shows, self.now);
+        }
+        fn mouse(&self) -> (bool, bool) {
+            (self.s.asked(), self.s.hand)
+        }
+    }
+
+    #[test]
+    fn the_middle_button_takes_the_mouse_and_letting_go_of_the_scoreboard_gives_it_back() {
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        // With nothing up the button is the game's.
+        assert!(!g.s.touch_counts(&g.c, || false, g.now));
+        g.middle(false);
+        assert_eq!(g.mouse(), (false, false));
+        g.tab(true);
+        g.look(false);
+        assert_eq!(g.mouse(), (false, false));
+        assert!(g.s.touch_counts(&g.c, || false, g.now));
+        g.middle(false);
+        assert_eq!(g.mouse(), (true, true));
+        // The pointer is there now, for it was brought back; the mouse stays taken.
+        g.look(true);
+        assert_eq!(g.mouse(), (true, true));
+        assert!(g.up().board && g.s.touch_counts(&g.c, || true, g.now));
+        // Even with something pinned and pointed at.
+        (g.s.board.pinned, g.s.board.touched) = (true, true);
+        g.tab(false);
+        assert!(!g.up().board);
+        g.look(true);
+        assert_eq!(g.mouse(), (false, false));
+        // Pressed a second time it is the game's again, and the scoreboard is still up.
+        g.tab(true);
+        g.middle(false);
+        g.middle(true);
+        assert!(g.up().board);
+        assert_eq!(g.mouse(), (false, false));
+    }
+
+    #[test]
+    fn where_the_game_shows_its_pointer_the_button_is_the_games() {
+        let mut g = Game::new();
+        g.ends(0);
+        assert!(g.up().report && !g.s.touch_counts(&g.c, || true, g.now));
+        g.middle(true);
+        assert_eq!(g.mouse(), (false, false));
+        // Asked for by its key alone it is asked for there too, but nothing has to be taken.
+        g.c.touch.reach = Reach::Toggled;
+        g.middle(true);
+        assert_eq!(g.mouse(), (true, false));
+        g.c.touch.reach = Reach::Never;
+        assert!(!g.s.touch_counts(&g.c, || false, g.now));
+        g.middle(false);
+        assert_eq!(g.mouse(), (false, false));
+        // Held it is only taken for as long.
+        g.c.touch.reach = Reach::Held;
+        g.s.touch_key(&g.c, true, true, || false, g.now);
+        g.s.touch_key(&g.c, true, false, || true, g.now);
+        assert_eq!(g.mouse(), (true, true));
+        g.look(true);
+        assert_eq!(g.mouse(), (false, false));
+    }
+
+    #[test]
+    fn the_mouse_goes_with_the_panel_it_was_asked_for_on() {
+        let mut g = Game::new();
+        g.ends(0);
+        g.phase(Phase::Between);
+        g.middle(false);
+        assert_eq!(g.mouse(), (true, true));
+        // The scoreboard comes up over the report and goes again: the report still has it.
+        g.tab(true);
+        g.look(true);
+        g.tab(false);
+        g.look(true);
+        assert!(g.up().report);
+        assert_eq!(g.mouse(), (true, true));
+        // Escape closes the report, and with it goes the mouse.
+        assert_eq!(g.s.escape(&g.c, g.now), Some(Closed::Report));
+        g.look(true);
+        assert_eq!(g.mouse(), (false, false));
+        // Asked for on the scoreboard it goes with that, though the report is back.
+        g.alt_n();
+        g.tab(true);
+        g.middle(false);
+        g.tab(false);
+        g.look(true);
+        assert!(g.up().report);
+        assert_eq!(g.mouse(), (false, false));
+        // The next round begins and takes the report away.
+        g.middle(false);
+        assert_eq!(g.mouse(), (true, true));
+        g.phase(Phase::Prep);
+        g.look(true);
+        assert_eq!(g.mouse(), (false, false));
+        // While the scoreboard is held Escape gives the mouse back, and the board stays.
+        g.tab(true);
+        g.middle(false);
+        assert_eq!((g.s.escape(&g.c, g.now), g.mouse(), g.up().board), (Some(Closed::Mouse), (false, false), true));
+        // The application overlay has the mouse by itself, and another program its own.
+        g.middle(false);
+        g.s.set_app(&g.c, true, g.now);
+        assert_eq!(g.mouse(), (false, false));
+        g.s.set_app(&g.c, false, g.now);
+        g.tab(true);
+        g.middle(false);
+        g.s.set_front(&g.c, Front::Own, false);
+        assert!(g.up().board && g.s.hand);
+        g.s.set_front(&g.c, Front::Other, false);
+        assert_eq!(g.mouse(), (false, false));
+    }
+
     #[test]
     fn what_was_being_written_as_it_closed_stops_no_key() {
         let mut g = Game::new();
@@ -890,7 +1066,7 @@ mod tests {
         g.f2();
         with(|s| *s = std::mem::take(&mut g.s));
         let board = |d: super::super::keys::Does| Pressed { down: d == super::super::keys::Does::Board, now: d == super::super::keys::Does::Board, freed: false };
-        keys(&g.c, g.now, false, board);
+        keys(&g.c, g.now, false, || false, board);
         g.s = with(std::mem::take);
         assert!(g.up().board);
         g.tab(false);

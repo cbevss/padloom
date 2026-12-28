@@ -4,7 +4,7 @@
 //! injected input is never touched, and nothing is swallowed while Padloom's window is in front.
 
 use crate::output::INJECT_TAG;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
@@ -149,9 +149,38 @@ pub fn set_bound(keys: impl Iterator<Item = u16>, active: bool) {
     }
 }
 
+/// The key that does something for Padloom at this moment, so that the game isn't to have it, and
+/// the one that is being kept from it until it is let go of. None is 0.
+static KEEP: AtomicU16 = AtomicU16::new(0);
+static KEPT: AtomicU16 = AtomicU16::new(0);
+
+pub fn keep(vk: u16) {
+    KEEP.store(vk, Ordering::Relaxed);
+}
+
+/// Whether this key is held down and kept from the game. For `pressed` it isn't held.
+pub fn kept(vk: u16) -> bool {
+    vk != 0 && KEPT.load(Ordering::Relaxed) == vk
+}
+
+/// Whether the key is to be kept, all the way from being pressed to being let go of: the game
+/// never gets one half of it.
+fn keeps(vk: u16, down: bool) -> bool {
+    if !down {
+        return KEPT.compare_exchange(vk, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() && vk != 0;
+    }
+    if vk != 0 && KEEP.load(Ordering::Relaxed) == vk && !pressed(vk) {
+        KEPT.store(vk, Ordering::Relaxed);
+    }
+    kept(vk)
+}
+
 /// Records the key and says whether to hide it from other apps. Nothing is hidden while Padloom is in
 /// front (ACTIVE is off then), so a rebound mouse button can never lock you out of Padloom.
 fn swallow(vk: usize, down: bool) -> bool {
+    if keeps(vk as u16, down) {
+        return true;
+    }
     PRESSED[vk].store(down, Ordering::Relaxed);
     ACTIVE.load(Ordering::Relaxed) && BOUND[vk].load(Ordering::Relaxed)
 }
@@ -237,5 +266,28 @@ fn run_hooks() {
         }
         UnhookWindowsHookEx(kb);
         UnhookWindowsHookEx(ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With keys no keyboard has, for there is only one of what they change.
+    #[test]
+    fn a_key_is_kept_from_the_game_whole_or_not_at_all() {
+        let (one, other) = (0xE8usize, 0xE9usize);
+        // Pressed before it was for Padloom, it is the game's until it is let go of.
+        assert!(!swallow(one, true));
+        keep(one as u16);
+        assert!(!swallow(one, true) && !kept(one as u16) && !swallow(one, false));
+        // Pressed now, the game hears nothing of it, and neither do rebinds and scripts.
+        assert!(swallow(one, true) && swallow(one, true));
+        assert!(kept(one as u16) && !pressed(one as u16) && !kept(0));
+        assert!(!swallow(other, true) && !swallow(other, false));
+        // It isn't Padloom's any more, but it is still down.
+        keep(0);
+        assert!(swallow(one, true) && swallow(one, false) && !kept(one as u16));
+        assert!(!swallow(one, true) && !swallow(one, false));
     }
 }

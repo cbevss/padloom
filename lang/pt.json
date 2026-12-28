@@ -2852,9 +2852,6 @@
 "Inferior esquerdo",
 "Inferior central",
 "Inferior direito",
-"Sempre que o jogo mostrar o cursor",
-"Com a tecla de interação pressionada",
-"Depois de apertar a tecla de interação",
 "Minha",
 "Isto não é um conjunto de ajustes do Siege do Padloom.",
 "Estes ajustes vêm de um Padloom mais novo. Atualize o Padloom primeiro.",
@@ -3330,7 +3327,6 @@
 "Ocultar tudo por enquanto",
 "Aperte de novo para trazer de volta.",
 "Usar o mouse nos painéis",
-"O que faz está em Interação.",
 "Organizar os painéis",
 "Voltar os painéis aos lugares",
 "Modo streamer",
@@ -3957,5 +3953,10 @@
 "Abaixo da mira",
 "Grande",
 "No tamanho que tem numa tela de 1080 de altura. Precisa de uma partida que possa ser acompanhada ao vivo neste PC: pelos replays do próprio Siege, o Padloom só fica sabendo do desativador caído quando a rodada já acabou.",
-"Onde aparece"
+"Onde aparece",
+"{} para voltar ao jogo",
+"Com o cursor do jogo ou por tecla",
+"Só com a tecla de interação pressionada",
+"Só depois de apertar a tecla de interação",
+"Para quando o jogo está com o cursor, como durante uma rodada. Aperte de novo para voltar ao jogo."
 ]

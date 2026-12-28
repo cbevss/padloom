@@ -2852,9 +2852,6 @@
 "Abajo izquierda",
 "Abajo centro",
 "Abajo derecha",
-"Siempre que el juego muestre el puntero",
-"Mientras se mantenga la tecla de interacción",
-"Tras pulsar la tecla de interacción",
 "Míos",
 "Esto no es un conjunto de ajustes de Siege de Padloom.",
 "Estos ajustes son de un Padloom más nuevo. Actualiza Padloom primero.",
@@ -3330,7 +3327,6 @@
 "Ocultar todo por ahora",
 "Pulsa otra vez para recuperarlo.",
 "Usar el ratón en los paneles",
-"Lo que hace está en Interacción.",
 "Colocar los paneles",
 "Devolver los paneles a su sitio",
 "Modo streamer",
@@ -3957,5 +3953,10 @@
 "Debajo de la mira",
 "Grande",
 "Con el tamaño que tiene en una pantalla de 1080 de alto. Necesita una partida que se pueda seguir en directo en este PC: por las repeticiones de Siege, Padloom solo se entera de que se cayó el desactivador cuando la ronda ya ha terminado.",
-"Dónde se muestra"
+"Dónde se muestra",
+"{} para volver al juego",
+"Con el puntero del juego o por tecla",
+"Solo mientras se mantenga la tecla de interacción",
+"Solo tras pulsar la tecla de interacción",
+"Para cuando el juego tiene el puntero, como durante una ronda. Púlsala otra vez para volver al juego."
 ]

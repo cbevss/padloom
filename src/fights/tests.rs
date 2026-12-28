@@ -166,7 +166,7 @@ fn every_page_is_drawn_at_any_size_and_knows_what_the_mouse_is_on() {
         let cfg = Cfg::default();
         let pal = Pal::of(&cfg, Which::Report);
         for scale in [1.0, 1.25, 2.0] {
-            let draw = |picked, tab, list, room| page::draw(&View { cfg: &cfg, pal: &pal, rounds: &rounds, picked, tab, list, scroll: 0.0, over: None, open: None, pinned: false, room, reach: true, key: "Alt + N", here: &[], beat: 1.0, within: false }, scale).unwrap();
+            let draw = |picked, tab, list, room| page::draw(&View { cfg: &cfg, pal: &pal, rounds: &rounds, picked, tab, list, scroll: 0.0, over: None, open: None, pinned: false, room, reach: true, taken: false, key: "Alt + N", here: &[], beat: 1.0, within: false }, scale).unwrap();
             for tab in 0..3 {
                 let p = draw(4, tab, false, 900.0);
                 assert_eq!(p.sheet.dots.len(), (p.sheet.w * p.sheet.h * 4) as usize);
@@ -188,7 +188,7 @@ fn every_page_is_drawn_at_any_size_and_knows_what_the_mouse_is_on() {
             // A round with nothing in it is drawn too.
             assert!((0..3).all(|tab| draw(8, tab, false, 900.0).sheet.h > 0));
         }
-        let none = View { cfg: &cfg, pal: &pal, rounds: &[], picked: 0, tab: 0, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 700.0, reach: true, key: "", here: &[], beat: 1.0, within: false };
+        let none = View { cfg: &cfg, pal: &pal, rounds: &[], picked: 0, tab: 0, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 700.0, reach: true, taken: false, key: "", here: &[], beat: 1.0, within: false };
         assert!(page::draw(&none, 1.0).is_none());
     }
 }
@@ -199,7 +199,7 @@ fn a_closer_look_is_there_for_any_two_and_for_a_player() {
     let cfg = Cfg::default();
     let pal = Pal::of(&cfg, Which::Report);
     let rounds = vec![round("a", 0, true)];
-    let mut view = View { cfg: &cfg, pal: &pal, rounds: &rounds, picked: 0, tab: 1, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 900.0, reach: true, key: "", here: &[], beat: 1.0, within: false };
+    let mut view = View { cfg: &cfg, pal: &pal, rounds: &rounds, picked: 0, tab: 1, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 900.0, reach: true, taken: false, key: "", here: &[], beat: 1.0, within: false };
     for r in rounds[0].everybodys() {
         view.open = Some(Open::Fight(r.key()));
         let near = closer::draw(&view, Open::Fight(r.key()), Default::default(), 0.0, false, 900.0, 1.0).unwrap();

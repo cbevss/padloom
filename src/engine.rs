@@ -647,6 +647,7 @@ fn run(shared: Arc<Shared>) {
     let mut games: Vec<(String, String)> = Vec::new();
     let mut hot_enabled = true;
     let mut fg_padloom = false;
+    let mut fg_hand = false;
     let mut fg_game = false;
     let mut virt = Virtual::default();
     let mut kbm = crate::mapping::KbmRuntime::default();
@@ -712,9 +713,13 @@ fn run(shared: Arc<Shared>) {
             crate::output::set_limits(config.macro_max_passes, config.macro_max_secs);
         }
 
-        if now_i.duration_since(fg_check) >= Duration::from_millis(300) {
+        // At once when the mouse is taken or given back, for what waits in between is needed then.
+        if now_i.duration_since(fg_check) >= Duration::from_millis(300) || crate::siege::hand::in_front() != fg_hand {
             fg_check = now_i;
-            let fg = platform::foreground_exe();
+            // With the mouse on a panel over the game the player is still in the game: the profile and
+            // the set of buttons stay. Only what the mouse and the keys do in the game waits.
+            fg_hand = crate::siege::hand::in_front();
+            let fg = if fg_hand { front_exe.clone() } else { platform::foreground_exe() };
             front_exe = fg.clone();
             if fg_game {
                 if let Some(game) = platform::foreground_game() {
@@ -726,7 +731,7 @@ fn run(shared: Arc<Shared>) {
                 }
             }
             // Don't fire hotkeys while Padloom itself is in front (e.g. while choosing the hotkey).
-            fg_padloom = fg.as_deref() == Some("padloom.exe");
+            fg_padloom = fg_hand || fg.as_deref() == Some("padloom.exe");
             fg_game = platform::foreground_is_game();
             crate::siege::keys::look(&config.siege, crate::fights::siege_in_front());
             if fg_game {
@@ -802,11 +807,13 @@ fn run(shared: Arc<Shared>) {
             let key = |vk: u16| crate::kbm::pressed(vk) || platform::key_is_down(vk);
             let inp = crate::scripts::Inputs { key: &key, pad: prev_snap };
             if clip_keys {
-                crate::clips::poll_keys(&config.clips, &inp, fg_padloom);
+                crate::clips::poll_keys(&config.clips, &inp, fg_padloom && !fg_hand);
             }
             if siege_keys {
                 // In Padloom's own window a key is being chosen, or something written.
-                crate::siege::keys::poll(&config.siege, &inp, fg_padloom && !crate::siege::show::app_open());
+                crate::siege::keys::poll(&config.siege, &inp, fg_padloom && !fg_hand && !crate::siege::show::app_open());
+            } else {
+                crate::kbm::keep(0);
             }
             if config.clips.on_score || clip_score_on {
                 clip_score_on = config.clips.on_score;

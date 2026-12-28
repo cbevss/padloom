@@ -685,10 +685,11 @@ fn key(vk: u16, mods: &[u16]) -> Option<Hotkey> {
     Some(Hotkey { mods: mods.to_vec(), input: HotInput::Key(vk) })
 }
 
-/// The keys to begin with: Tab, F2, and Alt with N.
+/// The keys to begin with: Tab, F2, Alt with N, and the middle mouse button.
 pub const TAB: u16 = 0x09;
 pub const F2: u16 = 0x71;
 pub const ESC: u16 = 0x1B;
+pub const MIDDLE: u16 = 0x04;
 
 group!(
     Keys {
@@ -700,7 +701,8 @@ group!(
         report_way: Hold = Hold::Toggle,
         all: Option<Hotkey> = None,
         away: Option<Hotkey> = None,
-        touch: Option<Hotkey> = None,
+        /// Takes the mouse from the game for the panels, and gives it back.
+        mouse: Option<Hotkey> = key(MIDDLE, &[]),
         editor: Option<Hotkey> = None,
         tab: Option<Hotkey> = None,
         career: Option<Hotkey> = None,
@@ -727,7 +729,7 @@ group!(
 
 choice!(
     /// When the mouse reaches the report and the scoreboard. Otherwise it goes through them.
-    Reach { Free = "Whenever the game shows the pointer", Held = "While the interaction key is held", Toggled = "After pressing the interaction key", Never = "Never", }
+    Reach { Free = "With the game's pointer, or by key", Held = "Only while the interaction key is held", Toggled = "Only after pressing the interaction key", Never = "Never", }
 );
 
 group!(
@@ -863,6 +865,12 @@ pub fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Cfg, D::Error> {
 
 pub fn read(given: &Value) -> Cfg {
     let mut c: Cfg = serde_json::from_value(given.clone()).unwrap_or_else(|_| piece_by_piece(given));
+    // The key for the mouse was called otherwise while there was none to begin with.
+    if given["keys"].get("mouse").is_none()
+        && let Ok(Some(k)) = Option::<Hotkey>::deserialize(&given["keys"]["touch"])
+    {
+        c.keys.mouse = Some(k);
+    }
     c.check();
     c
 }
@@ -1260,5 +1268,18 @@ mod tests {
             c.check();
             assert_eq!(c, was, "{name}");
         }
+    }
+
+    #[test]
+    fn the_middle_button_is_for_the_mouse_unless_another_key_was_given_it() {
+        let middle = Cfg::default().keys.mouse;
+        assert_eq!(middle.as_ref().map(|k| (k.mods.len(), k.input)), Some((0, HotInput::Key(MIDDLE))));
+        // As it was written down before there was one to begin with.
+        assert_eq!(read(&json!({"keys": {"touch": null}})).keys.mouse, middle);
+        assert_eq!(read(&json!({"keys": 7})).keys.mouse, middle);
+        let own = json!({"mods": [], "input": {"Key": 0x58}});
+        assert_eq!(read(&json!({"keys": {"touch": own}})).keys.mouse.map(|k| k.input), Some(HotInput::Key(0x58)));
+        // Taken away it stays away.
+        assert_eq!(read(&json!({"keys": {"touch": own, "mouse": null}})).keys.mouse, None);
     }
 }

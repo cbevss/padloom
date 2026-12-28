@@ -529,7 +529,7 @@ impl State {
         let Some((_, pal)) = self.pal.clone() else { return done };
         let (people, beat) = (if self.sample { Arc::new(sample::here()) } else { here::now() }, here::beat(&cfg.presence, now, moves));
         let label = |k: &Option<crate::scripts::Hotkey>| k.as_ref().map(|k| k.label()).unwrap_or_default();
-        let (key, touch) = (label(&cfg.keys.board), label(&cfg.keys.touch));
+        let (key, touch) = (label(&cfg.keys.board), label(&cfg.keys.mouse));
         let problem = known::problem();
         let over = self.over.filter(|o| o.0 == On::Main).map(|o| o.1).filter(|_| self.drag.is_none());
         let pop = self.hover.open().map(|o| o.what);
@@ -547,6 +547,7 @@ impl State {
             over: over.or(pop.map(Hot::Face)),
             open: self.open,
             reach,
+            taken: !self.within && !self.sample && show::hand(),
             key: &key,
             touch: &touch,
             problem: problem.as_deref(),
@@ -569,7 +570,7 @@ impl State {
         };
         let plan = page::plan(&view);
         let common = format!("{:?} {:?} {:p} {} {playlist:?} {:?} {scale} {:?} {beat:.2} {:?} {:?} {}", self.of, (sheet.is_some(), self.on), Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
-        let same = format!("{common} {} {:?} {:?} {:?} {reach} {key} {touch} {problem:?} {}", self.list, view.sort, view.over, self.open, view.waiting);
+        let same = format!("{common} {} {:?} {:?} {:?} {reach} {} {key} {touch} {problem:?} {}", self.list, view.sort, view.over, self.open, view.taken, view.waiting);
         if self.main_of.as_ref() != Some(&same) {
             (self.main, self.main_of, done.new) = (Some(page::draw(&view, scale)), Some(same), true);
         }

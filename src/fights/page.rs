@@ -77,6 +77,8 @@ pub struct View<'a> {
     pub room: f32,
     /// The mouse can reach it.
     pub reach: bool,
+    /// The mouse was taken from the game for it.
+    pub taken: bool,
     /// The key that brings it up.
     pub key: &'a str,
     /// The profiles of those who are using Padloom right now, and how bright their sign is.
@@ -390,12 +392,15 @@ impl Page<'_> {
             end -= wide + 8.0;
         }
         let expand = self.v.cfg.detail.expand;
+        let mouse = self.v.cfg.keys.mouse.as_ref().map(|k| k.label());
+        let (takes, back) = (mouse.as_ref().map(|k| crate::tf!("{} for the mouse", k)), mouse.as_ref().map(|k| crate::tf!("{} to go back to the game", k)));
         let hint = match () {
+            _ if self.v.taken && back.is_some() => back.as_deref().unwrap_or_default(),
             _ if !expand => "",
             _ if self.v.pinned => tr("Pinned. Click it again to let go"),
             _ if !self.v.reach => match self.v.cfg.touch.reach {
                 crate::siege::cfg::Reach::Never => "",
-                _ => tr("Use the pointer for more"),
+                _ => takes.as_deref().unwrap_or(tr("Use the pointer for more")),
             },
             _ if self.v.tab == 0 => tr("Hover a fight for the breakdown"),
             _ if self.v.tab == 1 => tr("Hover a player or a fight"),

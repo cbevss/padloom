@@ -668,7 +668,8 @@ fn run() {
         if checked.elapsed() >= Duration::from_millis(500) {
             checked = Instant::now();
             game = want.as_ref().and_then(|_| crate::platform::running_game());
-            front = game.is_some() && crate::platform::foreground_is_game();
+            // Looking at the scoreboard with the mouse is a part of the game.
+            front = game.is_some() && (crate::platform::foreground_is_game() || crate::siege::hand::in_front());
             // Dev aid: PADLOOM_CLIP_ANY records whatever is in front, as a game called "Padloom test".
             if want.is_some() && std::env::var("PADLOOM_CLIP_ANY").is_ok() {
                 (game, front) = (Some("Padloom test".into()), true);

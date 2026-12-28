@@ -2852,9 +2852,6 @@
 "Unten links",
 "Unten Mitte",
 "Unten rechts",
-"Sobald das Spiel den Zeiger zeigt",
-"Solange die Interaktionstaste gehalten wird",
-"Nach Druck der Interaktionstaste",
 "Meine",
 "Das ist kein Set von Padlooms Siege-Einstellungen.",
 "Diese Einstellungen stammen aus einem neueren Padloom. Aktualisiere zuerst Padloom.",
@@ -3330,7 +3327,6 @@
 "Vorerst alles ausblenden",
 "Erneut drücken, um es zurückzuholen.",
 "Maus auf den Panels nutzen",
-"Was sie tut, steht unter Bedienung.",
 "Panels anordnen",
 "Panels an ihren Platz zurücksetzen",
 "Streamer-Modus",
@@ -3957,5 +3953,10 @@
 "Unter dem Fadenkreuz",
 "Groß",
 "In der Größe, die sie auf einem 1080 hohen Bildschirm hat. Sie braucht ein Match, das sich auf diesem PC live verfolgen lässt: Aus Siege-eigenen Replays erfährt Padloom erst nach der Runde, dass der Entschärfer am Boden lag.",
-"Wo sie erscheint"
+"Wo sie erscheint",
+"Zurück ins Spiel: {}",
+"Mit dem Zeiger des Spiels oder per Taste",
+"Nur solange die Interaktionstaste gehalten wird",
+"Nur nach Druck der Interaktionstaste",
+"Für wenn das Spiel den Zeiger hat, etwa in einer Runde. Noch einmal drücken, um zurück ins Spiel zu gehen."
 ]

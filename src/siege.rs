@@ -10,6 +10,7 @@ pub mod body;
 pub mod defuser;
 pub mod health;
 pub mod editor;
+pub mod hand;
 pub mod here;
 pub mod hover;
 pub mod ink;

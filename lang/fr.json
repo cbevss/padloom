@@ -2852,9 +2852,6 @@
 "En bas à gauche",
 "En bas au centre",
 "En bas à droite",
-"Dès que le jeu affiche le curseur",
-"Tant que la touche d'interaction est tenue",
-"Après appui sur la touche d'interaction",
 "Les miens",
 "Ce n'est pas un jeu de réglages Siege de Padloom.",
 "Ces réglages viennent d'un Padloom plus récent. Mettez d'abord Padloom à jour.",
@@ -3330,7 +3327,6 @@
 "Tout cacher pour l'instant",
 "Rappuyez pour le ramener.",
 "Utiliser la souris sur les panneaux",
-"Son effet est sous Interaction.",
 "Disposer les panneaux",
 "Remettre les panneaux à leur place",
 "Mode streamer",
@@ -3957,5 +3953,10 @@
 "Sous le viseur",
 "Grande",
 "À la taille qu'elle a sur un écran de 1080 de haut. Il faut une partie que ce PC peut suivre en direct : par les replays de Siege, Padloom n'apprend la chute du désamorceur qu'une fois la manche finie.",
-"Où elle s'affiche"
+"Où elle s'affiche",
+"{} pour revenir au jeu",
+"Avec le curseur du jeu ou par touche",
+"Seulement tant que la touche d'interaction est tenue",
+"Seulement après appui sur la touche d'interaction",
+"Pour quand le jeu garde le curseur, comme pendant une manche. Rappuyez pour revenir au jeu."
 ]

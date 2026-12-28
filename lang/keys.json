@@ -2852,9 +2852,6 @@
 "Bottom left",
 "Bottom centre",
 "Bottom right",
-"Whenever the game shows the pointer",
-"While the interaction key is held",
-"After pressing the interaction key",
 "Mine",
 "This isn't a set of Padloom's Siege settings.",
 "These settings come from a newer Padloom. Update Padloom first.",
@@ -3330,7 +3327,6 @@
 "Hide everything for now",
 "Press again to bring it back.",
 "Use the mouse on the panels",
-"What it does is under Interaction.",
 "Arrange the panels",
 "Put the panels back in their places",
 "Streamer mode",
@@ -3957,5 +3953,10 @@
 "Below the crosshair",
 "Large",
 "At the size it has on a screen 1080 high. It needs a match that can be followed live on this PC: from Siege's own replays Padloom only learns of a dropped defuser once the round is over.",
-"Where it shows"
+"Where it shows",
+"{} to go back to the game",
+"With the game's pointer, or by key",
+"Only while the interaction key is held",
+"Only after pressing the interaction key",
+"For when the game has the pointer, as in a round. Press it again to go back to the game."
 ]

@@ -585,7 +585,7 @@ fn keys(l: &mut List) {
     l.head("All of them");
     l.key("Turn everything on or off", "", |c| &mut c.keys.all);
     l.key("Hide everything for now", "Press again to bring it back.", |c| &mut c.keys.away);
-    l.key("Use the mouse on the panels", "What it does is under Interaction.", |c| &mut c.keys.touch);
+    l.key("Use the mouse on the panels", "For when the game has the pointer, as in a round. Press it again to go back to the game.", |c| &mut c.keys.mouse);
     l.key("Arrange the panels", "", |c| &mut c.keys.editor);
     l.key("Put the panels back in their places", "", |c| &mut c.keys.reset);
     l.key("Streamer mode", "", |c| &mut c.keys.streamer);
@@ -615,7 +615,7 @@ fn keys(l: &mut List) {
 fn touch(l: &mut List) {
     l.part(Part::Touch);
     pick!(l, "The mouse reaches the panels", "At any other time it goes straight through them to the game. The application overlay always takes the mouse while it is open.", Reach, |c| c.touch.reach);
-    l.number("Let go after", "Without a movement of the mouse. Zero is never.", |c| &mut c.touch.idle, [0.0, 60.0, 1.0], "s").so(|c| c.touch.reach == Reach::Toggled, "It isn't switched on by a key.").later();
+    l.number("Let go after", "Without a movement of the mouse. Zero is never.", |c| &mut c.touch.idle, [0.0, 60.0, 1.0], "s").so(|c| matches!(c.touch.reach, Reach::Free | Reach::Toggled), "It isn't switched on by a key.").later();
     l.on("Line around a panel the mouse can reach", "", |c| &mut c.touch.marker).so(|c| c.touch.reach != Reach::Never, "The mouse never reaches the panels.");
     l.head("Pointing");
     l.on("Open details by pointing", "Off, by clicking.", |c| &mut c.touch.hover);

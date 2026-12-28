@@ -49,7 +49,7 @@ const MANY: usize = Does::Escape as usize + 1;
 
 fn of(k: &Keys) -> [Option<&Hotkey>; MANY - 1] {
     [
-        &k.board, &k.app, &k.report, &k.all, &k.away, &k.touch, &k.editor, &k.tab, &k.career, &k.play, &k.view, &k.fights, &k.lobby, &k.round, &k.earlier, &k.later, &k.latest, &k.pin, &k.unpin, &k.home, &k.boards, &k.mine, &k.live,
+        &k.board, &k.app, &k.report, &k.all, &k.away, &k.mouse, &k.editor, &k.tab, &k.career, &k.play, &k.view, &k.fights, &k.lobby, &k.round, &k.earlier, &k.later, &k.latest, &k.pin, &k.unpin, &k.home, &k.boards, &k.mine, &k.live,
         &k.search, &k.settings, &k.reset, &k.streamer,
     ]
     .map(Option::as_ref)
@@ -71,6 +71,9 @@ static WAS: Mutex<Option<Was>> = Mutex::new(None);
 /// Looks at the keys. `quiet` presses nothing: Padloom's own window is in front, or a key is
 /// being chosen in it.
 pub fn poll(c: &Cfg, inp: &Inputs, quiet: bool) {
+    // One that is kept from the game is only known here.
+    let key = |vk: u16| (inp.key)(vk) || crate::kbm::kept(vk);
+    let inp = &Inputs { key: &key, pad: inp.pad };
     let mut was = WAS.lock().unwrap_or_else(|e| e.into_inner());
     let was = was.get_or_insert_with(|| Was { down: [None; MANY], set: c.keys.clone() });
     if was.set != c.keys {
@@ -97,7 +100,12 @@ pub fn poll(c: &Cfg, inp: &Inputs, quiet: bool) {
         Pressed { down: now && was.is_some(), now: now && was == Some(false), freed: !now && was == Some(true) }
     };
     let time = Instant::now();
-    show::keys(c, time, quiet || (!c.general.on && !of(Does::All).now), of);
+    show::keys(c, time, quiet || (!c.general.on && !of(Does::All).now), pointer_shows, of);
+    crate::kbm::keep(match &c.keys.mouse {
+        // While it is for the mouse the game doesn't hear of it: it is likely to mean something there.
+        Some(Hotkey { mods, input: HotInput::Key(vk) }) if !quiet && mods.iter().all(|m| inp.modifiers().contains(m)) && show::with(|s| s.touch_counts(c, pointer_shows, time)) => *vk,
+        _ => 0,
+    });
     if of(Does::Escape).now && c.touch.esc && !quiet && reaches(c) {
         show::with(|s| s.escape(c, time));
     }
@@ -118,7 +126,7 @@ pub fn own() -> isize {
 /// Looks at what is in front, a few times a second.
 pub fn look(c: &Cfg, siege: bool) {
     let window = unsafe { GetForegroundWindow() } as isize;
-    let own = window != 0 && (window == own() || crate::siege::windows::is_ours(window));
+    let own = window != 0 && (window == own() || super::windows::is_ours(window) || super::hand::is(window));
     let front = match () {
         _ if own => Front::Own,
         // Dev aid: PADLOOM_NOTE_SHOW stands in for the game.
@@ -135,7 +143,7 @@ pub fn look(c: &Cfg, siege: bool) {
 /// Whether the mouse can reach the report and the scoreboard now.
 pub fn reaches(c: &Cfg) -> bool {
     match c.touch.reach {
-        Reach::Free => pointer_shows(),
+        Reach::Free => show::touch_asked() || pointer_shows(),
         Reach::Held | Reach::Toggled => show::touch_asked(),
         Reach::Never => false,
     }

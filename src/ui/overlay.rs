@@ -237,7 +237,10 @@ impl eframe::App for OverlayApp {
 
         // Who is in front decides whether the overlay can be moved, shows click-through, or hides.
         let (fg, fg_pid) = foreground();
-        let front = if self.parent == Some(fg_pid) {
+        let front = if crate::siege::hand::named(fg) {
+            // Over the game, for the mouse's sake: it is still the game that is played.
+            Front::Other
+        } else if self.parent == Some(fg_pid) {
             if tab_of(fg) != 0 {
                 self.main_hwnd = fg;
             }

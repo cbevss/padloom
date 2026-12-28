@@ -82,6 +82,8 @@ pub struct View<'a> {
     pub open: Option<u64>,
     /// The mouse can reach it.
     pub reach: bool,
+    /// The mouse was taken from the game for it.
+    pub taken: bool,
     /// The keys that bring it up and that let the mouse to it.
     pub key: &'a str,
     pub touch: &'a str,
@@ -842,10 +844,11 @@ impl Hand<'_, '_> {
         if cfg.board.footer && cfg.board.hints {
             // What the mouse does here, or how it gets here.
             let word = match () {
+                _ if v.taken && !v.touch.is_empty() => crate::tf!("{} to go back to the game", v.touch),
                 _ if (v.reach || v.within) && cfg.board.details => tr("Select a player for details").to_string(),
-                _ if v.reach || v.within => String::new(),
-                _ if cfg.touch.reach == Reach::Free => tr("The mouse works here while the game shows its pointer").to_string(),
+                _ if v.reach || v.within || cfg.touch.reach == Reach::Never => String::new(),
                 _ if !v.touch.is_empty() => crate::tf!("{} for the mouse", v.touch),
+                _ if cfg.touch.reach == Reach::Free => tr("The mouse works here while the game shows its pointer").to_string(),
                 _ => String::new(),
             };
             if !word.is_empty() {
