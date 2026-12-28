@@ -624,7 +624,7 @@ impl App {
             ui.add_space(6.0);
         }
         egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             for n in list.iter().rev() {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
                 if !n.read {

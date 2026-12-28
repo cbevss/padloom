@@ -20,7 +20,7 @@ impl App {
             ui.heading(rt("Game macros"));
             ui.label(rt("Chat, single-player cheats, shortcuts and offline practice macros.").size(12.0).color(pal().muted));
             ui.add_space(10.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, g) in library.iter().enumerate() {
                     let sel = i == self.game_sel;
                     let resp = egui::Frame::none()
@@ -41,6 +41,7 @@ impl App {
                     ui.add_space(6.0);
                 }
             });
+            edge_fades(ui, &list, pal().bg);
         });
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 12.0, right: 26.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {

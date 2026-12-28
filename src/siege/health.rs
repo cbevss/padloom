@@ -171,7 +171,7 @@ pub fn groups(c: &Cfg, s: &Seen) -> Vec<Group> {
         let at = tr(Nine::NAMES[p.at.place()]);
         if p.at == Nine::Custom { format!("{at}, {:.0} % / {:.0} %", p.free[0] * 100.0, p.free[1] * 100.0) } else if p.x != 0.0 || p.y != 0.0 { format!("{at}, {:+.0} / {:+.0} px", p.x, p.y) } else { at.to_string() }
     };
-    let is_up: Vec<&str> = [(s.up.report, "Damage report"), (s.up.board, "Scoreboard"), (s.up.app, "Application overlay"), (s.up.editor, "Arranging the panels")].iter().filter(|u| u.0).map(|u| tr(u.1)).collect();
+    let is_up: Vec<&str> = [(s.up.report, "Damage report"), (s.up.board, "Scoreboard"), (s.up.app, "Application overlay"), (s.up.editor, "Arranging the panels"), (s.up.defuser, "Defuser warning")].iter().filter(|u| u.0).map(|u| tr(u.1)).collect();
     group(
         "Panels",
         vec![
@@ -179,7 +179,7 @@ pub fn groups(c: &Cfg, s: &Seen) -> Vec<Group> {
             ("Damage report", stands(Which::Report), !c.report.on),
             ("Scoreboard", stands(Which::Board), !c.board.on),
             ("Application overlay", stands(Which::App), !c.app.on),
-            ("Turned off", [(c.report.on, "Damage report"), (c.board.on, "Scoreboard"), (c.app.on, "Application overlay")].iter().filter(|o| !o.0).map(|o| tr(o.1)).collect::<Vec<_>>().join(", "), false),
+            ("Turned off", [(c.report.on, "Damage report"), (c.board.on, "Scoreboard"), (c.app.on, "Application overlay"), (c.defuser.on, "Defuser warning")].iter().filter(|o| !o.0).map(|o| tr(o.1)).collect::<Vec<_>>().join(", "), false),
         ]
         .into_iter()
         .filter(|f| !f.1.is_empty())

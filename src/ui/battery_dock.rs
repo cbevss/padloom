@@ -443,21 +443,6 @@ pub fn paint_panel(p: &egui::Painter, whole: egui::Rect, data: &DockData, show_o
     PanelParts { refresh, settings, toggle, reports }
 }
 
-/// A turning arrow: most of a circle, clockwise, ending in a solid arrowhead that points the
-/// way it goes round. Turned by `angle`.
-fn refresh_icon(p: &egui::Painter, c: egui::Pos2, col: Color32, angle: f32) {
-    let r = 5.2;
-    // It ends at the upper right, and starts a gap's width further round from there.
-    let end = -0.55_f32 + angle;
-    let sweep = 4.75_f32;
-    let pts: Vec<egui::Pos2> = (0..=28).map(|i| end - sweep + sweep * i as f32 / 28.0).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, col)));
-    // The head sits on the end of the line: its base across the line, its point further round.
-    let (out, along) = (vec2(end.cos(), end.sin()), vec2(-end.sin(), end.cos()));
-    let base = c + out * r;
-    p.add(egui::Shape::convex_polygon(vec![base + out * 3.1, base + along * 3.9, base - out * 3.1], col, Stroke::NONE));
-}
-
 /// How tall the dock window is for this many devices, in points.
 fn window_height(data: &DockData) -> f32 {
     let count = data.devices.len();

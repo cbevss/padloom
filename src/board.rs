@@ -35,6 +35,8 @@ pub struct Line {
     pub name: String,
     /// They play under a name that isn't theirs.
     pub hidden: bool,
+    /// In your party, as for a `Seat`. A replay doesn't say.
+    pub party: Option<bool>,
     pub team: usize,
     pub you: bool,
     pub operator: String,
@@ -128,6 +130,9 @@ pub struct Seat {
     pub id: String,
     pub name: String,
     pub hidden: bool,
+    /// Whether they are in your party, as the game itself says: in one you are too, and alone
+    /// nobody is. None where it says nothing of that.
+    pub party: Option<bool>,
     pub team: usize,
     pub you: bool,
     /// Empty until the game says who they are.
@@ -207,6 +212,7 @@ pub struct Row {
     pub id: String,
     pub name: String,
     pub hidden: bool,
+    pub party: Option<bool>,
     pub you: bool,
     pub operator: String,
     pub dead: bool,
@@ -229,7 +235,8 @@ pub struct Row {
     pub opened: u32,
     pub fell: u32,
     pub clutches: u32,
-    /// Those who keep playing together have the same number.
+    /// Those who came together have the same number: your party by the word of the game, and
+    /// anybody else by who keeps playing together.
     pub squad: Option<usize>,
     /// The operators they played in this match, in the order they first did.
     pub played: Vec<Played>,
@@ -508,6 +515,7 @@ impl Store {
 fn joined(mut replay: Past, live: &Past) -> Past {
     for l in &mut replay.lines {
         if let Some(same) = live.lines.iter().find(|o| o.id == l.id) {
+            l.party = same.party.or(l.party);
             (l.dealt, l.taken, l.hits, l.heads, l.headshots, l.trades, l.duel) = (same.dealt, same.taken, same.hits, same.heads, same.headshots, same.trades, same.duel);
         }
     }
@@ -655,9 +663,9 @@ impl Store {
                 .seats
                 .iter()
                 .filter(|s| s.team == team)
-                .map(|s| Row { id: s.id.clone(), name: s.name.clone(), hidden: s.hidden, you: s.you, operator: s.operator.clone(), dead: s.dead, gone: s.gone, mark: s.mark, ping: s.ping, sums: s.sums, ..Default::default() })
+                .map(|s| Row { id: s.id.clone(), name: s.name.clone(), hidden: s.hidden, party: s.party, you: s.you, operator: s.operator.clone(), dead: s.dead, gone: s.gone, mark: s.mark, ping: s.ping, sums: s.sums, ..Default::default() })
                 .collect(),
-            None => self.rounds.last().map_or(Vec::new(), |r| r.lines.iter().filter(|l| l.team == team).map(|l| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() }).collect()),
+            None => self.rounds.last().map_or(Vec::new(), |r| r.lines.iter().filter(|l| l.team == team).map(|l| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() }).collect()),
         };
         // Someone who left for good has made room for someone else.
         while rows.len() > 5 && rows.iter().any(|r| r.gone) {

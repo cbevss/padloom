@@ -79,12 +79,7 @@ pub(super) fn link(ui: &mut egui::Ui, text: &str) -> bool {
 fn back(ui: &mut egui::Ui, tip: &str) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(BACK - 4.0, 22.0), Sense::click());
     let colour = if r.hovered() || r.has_focus() { ink() } else { muted() };
-    let (at, far) = (rect.center(), 5.2);
-    // Most of a circle, and an arrowhead where it starts at the left.
-    let points = (0..=18).map(|n| (-150.0 + 285.0 * n as f32 / 18.0_f32).to_radians()).map(|a| at + vec2(a.cos(), a.sin()) * far).collect::<Vec<_>>();
-    let head = points[0];
-    ui.painter().add(egui::Shape::line(points, Stroke::new(1.5_f32, colour)));
-    ui.painter().add(egui::Shape::convex_polygon(vec![head + vec2(-2.6, -3.6), head + vec2(-1.9, 2.6), head + vec2(3.6, 0.6)], colour, Stroke::NONE));
+    undo_icon(ui.painter(), rect.center(), 5.0, colour);
     ring(ui, &r, 6.0);
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -132,7 +127,7 @@ impl Words {
 /// Lays a line out: the words at the left and what is put at the right, level with each other,
 /// or under each other where there is no room beside them.
 fn laid(ui: &mut egui::Ui, id: egui::Id, lines: &[(&str, f32, Color32)], [wide, high]: [f32; 2], add: impl FnOnce(&mut egui::Ui)) {
-    const AIR: f32 = 8.0;
+    const AIR: f32 = 10.0;
     let all = ui.available_width();
     let beside = all - wide - 14.0 >= 130.0;
     let words = Words::of(ui, if beside { all - wide - 14.0 } else { all }, lines);

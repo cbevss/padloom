@@ -92,6 +92,8 @@ pub struct View<'a> {
     pub beat: f32,
     /// It is a part of the application's page and not a panel of its own.
     pub within: bool,
+    /// Whether a match is on, which there may be nothing of yet.
+    pub playing: bool,
     /// How much of a page it is to fill, in its own measure.
     pub room: Option<[f32; 2]>,
     /// How round the page's lower corners are.
@@ -405,13 +407,14 @@ pub fn draw(v: &View, scale: f32) -> Drawn<Hot> {
 
 fn empty(v: &View, scale: f32) -> Drawn<Hot> {
     let edge = v.pal.edge();
-    let at = [0.0, 0.0, 430.0, 92.0];
+    let (t, says) = (Tone::of(v.cfg, v.pal), if v.playing { tr("Waiting for the first round") } else { tr("Game not detected") });
+    let how = set(Face::Strong, 16.0, t.text);
+    let wide = v.pal.ink(1.0, 1.0, scale).wide(how, says).min(400.0);
+    let at = [0.0, 0.0, wide + 82.0, 64.0];
     let mut c = paper(v.pal, at[2], at[3], edge, scale);
     v.pal.ground(&mut c, at, v.pal.back.max(0.9));
-    let t = Tone::of(v.cfg, v.pal);
-    kit::logo(&mut c, 20.0, 27.0, 38.0);
-    c.words(set(Face::Strong, 16.0, t.text), tr("No match to show"), 74.0, 42.0, At::Left, 340.0);
-    c.words(set(Face::Plain, 13.0, t.muted), tr("The scoreboard fills in once a match begins."), 74.0, 62.0, At::Left, 340.0);
+    kit::logo(&mut c, 18.0, 16.0, 32.0);
+    c.words(how, says, 62.0, 37.5, At::Left, 400.0);
     Drawn::of(c, at, vec![])
 }
 
@@ -1022,9 +1025,13 @@ pub fn sign(c: &mut Ink, why: Option<Why>, x: f32, y: f32, zoom: f32, colour: Co
 
 /// An arrow going round, where the sides change.
 fn turn(c: &mut Ink, x: f32, y: f32, colour: Colour) {
-    let round: Vec<[f32; 2]> = (0..=16).map(|k| -0.8 + k as f32 * 4.7 / 16.0).map(|a| [x + 5.0 * a.cos(), y + 5.0 * a.sin()]).collect();
-    c.stroke(&round, 1.2, colour);
-    c.shape(&[[0.6, -6.6, 0.0], [5.4, -3.4, 0.0], [0.2, -1.4, 0.0]], x, y, 1.0, colour);
+    const R: f32 = 4.8;
+    let end = -0.55_f32;
+    let round: Vec<[f32; 2]> = (0..=20).map(|k| end - 4.75 + k as f32 * 4.75 / 20.0).map(|a| [x + R * a.cos(), y + R * a.sin()]).collect();
+    c.stroke(&round, 1.3, colour);
+    // The head sits on the end of the line and points further round.
+    let at = |out: f32, along: f32| [end.cos() * out - end.sin() * along, end.sin() * out + end.cos() * along, 0.0];
+    c.shape(&[at(R + 2.8, 0.0), at(R, 3.5), at(R - 2.8, 0.0)], x, y, 1.0, colour);
 }
 
 /// The number of a player's place in the team, on a pin.

@@ -566,6 +566,66 @@ pub fn page_scroll<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
     out.inner
 }
 
+/// A column of a page, so wide, that scrolls by itself where the window is too low for it. Its bar
+/// stands in the gap beside it, `COLUMN_BAR` wide.
+pub fn column_scroll<R>(ui: &mut egui::Ui, id: &str, wide: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.vertical(|ui| {
+        ui.set_width(wide + COLUMN_BAR);
+        let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(wide);
+            add(ui)
+        });
+        edge_fades(ui, &out, pal().bg);
+        out.inner
+    })
+    .inner
+}
+
+pub const COLUMN_BAR: f32 = 12.0;
+
+/// Where a list runs on past its upper or lower edge, it fades out there to say so. `behind` is
+/// the colour it stands on.
+pub fn edge_fades<R>(ui: &egui::Ui, list: &egui::scroll_area::ScrollAreaOutput<R>, behind: Color32) {
+    let r = list.inner_rect;
+    let fade = |near: f32, far: f32| {
+        let mut mesh = egui::Mesh::default();
+        for (x, y, c) in [(r.left(), near, behind), (r.right(), near, behind), (r.right(), far, behind.gamma_multiply(0.0)), (r.left(), far, behind.gamma_multiply(0.0))] {
+            mesh.colored_vertex(egui::pos2(x, y), c);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+    };
+    if list.state.offset.y > 1.0 {
+        fade(r.top(), r.top() + 18.0);
+    }
+    if list.content_size.y - list.state.offset.y - r.height() > 1.0 {
+        fade(r.bottom(), r.bottom() - 18.0);
+    }
+}
+
+/// The arrow of everything that is done again: clockwise, ending at the upper right. Turned by
+/// `angle`.
+pub fn refresh_icon(p: &egui::Painter, c: egui::Pos2, col: Color32, angle: f32) {
+    round_arrow(p, c, 5.2, col, angle - 0.55, 4.75);
+}
+
+/// The arrow of everything that is put back: the other way round, ending at the upper left.
+pub fn undo_icon(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32) {
+    round_arrow(p, c, r, col, std::f32::consts::PI + 0.55, -4.75);
+}
+
+/// Part of a circle that ends in a solid arrowhead pointing the way it goes round: `end` is where,
+/// and `sweep` how far it has come by then, clockwise when it is above nothing.
+pub fn round_arrow(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32, end: f32, sweep: f32) {
+    let pts: Vec<egui::Pos2> = (0..=28).map(|i| end - sweep + sweep * i as f32 / 28.0).map(|a| c + egui::vec2(a.cos(), a.sin()) * r).collect();
+    p.add(egui::Shape::line(pts, Stroke::new(r * 0.31, col)));
+    // The head sits on the end of the line: its base across the line, its point further round.
+    let (out, along) = (egui::vec2(end.cos(), end.sin()), egui::vec2(-end.sin(), end.cos()) * sweep.signum());
+    let base = c + out * r;
+    p.add(egui::Shape::convex_polygon(vec![base + out * r * 0.6, base + along * r * 0.75, base - out * r * 0.6], col, Stroke::NONE));
+}
+
 /// Section heading: sentence case, in the display lettering.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
     // A title with a translation is shown as the translation has it.

@@ -68,6 +68,8 @@ pub struct State {
     within: bool,
     pal: Option<(Arc<Cfg>, Pal)>,
     sheet: Option<Sheet>,
+    /// Whether a match is on. Without one nothing of the last is shown.
+    on: bool,
     /// It is a made-up one, and nothing is looked up for it.
     sample: bool,
     of: Option<([u64; 2], Option<usize>)>,
@@ -136,6 +138,7 @@ impl State {
             within,
             pal: None,
             sheet: None,
+            on: true,
             sample: false,
             of: None,
             career: true,
@@ -188,6 +191,15 @@ impl State {
         self.calm = show::calm();
     }
 
+    /// Over the game there is only the match that is on. Says whether it was, and is no more.
+    pub fn match_is(&mut self, on: bool) -> bool {
+        let was = std::mem::replace(&mut self.on, on);
+        if was != on {
+            self.of = None;
+        }
+        was && !on
+    }
+
     fn close(&mut self) {
         self.hover.close();
         (self.open, self.pinned) = (None, false);
@@ -233,7 +245,7 @@ impl State {
         if !same {
             let posed = with(|s| s.posed.clone());
             self.sample = posed.is_some();
-            let mut sheet = posed.or_else(|| with(|s| s.sheet()));
+            let mut sheet = posed.or_else(|| with(|s| s.sheet()).filter(|_| self.on));
             let playlist = sheet.as_ref().and_then(|s| of(s, self));
             if let Some(s) = sheet.as_mut().filter(|_| !self.sample) {
                 known::fill(s, playlist);
@@ -542,6 +554,7 @@ impl State {
             here: &people,
             beat,
             within: self.within,
+            playing: self.on,
             room: None,
             round: 0.0,
             looked: self.looked.filter(|_| crate::fights::has_round(sheet.as_ref().map_or("", |s| &s.id), self.looked.unwrap_or(u32::MAX))),
@@ -555,7 +568,7 @@ impl State {
             self.scale(cfg, w, &page::plan(&view))
         };
         let plan = page::plan(&view);
-        let common = format!("{:?} {:p} {} {playlist:?} {:?} {scale} {:?} {beat:.2} {:?} {:?} {}", self.of, Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
+        let common = format!("{:?} {:?} {:p} {} {playlist:?} {:?} {scale} {:?} {beat:.2} {:?} {:?} {}", self.of, (sheet.is_some(), self.on), Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
         let same = format!("{common} {} {:?} {:?} {:?} {reach} {key} {touch} {problem:?} {}", self.list, view.sort, view.over, self.open, view.waiting);
         if self.main_of.as_ref() != Some(&same) {
             (self.main, self.main_of, done.new) = (Some(page::draw(&view, scale)), Some(same), true);
@@ -1072,6 +1085,26 @@ mod tests {
                 assert_eq!(red(&t, 0, 1)[1], 0);
             }
         }
+    }
+
+    #[test]
+    fn without_a_match_there_is_only_a_word_about_that() {
+        let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Try::new("no-match", |_| {});
+        t.look(16, false);
+        let full = size(t.state.main.as_ref().unwrap().panel);
+        // It says once that the match is gone.
+        assert!(t.state.match_is(false) && !t.state.match_is(false));
+        t.state.sheet = None;
+        t.look(16, false);
+        let m = t.state.main.as_ref().unwrap();
+        let small = size(m.panel);
+        assert!(small[0] < full[0] / 3 && small[1] < full[1] / 6 && m.hots.is_empty(), "{small:?} {full:?}");
+        // One that is on, and has nothing to show yet, says something else.
+        let dots = m.dots.clone();
+        assert!(!t.state.match_is(true));
+        t.look(16, false);
+        assert!(t.state.main.as_ref().unwrap().dots != dots);
     }
 
     #[test]

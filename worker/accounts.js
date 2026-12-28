@@ -229,6 +229,11 @@ export class Accounts extends DurableObject {
     return this.friends.about();
   }
 
+  /** The friend requests that account has now, counted. */
+  requests() {
+    return this.friends.count();
+  }
+
   /** The maker signs that account in, with what Ubisoft gave them for it, or out. */
   async setUbisoft(admin, { out = false, remember, ticket, session }) {
     const said = out === true ? this.friends.signOut() : await this.friends.signIn({ remember: remember ?? null, ticket: ticket ?? null, session: session ?? null });

@@ -362,8 +362,7 @@ impl App {
             let canvas_w = (ui.available_width() - side_w - 14.0).max(260.0);
             let full_h = ui.available_height();
             ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(canvas_w);
+                column_scroll(ui, "design-canvas", canvas_w, |ui| {
                     // Tools.
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -522,7 +521,7 @@ impl App {
                     ui.add_space(4.0);
                     ui.label(rt("Click something to select it, drag to move it. Drag the square to resize and the round handle to turn. Arrow keys nudge (Shift for bigger steps), Delete removes, Ctrl+D copies.").size(12.0).color(pal().faint));
                 });
-                ui.add_space(14.0);
+                ui.add_space(14.0 - COLUMN_BAR);
 
                 // Everything else, down the side.
                 ui.vertical(|ui| {

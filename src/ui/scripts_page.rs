@@ -260,175 +260,177 @@ impl App {
                 pick_step(ui.ctx(), &mut list, &mut pick);
                 return;
             }
-            ui.horizontal(|ui| {
-                if ui.add(primary_button("+ New script")).clicked() {
-                    let name = unique(&list, "New script");
-                    list.push(ScriptDef { name, code: "function OnEvent(event, arg)\n    if event == \"MOUSE_BUTTON_PRESSED\" and arg == 5 then\n        OutputLogMessage(\"Forward button\\n\")\n    end\nend\n".into(), ..Default::default() });
-                    sel = list.len() - 1;
-                }
-                if ui.add(ghost_button("Import file…")).on_hover_text(tx(".lua or .txt")).clicked() {
-                    if let Some(path) = crate::platform::open_script_dialog(self.hwnd.load(Ordering::Relaxed)) {
-                        match std::fs::read(&path) {
-                            Ok(bytes) => {
-                                let code = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n");
-                                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-                                list.push(ScriptDef { name: unique(&list, &stem), code, ..Default::default() });
+            page_scroll(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(primary_button("+ New script")).clicked() {
+                        let name = unique(&list, "New script");
+                        list.push(ScriptDef { name, code: "function OnEvent(event, arg)\n    if event == \"MOUSE_BUTTON_PRESSED\" and arg == 5 then\n        OutputLogMessage(\"Forward button\\n\")\n    end\nend\n".into(), ..Default::default() });
+                        sel = list.len() - 1;
+                    }
+                    if ui.add(ghost_button("Import file…")).on_hover_text(tx(".lua or .txt")).clicked() {
+                        if let Some(path) = crate::platform::open_script_dialog(self.hwnd.load(Ordering::Relaxed)) {
+                            match std::fs::read(&path) {
+                                Ok(bytes) => {
+                                    let code = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n");
+                                    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
+                                    list.push(ScriptDef { name: unique(&list, &stem), code, ..Default::default() });
+                                    sel = list.len() - 1;
+                                }
+                                Err(e) => self.notify(tf!("Could not read the file: {e}"), true),
+                            }
+                        }
+                    }
+                    ui.menu_button(tx("Library"), |ui| {
+                        ui.set_min_width(300.0);
+                        for p in super::script_library::PRESETS {
+                            let r = ui.add(egui::Button::new(rt(p.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(tx(p.about));
+                            if r.clicked() {
+                                list.push(ScriptDef { name: unique(&list, p.name), code: p.code.into(), ..Default::default() });
+                                sel = list.len() - 1;
+                                ui.close_menu();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(tx("Ready-made scripts to start from"));
+                    if ui.add(ghost_button("Paste as new")).on_hover_text(tx("Makes a script from what you've copied")).clicked() {
+                        if let Ok(mut cb) = arboard_text() {
+                            cb = cb.replace("\r\n", "\n");
+                            if !cb.trim().is_empty() {
+                                list.push(ScriptDef { name: unique(&list, "Pasted script"), code: cb, ..Default::default() });
                                 sel = list.len() - 1;
                             }
-                            Err(e) => self.notify(tf!("Could not read the file: {e}"), true),
                         }
                     }
-                }
-                ui.menu_button(tx("Library"), |ui| {
-                    ui.set_min_width(300.0);
-                    for p in super::script_library::PRESETS {
-                        let r = ui.add(egui::Button::new(rt(p.name).family(semibold())).fill(Color32::TRANSPARENT)).on_hover_text(tx(p.about));
-                        if r.clicked() {
-                            list.push(ScriptDef { name: unique(&list, p.name), code: p.code.into(), ..Default::default() });
-                            sel = list.len() - 1;
-                            ui.close_menu();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tx("Ready-made scripts to start from"));
-                if ui.add(ghost_button("Paste as new")).on_hover_text(tx("Makes a script from what you've copied")).clicked() {
-                    if let Ok(mut cb) = arboard_text() {
-                        cb = cb.replace("\r\n", "\n");
-                        if !cb.trim().is_empty() {
-                            list.push(ScriptDef { name: unique(&list, "Pasted script"), code: cb, ..Default::default() });
-                            sel = list.len() - 1;
-                        }
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            ui.label(rt(HELP).size(12.0).color(pal().muted));
-            if cfg.only_in_game {
-                ui.label(rt("Only in games is on: scripts pause while something other than a game is in front.").size(12.0).color(pal().teal));
-            }
-            ui.add_space(10.0);
-            if list.is_empty() {
-                ui.label(rt("No scripts yet. Make one, import a .lua or .txt file, or copy a script and press Paste as new.").color(pal().faint));
-                return;
-            }
-            sel = sel.min(list.len() - 1);
-
-            // Script tabs.
-            ui.horizontal_wrapped(|ui| {
-                for (i, s) in list.iter().enumerate() {
-                    let on = i == sel;
-                    let run = scripts::is_running(&s.name);
-                    let text = rt(format!("{} {}", if run { "●" } else { "○" }, s.name)).color(if on { pal().text } else { pal().muted });
-                    let b = egui::Button::new(tx(text))
-                        .min_size(vec2(0.0, CTL_H))
-                        .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border }))
-                        .rounding(Rounding::same(7.0));
-                    if ui.add(b).clicked() {
-                        sel = i;
-                    }
-                }
-            });
-            ui.add_space(8.0);
-
-            let mut delete = false;
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let running = scripts::is_running(&list[sel].name);
-                ui.horizontal(|ui| {
-                    ui.label(tx("Name"));
-                    let old = list[sel].name.clone();
-                    let r = ui.add_enabled(!running, egui::TextEdit::singleline(&mut list[sel].name).desired_width(220.0));
-                    if r.lost_focus() && (list[sel].name.trim().is_empty() || list.iter().filter(|s| s.name == list[sel].name).count() > 1) {
-                        list[sel].name = old;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(ghost_button("Delete")).clicked() {
-                            delete = true;
-                        }
-                        if running {
-                            if ui.add(primary_button("Stop")).clicked() {
-                                scripts::stop(&list[sel].name);
-                            }
-                            ui.label(rt("● Running").color(pal().teal));
-                        } else if ui.add(primary_button("Run")).on_hover_text(tx("Runs until you press Stop")).clicked() {
-                            scripts::start(&list[sel]);
-                        }
-                        if !running {
-                            ui.label(rt("○ Stopped").color(pal().muted));
-                        }
-                    });
                 });
-                ui.add_space(6.0);
-                // Hotkeys: any key, mouse button, controller button or trigger, with modifiers.
-                if pick.as_ref().is_some_and(|p| p.0 != sel) {
-                    pick = None;
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tx("Hotkeys"));
-                    hotkey_chips(ui, &mut list[sel], sel, &mut pick, "+ Add hotkey");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Laid out from the right, so the options are listed last first.
-                        segmented(ui, &mut list[sel].mode, &[(scripts::HotMode::Hold, "Hold"), (scripts::HotMode::Toggle, "Toggle")]);
-                    });
-                });
-                pick_step(ui.ctx(), &mut list, &mut pick);
-                let def = &list[sel];
-                let hint = if pick.is_some() {
-                    "Press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination; left click can't be used."
-                } else if def.hotkeys.is_empty() {
-                    "No hotkey yet. Add one to start and stop this script from any app, without editing it."
-                } else if def.mode == scripts::HotMode::Hold {
-                    "Hold: the script runs while a hotkey is held and stops when you let go. Works in any app, not while Padloom is in front."
-                } else {
-                    "Toggle: press a hotkey to start the script, press again to stop it. Works in any app, not while Padloom is in front."
-                };
-                ui.label(rt(hint).size(12.0).color(pal().muted));
-                if !def.hotkeys.is_empty() && !scripts::allowed() {
-                    ui.label(rt(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
-                }
-                // Mouse precision: MoveMouseRelative in tenths, hundredths or thousandths of a pixel.
                 ui.add_space(4.0);
-                let mut precision = list[sel].mouse_precision();
-                ui.horizontal(|ui| {
-                    ui.label(tx("Mouse precision"));
-                    ui.add_enabled_ui(!running, |ui| {
-                        segmented(ui, &mut precision, &[(1, "1"), (10, "10"), (100, "100"), (1000, "1000")]);
+                ui.label(rt(HELP).size(12.0).color(pal().muted));
+                if cfg.only_in_game {
+                    ui.label(rt("Only in games is on: scripts pause while something other than a game is in front.").size(12.0).color(pal().teal));
+                }
+                ui.add_space(10.0);
+                if list.is_empty() {
+                    ui.label(rt("No scripts yet. Make one, import a .lua or .txt file, or copy a script and press Paste as new.").color(pal().faint));
+                    return;
+                }
+                sel = sel.min(list.len() - 1);
+
+                // Script tabs.
+                ui.horizontal_wrapped(|ui| {
+                    for (i, s) in list.iter().enumerate() {
+                        let on = i == sel;
+                        let run = scripts::is_running(&s.name);
+                        let text = rt(format!("{} {}", if run { "●" } else { "○" }, s.name)).color(if on { pal().text } else { pal().muted });
+                        let b = egui::Button::new(tx(text))
+                            .min_size(vec2(0.0, CTL_H))
+                            .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::new(1.0_f32, if on { pal().accent } else { pal().border }))
+                            .rounding(Rounding::same(7.0));
+                        if ui.add(b).clicked() {
+                            sel = i;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+
+                let mut delete = false;
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let running = scripts::is_running(&list[sel].name);
+                    ui.horizontal(|ui| {
+                        ui.label(tx("Name"));
+                        let old = list[sel].name.clone();
+                        let r = ui.add_enabled(!running, egui::TextEdit::singleline(&mut list[sel].name).desired_width(220.0));
+                        if r.lost_focus() && (list[sel].name.trim().is_empty() || list.iter().filter(|s| s.name == list[sel].name).count() > 1) {
+                            list[sel].name = old;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(ghost_button("Delete")).clicked() {
+                                delete = true;
+                            }
+                            if running {
+                                if ui.add(primary_button("Stop")).clicked() {
+                                    scripts::stop(&list[sel].name);
+                                }
+                                ui.label(rt("● Running").color(pal().teal));
+                            } else if ui.add(primary_button("Run")).on_hover_text(tx("Runs until you press Stop")).clicked() {
+                                scripts::start(&list[sel]);
+                            }
+                            if !running {
+                                ui.label(rt("○ Stopped").color(pal().muted));
+                            }
+                        });
                     });
-                });
-                if precision != list[sel].mouse_precision() {
-                    list[sel].precision = precision;
-                }
-                let hint = match precision {
-                    1 => "1: MoveMouseRelative counts whole pixels, as scripts always have.".to_string(),
-                    p => tf!("{p}: MoveMouseRelative counts 1/{p} of a pixel, so MoveMouseRelative(0, {}) moves 1.5 pixels down. Type whole numbers; what's left over is kept for the next move.", p as u32 * 3 / 2),
-                };
-                ui.label(rt(hint).size(12.0).color(pal().muted));
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().id_salt("script-code").max_height(380.0).show(ui, |ui| {
-                    ui.add_enabled(
-                        !running,
-                        egui::TextEdit::multiline(&mut list[sel].code).code_editor().desired_rows(18).desired_width(f32::INFINITY).hint_text(tx("Paste your script here (Ctrl+V)")),
-                    );
-                });
-                if running {
-                    ui.label(rt("Stop the script to edit it.").size(12.0).color(pal().faint));
-                }
-                let log = scripts::log(&list[sel].name);
-                if !log.is_empty() {
                     ui.add_space(6.0);
-                    console(ui, &log);
-                }
-                if running {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                    // Hotkeys: any key, mouse button, controller button or trigger, with modifiers.
+                    if pick.as_ref().is_some_and(|p| p.0 != sel) {
+                        pick = None;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tx("Hotkeys"));
+                        hotkey_chips(ui, &mut list[sel], sel, &mut pick, "+ Add hotkey");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Laid out from the right, so the options are listed last first.
+                            segmented(ui, &mut list[sel].mode, &[(scripts::HotMode::Hold, "Hold"), (scripts::HotMode::Toggle, "Toggle")]);
+                        });
+                    });
+                    pick_step(ui.ctx(), &mut list, &mut pick);
+                    let def = &list[sel];
+                    let hint = if pick.is_some() {
+                        "Press a key, mouse button, controller button or trigger. Hold Ctrl, Shift, Alt or Win first for a combination; left click can't be used."
+                    } else if def.hotkeys.is_empty() {
+                        "No hotkey yet. Add one to start and stop this script from any app, without editing it."
+                    } else if def.mode == scripts::HotMode::Hold {
+                        "Hold: the script runs while a hotkey is held and stops when you let go. Works in any app, not while Padloom is in front."
+                    } else {
+                        "Toggle: press a hotkey to start the script, press again to stop it. Works in any app, not while Padloom is in front."
+                    };
+                    ui.label(rt(hint).size(12.0).color(pal().muted));
+                    if !def.hotkeys.is_empty() && !scripts::allowed() {
+                        ui.label(rt(if cfg.enabled { "Hotkeys are waiting: Only in games is on and no game is in front." } else { "Hotkeys are waiting: Mapping is off." }).size(12.0).color(pal().teal));
+                    }
+                    // Mouse precision: MoveMouseRelative in tenths, hundredths or thousandths of a pixel.
+                    ui.add_space(4.0);
+                    let mut precision = list[sel].mouse_precision();
+                    ui.horizontal(|ui| {
+                        ui.label(tx("Mouse precision"));
+                        ui.add_enabled_ui(!running, |ui| {
+                            segmented(ui, &mut precision, &[(1, "1"), (10, "10"), (100, "100"), (1000, "1000")]);
+                        });
+                    });
+                    if precision != list[sel].mouse_precision() {
+                        list[sel].precision = precision;
+                    }
+                    let hint = match precision {
+                        1 => "1: MoveMouseRelative counts whole pixels, as scripts always have.".to_string(),
+                        p => tf!("{p}: MoveMouseRelative counts 1/{p} of a pixel, so MoveMouseRelative(0, {}) moves 1.5 pixels down. Type whole numbers; what's left over is kept for the next move.", p as u32 * 3 / 2),
+                    };
+                    ui.label(rt(hint).size(12.0).color(pal().muted));
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical().id_salt("script-code").max_height(380.0).show(ui, |ui| {
+                        ui.add_enabled(
+                            !running,
+                            egui::TextEdit::multiline(&mut list[sel].code).code_editor().desired_rows(18).desired_width(f32::INFINITY).hint_text(tx("Paste your script here (Ctrl+V)")),
+                        );
+                    });
+                    if running {
+                        ui.label(rt("Stop the script to edit it.").size(12.0).color(pal().faint));
+                    }
+                    let log = scripts::log(&list[sel].name);
+                    if !log.is_empty() {
+                        ui.add_space(6.0);
+                        console(ui, &log);
+                    }
+                    if running {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                });
+                if delete {
+                    scripts::stop(&list[sel].name);
+                    list.remove(sel);
+                    sel = sel.saturating_sub(1);
                 }
             });
-            if delete {
-                scripts::stop(&list[sel].name);
-                list.remove(sel);
-                sel = sel.saturating_sub(1);
-            }
         });
 
         if list != before {

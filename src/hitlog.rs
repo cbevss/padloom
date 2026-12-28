@@ -23,13 +23,15 @@ const MOST: u64 = 48 << 20;
 /// What comes before each thing it tells of.
 const SIGN: &str = "[SetupPipeServer] {\"type\":\"";
 /// The things listened for.
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 14] = [
     "match_started",
     "player_joined",
     "player_died",
     "player_downed",
     "player_life_state_changed",
     "player_assists_changed",
+    "defuser_dropped",
+    "defuser_picked_up",
     "defuser_planted",
     "defuser_sabotaged",
     "map_changed",
@@ -264,6 +266,9 @@ pub struct Match {
     /// When the round got going, and when and by whom the defuser was planted and disabled.
     began: Option<i64>,
     planted: Option<(i64, Option<u64>)>,
+    /// When the player's own team dropped the defuser, while it lies there. The other team's is
+    /// none of this: the game doesn't tell its opponents either.
+    pub dropped: Option<i64>,
     disabled: Option<(i64, Option<u64>)>,
     /// Where it stands now, and whether the player is out of it, for what is shown over it.
     pub phase: Phase,
@@ -333,7 +338,13 @@ impl Match {
                     d.assists.push(id);
                 }
             }
-            "defuser_planted" => self.planted = Some((when?, number(&c["playerId"]))),
+            "defuser_dropped" => {
+                let team = |id: u64| self.players.get(&id).map(|p| p.team);
+                let (by, own) = (team(number(&c["playerId"])?)?, team(self.me?)?);
+                self.dropped = when.filter(|_| by == own);
+            }
+            "defuser_picked_up" => self.dropped = None,
+            "defuser_planted" => (self.planted, self.dropped) = (Some((when?, number(&c["playerId"]))), None),
             "defuser_sabotaged" => self.disabled = Some((when?, number(&c["playerId"]))),
             "phase_changed" => {
                 self.phase = match c["phase"].as_str()? {
@@ -367,7 +378,7 @@ impl Match {
 
     /// Nothing of the round before is part of the one that begins.
     fn fresh(&mut self, began: Option<i64>) {
-        (self.began, self.planted, self.disabled, self.dead) = (began, None, None, false);
+        (self.began, self.planted, self.dropped, self.disabled, self.dead) = (began, None, None, None, false);
         self.deaths.clear();
         self.downs.clear();
         self.ups.clear();
@@ -549,7 +560,7 @@ fn follow() {
     let mut tail: Option<(Tail, Match)> = None;
     let mut played = false;
     loop {
-        let playing = (crate::fights::wanted() || crate::board::wanted()) && crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || g.1.to_lowercase().contains("rainbow six"));
+        let playing = (crate::fights::wanted() || crate::board::wanted() || crate::siege::defuser::wanted()) && crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || g.1.to_lowercase().contains("rainbow six"));
         if !playing {
             tail = None;
             if std::mem::take(&mut played) {
@@ -590,6 +601,7 @@ fn follow() {
                     heard();
                     show::set_phase(game.phase);
                     show::set_dead(game.dead);
+                    show::set_dropped(game.dropped.map(|_| Instant::now()));
                 }
                 // Of a match that is long over nothing is shown.
                 let age = std::fs::metadata(newest).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or(OLD);
@@ -606,7 +618,7 @@ fn follow() {
             }
             Some((t, game)) => {
                 let mut hear = |line: &str| {
-                    let (id, was) = (game.id.clone(), (game.phase, game.dead));
+                    let (id, was) = (game.id.clone(), game.dropped);
                     let told = game.take(line);
                     heard();
                     if game.id != id {
@@ -614,9 +626,11 @@ fn follow() {
                         show::new_match();
                     }
                     // First that the round is over, then its report: it comes up for the end.
-                    if (game.phase, game.dead) != was {
-                        show::set_phase(game.phase);
-                        show::set_dead(game.dead);
+                    // Told the same again nothing happens.
+                    show::set_phase(game.phase);
+                    show::set_dead(game.dead);
+                    if game.dropped != was {
+                        show::set_dropped(game.dropped.map(|_| Instant::now()));
                     }
                     if let Some(Heard::Ended(r)) = told {
                         crate::fights::put(*r);
@@ -734,6 +748,30 @@ mod tests {
             Some(Heard::Ended(r)) => *r,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_dropped_defuser_is_known_until_somebody_has_it_and_only_ones_own() {
+        let mut m = begun();
+        let mut tell = |kind: &str, when: i64, c: Value| {
+            m.take(&line(kind, when, c));
+            m.dropped
+        };
+        // Whoever carries it is told of just before the round gets going.
+        assert_eq!(tell("defuser_picked_up", 99_000, json!({"playerId": 12, "initial": true})), None);
+        assert_eq!(tell("phase_changed", 100_000, json!({"phase": "action"})), None);
+        assert_eq!(tell("defuser_dropped", 120_000, json!({"playerId": 12})), Some(120_000));
+        assert_eq!(tell("defuser_picked_up", 122_000, json!({"playerId": 11, "initial": false})), None);
+        assert_eq!(tell("defuser_dropped", 130_000, json!({"playerId": 11})), Some(130_000));
+        assert_eq!(tell("defuser_picked_up", 131_000, json!({"playerId": 12, "initial": false})), None);
+        assert_eq!(tell("defuser_planted", 140_000, json!({"playerId": 12})), None);
+        // It lay there as the round ended: the next one begins without it.
+        assert_eq!(tell("phase_changed", 200_000, json!({"phase": "action"})), None);
+        assert_eq!(tell("defuser_dropped", 210_000, json!({"playerId": 11})), Some(210_000));
+        assert_eq!(tell("phase_changed", 300_000, json!({"phase": "prep"})), None);
+        // The opponents' is nothing the game would tell, and neither is somebody's unheard of.
+        assert_eq!(tell("defuser_dropped", 310_000, json!({"playerId": 21})), None);
+        assert_eq!(tell("defuser_dropped", 311_000, json!({"playerId": 99})), None);
     }
 
     #[test]

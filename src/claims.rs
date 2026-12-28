@@ -371,8 +371,10 @@ type Seen = HashMap<String, (Instant, Option<Look>)>;
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
-/// How long what was heard is gone by, and how many profiles are remembered.
+/// How long what was heard is gone by, and how many profiles are remembered. That nobody can claim
+/// a profile is asked again sooner: it can be over any moment.
 const HOLDS: Duration = Duration::from_secs(10 * 60);
+const SHUT_HOLDS: Duration = Duration::from_secs(45);
 const REMEMBERED: usize = 200;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -506,7 +508,8 @@ pub fn refresh(ctx: &egui::Context, now: bool) {
             // Nothing of one account is left to see for the next.
             *h = Held { open: h.open.take(), claiming: h.claiming.take(), account: who.clone(), turn: h.turn, watch: h.watch + 1, ..Held::default() };
         }
-        let due = now || h.asked.is_none_or(|at| at.elapsed() > if h.known { HOLDS } else { Duration::from_secs(60) });
+        let holds = if !h.known { Duration::from_secs(60) } else if h.possible() == Some(false) { SHUT_HOLDS } else { HOLDS };
+        let due = now || h.asked.is_none_or(|at| at.elapsed() > holds);
         if due && !who.is_empty() {
             h.asked = Some(Instant::now());
         }
@@ -540,6 +543,17 @@ pub fn refresh(ctx: &egui::Context, now: bool) {
     }
 }
 
+/// Whether profiles can be claimed has just changed, or may have: what was heard of it before
+/// doesn't count any more.
+pub fn anew(ctx: &egui::Context) {
+    if posing() {
+        return;
+    }
+    with(|h| h.open = None);
+    *lock(&SEEN) = None;
+    refresh(ctx, true);
+}
+
 /// How the owner of a profile has it look, when it has one who lets that be seen. Asked for once
 /// in a while; None until it is known as well.
 pub fn owner(ctx: &egui::Context, profile: &str) -> Option<Look> {
@@ -554,9 +568,10 @@ pub fn owner(ctx: &egui::Context, profile: &str) -> Option<Look> {
     if id.len() != 36 {
         return None;
     }
+    let holds = if with(|h| h.possible()) == Some(false) { SHUT_HOLDS } else { HOLDS };
     let mut seen = lock(&SEEN);
     let all = seen.get_or_insert_with(HashMap::new);
-    let was = all.get(&id).map(|(at, look)| (at.elapsed() < HOLDS, look.clone()));
+    let was = all.get(&id).map(|(at, look)| (at.elapsed() < holds, look.clone()));
     if !matches!(was, Some((true, _))) {
         let kept = was.as_ref().and_then(|w| w.1.clone());
         if all.len() >= REMEMBERED {
@@ -601,6 +616,10 @@ pub fn claim(ctx: &egui::Context, who: &Player) {
         h.claiming = Some(Claiming { who: who.clone(), step: Step::SignIn, id: String::new(), until: None, ways: vec![], taken: None, refused: None, busy: None });
         h.turn
     });
+    // Whoever wants to claim one isn't sent away for what was so a while ago.
+    if with(|h| h.possible()) == Some(false) {
+        return anew(ctx);
+    }
     refresh(ctx, false);
     if signed_in().is_some() && with(|h| h.ready()) {
         begin(ctx, turn);
@@ -1009,8 +1028,8 @@ mod tests {
         // Somebody with a request from long ago: it has to be sent anew.
         account::enter(&text(&start["birch"]["id"]), &text(&start["birch"]["token"]));
         ask("/test/friend?state=PendingReceivedInvite");
-        refresh(&ctx, true);
-        until("open", &|h| h.possible() == Some(true));
+        // Padloom still takes it that nobody can claim one, until somebody wants to.
+        assert_eq!(look().possible(), Some(false));
         claim(&ctx, &who);
         until("ways", &|h| matches!(step(h), Some(Step::Ways)) && h.claiming.as_ref().unwrap().ways.contains(&(Way::Ubisoft, Stands::Friend)));
         ask_friend(&ctx);

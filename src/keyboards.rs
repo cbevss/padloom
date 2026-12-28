@@ -918,6 +918,8 @@ pub static MODELS: &[Model] = &[
     kb("Redragon Wyvern K761", ANY, &["k761"], "redragon-k761"),
     kb("Redragon Eisa K768", ANY, &["k768"], "redragon-k768"),
     kb("Redragon K771", ANY, &["k771"], "redragon-k771"),
+    // Known by its name; Padloom's own full-size drawing stands in for a picture of it.
+    kb("MageGee GK770", ANY, &["gk770"], "magegee-gk770"),
 ];
 
 /// Keyboards whose own name says nothing, by maker and product ID, each learnt from a report
@@ -925,6 +927,8 @@ pub static MODELS: &[Model] = &[
 static BY_ID: &[(u16, u16, &str)] = &[
     // Redragon Draconic Pro K530 ("Gaming KB").
     (0x258A, 0x0049, "redragon-k530"),
+    // MageGee GK770 ("Gaming KB" as well).
+    (0x04F3, 0x152E, "magegee-gk770"),
 ];
 
 /// A name as words: lower case, with "+" spelt out so a 60HE+ isn't taken for a 60HE.
@@ -1246,6 +1250,8 @@ mod tests {
         assert_eq!(find(0x258A, 0x0049, "Gaming KB").map(|m| m.name), Some("Redragon Draconic K530"));
         assert_eq!(find(0x258A, 0x0050, "Gaming KB").map(|m| m.name), None);
         assert_eq!(find(0x046D, 0x0049, "Gaming KB").map(|m| m.name), None);
+        assert_eq!(find(0x04F3, 0x152E, "Gaming KB").map(|m| m.name), Some("MageGee GK770"));
+        assert_eq!(find(0x04F3, 0x0049, "Gaming KB").map(|m| m.name), None);
         for (_, _, slug) in BY_ID {
             assert!(MODELS.iter().any(|m| m.pic == *slug), "{slug}");
         }
@@ -1256,12 +1262,13 @@ mod tests {
         assert_eq!(name(LOGITECH, "PRO X SUPERLIGHT 2"), Some("Logitech G PRO X"), "told apart from mice where keyboards are looked for");
         assert_eq!(name(RAZER, ""), None);
         // Every model is found by each of its own names, not hidden behind an earlier one, and
-        // has a picture.
+        // has a picture, but for the ones there is none of yet.
+        let none = ["magegee-gk770"];
         for m in MODELS {
             for n in m.names {
                 assert_eq!(find(m.vendors.first().copied().unwrap_or(0), 0, n).map(|f| f.name), Some(m.name), "{n}");
             }
-            assert!(pic(m.pic).is_some(), "{} has no picture", m.name);
+            assert_eq!(pic(m.pic).is_none(), none.contains(&m.pic), "{}", m.name);
         }
     }
 

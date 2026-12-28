@@ -137,6 +137,7 @@ impl Table {
                     team: number(&c["team"]).min(1) as usize,
                     you: c["isLocalPlayer"] == true,
                     hidden: c["isPrivacyUsername"] == true,
+                    party: c["isSquadMember"].as_bool().map(|p| p && c["isEnemy"] != true),
                     sums,
                     ping: c["ping"].as_u64().map(|p| p as u32).filter(|p| *p > 0),
                     mark: number(&c["pingId"]),
@@ -234,6 +235,7 @@ impl Table {
                     id: p.seat.id.clone(),
                     name: p.seat.name.clone(),
                     hidden: p.seat.hidden,
+                    party: p.seat.party,
                     team: p.seat.team,
                     you: p.seat.you,
                     // Once the round is over the game shows everybody who was who.

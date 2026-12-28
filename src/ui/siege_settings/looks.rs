@@ -187,6 +187,34 @@ pub(super) fn preview(ui: &mut egui::Ui, part: Part, c: &Cfg, st: &mut Ui, room:
     ui.advance_cursor_after_rect(foot);
 }
 
+/// The defuser's warning as it was drawn last, and what it was drawn from.
+#[derive(Default)]
+pub(super) struct Warning(Option<(TextureHandle, Vec2, WarningOf)>);
+
+type WarningOf = (Cfg, crate::siege::cfg::DropSize, crate::lang::Lang, f32);
+
+/// The warning about the defuser as it looks over the game, and what it can be told from.
+pub(super) fn warning(ui: &mut egui::Ui, c: &Cfg, st: &mut Ui) {
+    let dot = ui.ctx().pixels_per_point();
+    let of = (bare(c), c.defuser.size, crate::lang::now(), dot);
+    if st.warning.0.as_ref().is_none_or(|w| w.2 != of) {
+        let s = crate::siege::defuser::draw(c, crate::siege::defuser::scale(c, dot));
+        // The dots of a panel are blue first.
+        let dots: Vec<u8> = s.dots.chunks_exact(4).flat_map(|d| [d[2], d[1], d[0], d[3]]).collect();
+        let size = vec2(s.w as f32, s.h as f32) / dot;
+        st.warning.0 = Some((texture(ui.ctx(), "siege-defuser", (s.w as usize, s.h as usize, dots)), size, of));
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    wall(ui, r);
+    if let Some((t, size, _)) = &st.warning.0 {
+        let much = if c.defuser.on { 1.0 } else { 0.35 };
+        ui.painter().image(t.id(), Rect::from_center_size(r.center(), *size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(much));
+    }
+    ui.add_space(6.0);
+    note(ui, tr("At the size it has on a screen 1080 high. It needs a match that can be followed live on this PC: from Siege's own replays Padloom only learns of a dropped defuser once the round is over."), muted());
+    ui.add_space(GAP);
+}
+
 /// Something behind the panel, to see how much it lets through: a wall with a window in it, in
 /// the flat colours of the game.
 fn wall(ui: &egui::Ui, r: Rect) {

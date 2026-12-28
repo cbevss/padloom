@@ -654,7 +654,15 @@ pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
     for (side, team) in sheet.teams.iter_mut().enumerate() {
         let ids: Vec<String> = team.rows.iter().map(|r| if open(r) { r.id.to_lowercase() } else { String::new() }).collect();
         kept(|k| {
-            let groups = squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), side == 0, first);
+            let party: Vec<bool> = team.rows.iter().map(|r| r.party == Some(true)).collect();
+            // Where the game says who is in your party nobody has to be guessed, however often
+            // or seldom they played with you before.
+            let groups = if side == 0 && team.rows.iter().any(|r| r.you && r.party.is_some()) {
+                let several = party.iter().filter(|p| **p).count() > 1;
+                party.iter().map(|p| (*p && several).then_some(first)).collect()
+            } else {
+                squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), side == 0, first)
+            };
             for ((row, id), squad) in team.rows.iter_mut().zip(&ids).zip(groups) {
                 first = first.max(squad.map_or(0, |s| s + 1));
                 row.squad = squad;

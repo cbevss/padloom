@@ -76,6 +76,7 @@ pub struct Up {
     pub editor: bool,
     pub board: bool,
     pub report: bool,
+    pub defuser: bool,
 }
 
 /// What a key asks one of the panels to do.
@@ -137,6 +138,10 @@ pub struct Show {
     front: Front,
     minimised: bool,
     phase: Phase,
+    /// Since when it is that far.
+    since: Option<Instant>,
+    /// When the player's own team dropped its defuser, while it lies there.
+    dropped: Option<Instant>,
     dead: bool,
     away: bool,
     app: bool,
@@ -173,16 +178,42 @@ impl Show {
         let editor = !app && self.editor;
         let small = allowed && !app && !editor && !(c.general.hide_menu && self.phase == Phase::Nothing) && (c.general.spectating || !self.dead);
         let b = &self.board;
-        let asked = b.held || b.open || b.until.is_some_and(|u| u > now) || (b.pinned || b.touched) && c.board.keep_touched;
+        let asked = b.held || b.open || b.until.is_some_and(|u| u > now) || (b.pinned || b.touched) && c.board.stay_touched;
         let board = small && c.board.on && asked && !(c.board.hide_action && self.phase == Phase::Action);
         // With the application overlay open the report may stay beside it, if it was told to.
         let beside = small || allowed && app && !c.report.hide_for_app && !(c.general.hide_menu && self.phase == Phase::Nothing);
         let open = self.report.open.is_some_and(|o| o.from <= now && o.until.is_none_or(|u| u > now));
         let report = beside && c.report.on && open && !(board && c.report.hide_for_board);
-        Up { app, editor, board, report }
+        let d = &c.defuser;
+        let lies = self.phase == Phase::Action && self.dropped.is_some_and(|t| now.duration_since(t).as_secs_f32() >= d.wait);
+        let defuser = small && !board && d.on && lies && !(d.hide_dead && self.dead);
+        Up { app, editor, board, report, defuser }
     }
 
     // ---- the match ----
+
+    /// Whether a match is on: from its first moment until the player is back in the menus. `live`
+    /// says that it is followed as it goes on. Else only the rounds Siege saves tell of it: a
+    /// match is over a little before its last screens are, and one that was left just stops.
+    pub fn playing(&self, c: &Cfg, live: bool, now: Instant) -> bool {
+        let since = self.since.map_or(Duration::ZERO, |t| now.duration_since(t));
+        match self.phase {
+            Phase::Nothing => false,
+            // The scoreboard may have been asked to come up for the end by itself.
+            Phase::Over => !live && since < END_SCREENS || c.board.at_match_end && self.board.until.is_some_and(|u| u > now),
+            _ => live || since < LONGEST,
+        }
+    }
+
+    /// The match is gone from under the scoreboard: it only stays while its key is held.
+    pub fn board_over(&mut self) {
+        (self.board.open, self.board.until, self.board.pinned, self.board.touched) = (false, None, false, false);
+    }
+
+    /// The player's own team dropped its defuser then, or somebody has it.
+    pub fn set_dropped(&mut self, at: Option<Instant>) {
+        self.dropped = at;
+    }
 
     /// A round is over and its report is there, or a better one of the same round. Says whether
     /// it comes up for it: once for every round.
@@ -215,6 +246,7 @@ impl Show {
             return;
         }
         self.phase = phase;
+        (self.since, self.dropped) = (Some(now), None);
         let gone = match c.report.hides {
             Hides::Picks => matches!(phase, Phase::Picks | Phase::Prep | Phase::Action),
             Hides::Prep => matches!(phase, Phase::Prep | Phase::Action),
@@ -259,7 +291,7 @@ impl Show {
     /// Another match: nothing of the one before is shown for it.
     pub fn new_match(&mut self) {
         (self.report.last, self.report.shut, self.report.open, self.dead) = (None, None, None, false);
-        (self.report.pinned, self.board.pinned) = (false, false);
+        (self.report.pinned, self.board.pinned, self.dropped) = (false, false, None);
     }
 
     /// The game is gone.
@@ -298,7 +330,7 @@ impl Show {
                     self.over_report(c, now);
                 }
                 self.board.held = down;
-                if !down && was && !c.board.keep_touched {
+                if !down && was && !c.board.stay_touched {
                     self.board.pinned = false;
                 }
             }
@@ -425,6 +457,25 @@ pub fn phase() -> Phase {
 pub fn set_phase(phase: Phase) {
     let c = super::now();
     with(|s| s.set_phase(&c, phase, Instant::now()));
+}
+
+/// How long a match's last screens stay once its last round was saved.
+const END_SCREENS: Duration = Duration::from_secs(20);
+/// Longer than any round takes, with all that comes before it.
+const LONGEST: Duration = Duration::from_secs(10 * 60);
+
+/// Whether a match is on right now.
+pub fn playing() -> bool {
+    let (c, live) = (super::now(), crate::hitlog::live());
+    with(|s| s.playing(&c, live, Instant::now()))
+}
+
+pub fn board_over() {
+    with(Show::board_over);
+}
+
+pub fn set_dropped(at: Option<Instant>) {
+    with(|s| s.set_dropped(at));
 }
 
 pub fn set_dead(dead: bool) {
@@ -723,6 +774,114 @@ mod tests {
     }
 
     #[test]
+    fn the_scoreboard_is_of_the_match_that_is_on_and_of_no_other() {
+        let mut g = Game::new();
+        let on = |g: &Game, live: bool| g.s.playing(&g.c, live, g.now);
+        assert!(!on(&g, true) && !on(&g, false));
+        for p in [Phase::Picks, Phase::Prep, Phase::Action, Phase::Between] {
+            g.phase(p);
+            assert!(on(&g, true) && on(&g, false), "{p:?}");
+        }
+        // Followed as it goes on, it is over when the menus are back: at once.
+        g.phase(Phase::Over);
+        assert!(!on(&g, true));
+        // By the rounds Siege saves alone, its last screens are still to come.
+        assert!(on(&g, false));
+        g.later(25.0);
+        assert!(!on(&g, false));
+        // One that was left in the middle doesn't go on for ever.
+        g.phase(Phase::Action);
+        g.later(300.0);
+        assert!(on(&g, false));
+        g.later(400.0);
+        assert!(!on(&g, false) && on(&g, true));
+        // Asked to come up for the end, it does, and only for as long as that.
+        g.c.board.at_match_end = true;
+        g.phase(Phase::Over);
+        assert!(g.up().board && on(&g, true));
+        g.later(g.c.board.stay + 1.0);
+        assert!(!g.up().board && !on(&g, true));
+    }
+
+    #[test]
+    fn the_scoreboard_goes_the_moment_its_key_is_let_go_of() {
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        // The pointer is on it, and something on it is pinned.
+        g.tab(true);
+        (g.s.board.touched, g.s.board.pinned) = (true, true);
+        assert!(g.up().board);
+        g.tab(false);
+        assert!(!g.up().board);
+        // Unless it was asked to stay for that.
+        g.c.board.stay_touched = true;
+        g.tab(true);
+        g.s.board.touched = true;
+        g.tab(false);
+        assert!(g.up().board);
+        g.s.board.touched = false;
+        assert!(!g.up().board);
+    }
+
+    #[test]
+    fn a_match_that_goes_takes_the_scoreboard_with_it_unless_its_key_is_held() {
+        let mut g = Game::new();
+        g.phase(Phase::Between);
+        g.tab(true);
+        g.s.board_over();
+        assert!(g.up().board);
+        g.tab(false);
+        assert!(!g.up().board);
+        g.c.keys.board_way = Hold::Toggle;
+        g.tab(true);
+        g.tab(false);
+        assert!(g.up().board);
+        g.s.board_over();
+        assert!(!g.up().board);
+    }
+
+    #[test]
+    fn a_dropped_defuser_is_told_of_once_it_has_lain_there_for_a_while() {
+        let mut g = Game::new();
+        let drop = |g: &mut Game| g.s.set_dropped(Some(g.now));
+        g.phase(Phase::Action);
+        drop(&mut g);
+        g.later(4.9);
+        assert!(!g.up().defuser);
+        g.later(0.2);
+        assert!(g.up().defuser);
+        // Somebody has it again; dropped anew, the wait begins anew.
+        g.s.set_dropped(None);
+        assert!(!g.up().defuser);
+        drop(&mut g);
+        g.later(3.0);
+        assert!(!g.up().defuser);
+        g.later(3.0);
+        assert!(g.up().defuser);
+        // Not under the scoreboard, and not for the dead unless they want it.
+        g.tab(true);
+        assert!(!g.up().defuser);
+        g.tab(false);
+        g.s.set_dead(&g.c, true, g.now);
+        assert!(!g.up().defuser);
+        g.c.defuser.hide_dead = false;
+        assert!(g.up().defuser);
+        // Neither once the round is over, nor in the next one.
+        g.phase(Phase::Between);
+        assert!(!g.up().defuser);
+        g.phase(Phase::Action);
+        assert!(!g.up().defuser);
+        drop(&mut g);
+        g.c.defuser.wait = 0.0;
+        assert!(g.up().defuser);
+        g.c.defuser.on = false;
+        assert!(!g.up().defuser);
+        g.c.defuser.on = true;
+        g.s.new_match();
+        assert!(!g.up().defuser);
+    }
+
+    #[test]
     fn what_was_being_written_as_it_closed_stops_no_key() {
         let mut g = Game::new();
         g.f2();
@@ -961,6 +1120,7 @@ mod tests {
     #[test]
     fn escape_closes_the_innermost_first() {
         let mut g = Game::new();
+        g.c.board.stay_touched = true;
         g.ends(0);
         g.s.report.pinned = true;
         g.s.board.open = true;

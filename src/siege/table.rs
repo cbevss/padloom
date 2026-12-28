@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 choice!(
     /// The sections of the settings page, in their order.
     Part {
-        General = "General", Report = "Damage Report", Detail = "Damage Report Details", Board = "Scoreboard", Columns = "Scoreboard Columns", App = "Full Application Overlay", Live = "Live Match", Rounds = "Round History",
+        General = "General", Report = "Damage Report", Detail = "Damage Report Details", Board = "Scoreboard", Columns = "Scoreboard Columns", App = "Full Application Overlay", Live = "Live Match", Rounds = "Round History", Defuser = "Defuser Warning",
         People = "Player Profiles", Account = "Discord and Account", Looks = "Appearance", Place = "Position and Layout", Keys = "Hotkeys", Touch = "Interaction", Hide = "Privacy and Streaming", Notes = "Notifications",
         Speed = "Performance", Sets = "Configuration Profiles", Advanced = "Advanced", Health = "Diagnostics",
     }
@@ -51,10 +51,11 @@ impl Setting {
             Part::Report | Part::Detail => Some((c.report.on, "The damage report is turned off.")),
             Part::Board => Some((c.board.on, "The scoreboard is turned off.")),
             Part::App => Some((c.app.on, "The application overlay is turned off.")),
+            Part::Defuser => Some((c.defuser.on, "The defuser warning is turned off.")),
             _ => None,
         };
         // What turns the thing itself on is never idle.
-        let switch = matches!(self.kind, Kind::Switch(of) if std::ptr::fn_addr_eq(of, REPORT_ON) || std::ptr::fn_addr_eq(of, BOARD_ON) || std::ptr::fn_addr_eq(of, APP_ON));
+        let switch = matches!(self.kind, Kind::Switch(of) if std::ptr::fn_addr_eq(of, REPORT_ON) || std::ptr::fn_addr_eq(of, BOARD_ON) || std::ptr::fn_addr_eq(of, APP_ON) || std::ptr::fn_addr_eq(of, DEFUSER_ON));
         part.filter(|p| !p.0 && (!switch || !c.general.on)).map(|p| p.1).or_else(|| self.needs.filter(|n| !n.0(c)).map(|n| n.1))
     }
 
@@ -85,6 +86,7 @@ impl Setting {
 
 const REPORT_ON: Of<bool> = |c| &mut c.report.on;
 const BOARD_ON: Of<bool> = |c| &mut c.board.on;
+const DEFUSER_ON: Of<bool> = |c| &mut c.defuser.on;
 const APP_ON: Of<bool> = |c| &mut c.app.on;
 
 struct List {
@@ -154,6 +156,7 @@ pub fn all() -> &'static [Setting] {
         board(&mut l);
         app(&mut l);
         live(&mut l);
+        defuser(&mut l);
         people(&mut l);
         looks(&mut l);
         place(&mut l);
@@ -183,6 +186,7 @@ fn general(l: &mut List) {
     l.on("Damage report", "Comes up by itself when a round ends.", REPORT_ON);
     l.on("Scoreboard", "Up while its key is held.", BOARD_ON);
     l.on("Application overlay", "The whole tracker over the game.", APP_ON);
+    l.on("Defuser warning", "When your team's defuser lies on the ground.", DEFUSER_ON);
     l.head("When Siege isn't in front");
     l.on("Only while Siege is in front", "Everything goes while another window is in front, and comes back with the game. Off, the keys work over any window.", |c| &mut c.general.only_siege);
     l.on("Hide while Siege is minimised", "", |c| &mut c.general.hide_minimised).so(|c| !c.general.only_siege, "Only while Siege is in front already covers this.");
@@ -311,7 +315,7 @@ fn board(l: &mut List) {
     l.head("When it goes");
     l.on("Never during the action phase", "Its key does nothing then.", |c| &mut c.board.hide_action);
     l.on("Escape closes it", "When it was opened by a press, or came up by itself.", |c| &mut c.board.esc);
-    l.on("Stay while the pointer is on it", "Letting go of the key doesn't close it while something on it is pinned or pointed at.", |c| &mut c.board.keep_touched).later();
+    l.on("Stay while the pointer is on it", "Letting go of the key doesn't close it while something on it is pinned or pointed at.", |c| &mut c.board.stay_touched).later();
     l.head("The players");
     l.on("Pictures of the players", "Where no operator is known yet.", |c| &mut c.board.avatars);
     l.on("Operators being played", "", |c| &mut c.board.ops);
@@ -652,6 +656,18 @@ fn hide(l: &mut List) {
     l.on("Your profile page", "", |c| &mut c.hide.profile).so(|c| c.hide.streamer, OFF);
     l.on("Your Discord name and picture", "", |c| &mut c.hide.discord).so(|c| c.hide.streamer, OFF);
     l.on("Linked accounts and claims", "", |c| &mut c.hide.proof).so(|c| c.hide.streamer, OFF);
+}
+
+fn defuser(l: &mut List) {
+    l.part(Part::Defuser);
+    l.on("Warn when the defuser is dropped", "Only while you attack, and only about your own team's defuser.", DEFUSER_ON);
+    l.number("Wait before warning", "How long it has to lie there first. Picked up before that, nothing shows.", |c| &mut c.defuser.wait, [0.0, 30.0, 1.0], "s");
+    l.on("Hide when you are dead", "", |c| &mut c.defuser.hide_dead).so(|c| c.general.spectating, "Nothing shows while you spectate, under General.");
+    l.head("How it shows");
+    pick!(l, "Size", "", DropSize, |c| c.defuser.size);
+    pick!(l, "Where it shows", "", DropAt, |c| c.defuser.place);
+    l.number("Move to the right", "Below nothing, it moves to the left.", |c| &mut c.defuser.right, [-900.0, 900.0, 5.0], "px").later();
+    l.number("Move up", "Below nothing, it moves down.", |c| &mut c.defuser.up, [-500.0, 500.0, 5.0], "px").later();
 }
 
 fn notes(l: &mut List) {

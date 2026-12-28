@@ -485,7 +485,7 @@ async function friendly({ lasting = true, out = false, ...more } = {}) {
   const given = lasting ? { remember: "lasting-ticket-of-the-maker" } : { ticket: "short-ticket-of-the-maker", session: "a-session-of-the-maker" };
   const enter = () => (w.remembered.add(given.remember), w.tickets.add(given.ticket), rule({ do: "ubisoft", ...given }));
   if (!out) assert.deepEqual(await enter(), { status: 200, ok: true, on: true, name: FRIEND.name, problem: null });
-  return { w, rule, read, enter };
+  return { w, rule, read, enter, requests: async () => (await w.api("admin/claims", undefined, admin)).requests };
 }
 /** Signs in the plain way and says that a friend request will come from the account of a profile. */
 async function asks(w, user, profile) {
@@ -721,6 +721,23 @@ test("until the maker has signed in at Ubisoft there is no such way", async () =
   await shut();
   // Nobody but an admin can do any of that.
   assert.equal((await w.api("admin/claims", { do: "ubisoft", out: true }, await w.signIn(user))).status, 404);
+});
+
+test("the maker sees how many requests are there, and nothing of whose they are", async () => {
+  const { w, rule, requests: all } = await friendly();
+  assert.deepEqual(await all(), { waiting: 0, friends: 0, other: 0, called: [] });
+  w.friends.set(NORD, RECEIVED).set(BIRCH, "Friends").set(id(77), "PendingSentInvite").set(id(78), "");
+  await w.wait(6 * SECOND);
+  const now = await all();
+  assert.deepEqual(now, { waiting: 1, friends: 1, other: 2, called: ["PendingSentInvite", "nothing"] });
+  assert.ok(![NORD, BIRCH].some((who) => JSON.stringify(now).includes(who)));
+  // Looking gives nobody anything, and while it can't be told nothing is said.
+  assert.equal(w.count("claims"), 0);
+  w.ubisoft = "down";
+  await w.wait(6 * SECOND);
+  assert.equal(await all(), null);
+  await rule({ do: "ubisoft", out: true });
+  assert.equal(await all(), null);
 });
 
 test("a sign-in that Ubisoft doesn't take, or that can't read friends, changes nothing", async () => {

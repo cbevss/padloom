@@ -204,6 +204,33 @@ enum Asked {
     Open(Player),
 }
 
+/// Something in the middle of the window, with everything behind it dimmed and out of reach. Says
+/// whether it was clicked beside it. `high` is how high it was last time, by which it is put in
+/// the middle.
+fn in_front(ctx: &egui::Context, room: Rect, [wide, most]: [f32; 2], high: &mut f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    // On a lower level than the sheet: of two on the same one, the one pressed last comes to the
+    // front.
+    let shade = egui::Area::new(egui::Id::new("claim-shade")).order(egui::Order::Middle).fixed_pos(room.min).show(ctx, |ui| {
+        let (r, response) = ui.allocate_exact_size(room.size(), Sense::click());
+        ui.painter().rect_filled(r, Rounding::ZERO, Color32::from_black_alpha(150));
+        response.clicked()
+    });
+    let from = room.center() - vec2(wide, high.min(most)) / 2.0;
+    let shown = egui::Area::new(egui::Id::new("claim-sheet")).order(egui::Order::Foreground).fixed_pos(from).constrain(false).show(ctx, |ui| {
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(from, vec2(wide, most))));
+        add(&mut inner);
+        // What it takes up belongs to it, so that a click between two buttons isn't one beside it.
+        let r = inner.min_rect();
+        ui.allocate_rect(r, Sense::hover());
+        r.height()
+    });
+    if (shown.inner - *high).abs() > 0.5 {
+        *high = shown.inner;
+        ctx.request_repaint();
+    }
+    shade.inner
+}
+
 impl App {
     /// Draws what there is to say about whose profile this is: "Claim profile", or that it is
     /// yours. `who` is the player whose page it is and `me` whether the tracker takes them for
@@ -254,21 +281,12 @@ impl App {
             self.tracker.sheet.open = false;
             return;
         };
-        let shade = egui::Area::new(egui::Id::new("claim-shade")).order(egui::Order::Foreground).fixed_pos(room.min).show(ctx, |ui| {
-            let (r, response) = ui.allocate_exact_size(room.size(), Sense::click());
-            ui.painter().rect_filled(r, Rounding::ZERO, Color32::from_black_alpha(150));
-            response.clicked()
-        });
         let wide = 470.0_f32.min(room.width() - 32.0);
         let mut asked = Asked::Nothing;
         let sheet = &mut self.tracker.sheet;
-        // As high as it was last time: the middle of the room is where its middle goes.
         let most = room.height() - 16.0;
-        let from = room.center() - vec2(wide, sheet.high.min(most)) / 2.0;
-        let area = egui::Area::new(egui::Id::new("claim-sheet")).order(egui::Order::Foreground).fixed_pos(from).constrain(false);
-        let shown = area.show(ctx, |ui| {
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(from, vec2(wide, most))));
-            let ui = &mut ui;
+        let mut high = sheet.high;
+        let beside = in_front(ctx, room, [wide, most], &mut high, |ui| {
             let frame = egui::Frame::none().fill(pal().card).stroke(Stroke::new(1.0_f32, line())).rounding(Rounding::same(12.0)).inner_margin(egui::Margin::same(22.0));
             frame.show(ui, |ui| {
                 ui.set_width(wide - 44.0);
@@ -302,14 +320,10 @@ impl App {
                     }
                 });
             });
-            ui.min_rect()
         });
-        if (shown.inner.height() - sheet.high).abs() > 0.5 {
-            sheet.high = shown.inner.height();
-            ctx.request_repaint();
-        }
+        sheet.high = high;
         // Beside it, or with Escape, it is closed: nothing was given or taken by then.
-        if shade.inner || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if beside || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             asked = Asked::Close;
         }
         match asked {
@@ -690,4 +704,66 @@ pub(super) fn swatch(ui: &mut egui::Ui, size: egui::Vec2, on: bool, says: &str, 
 pub(super) fn none_of(p: &egui::Painter, r: Rect) {
     p.rect_filled(r, Rounding::same(6.0), pal().card_hi);
     p.text(r.center(), Align2::CENTER_CENTER, "\u{2013}", FontId::new(16.0, display()), muted());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window with the sheet in it, a picture at a time: whether its button was pressed, and
+    /// whether it was clicked beside.
+    struct Desk {
+        ctx: egui::Context,
+        high: f32,
+        time: f64,
+    }
+
+    impl Desk {
+        fn look(&mut self, events: Vec<egui::Event>) -> [bool; 2] {
+            let room = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+            self.time += 0.05;
+            let (mut pressed, mut beside) = (false, false);
+            let high = &mut self.high;
+            let _ = self.ctx.run(egui::RawInput { screen_rect: Some(room), time: Some(self.time), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |_| {});
+                beside = in_front(ctx, room, [400.0, 600.0], high, |ui| {
+                    // A button at the top, and a good deal of nothing under it.
+                    pressed = ui.add_sized([400.0, 40.0], egui::Button::new("Continue")).clicked();
+                    ui.add_space(200.0);
+                });
+            });
+            [pressed, beside]
+        }
+
+        fn click(&mut self, at: egui::Pos2) -> [bool; 2] {
+            let button = |pressed: bool| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let told = [self.look(vec![egui::Event::PointerMoved(at)]), self.look(vec![button(true)]), self.look(vec![button(false)]), self.look(vec![])];
+            [0, 1].map(|n| told.iter().any(|t| t[n]))
+        }
+
+        fn front(&self, at: egui::Pos2) -> Option<egui::Id> {
+            self.ctx.layer_id_at(at).map(|l| l.id)
+        }
+    }
+
+    #[test]
+    fn the_sheet_stays_in_front_of_what_it_dims_however_often_it_is_pressed() {
+        let mut d = Desk { ctx: egui::Context::default(), high: 300.0, time: 0.0 };
+        for _ in 0..3 {
+            d.look(vec![]);
+        }
+        let top = 350.0 - d.high / 2.0;
+        assert!((d.high - 240.0).abs() < 8.0, "{}", d.high);
+        let (button, empty, beside) = (pos2(500.0, top + 20.0), pos2(500.0, top + 150.0), pos2(60.0, 60.0));
+        let (sheet, shade) = (egui::Id::new("claim-sheet"), egui::Id::new("claim-shade"));
+        for _ in 0..3 {
+            assert_eq!(d.click(button), [true, false]);
+            // Between two buttons nothing is pressed, and it isn't beside the sheet either.
+            assert_eq!(d.click(empty), [false, false]);
+            assert_eq!((d.front(button), d.front(empty), d.front(beside)), (Some(sheet), Some(sheet), Some(shade)));
+        }
+        assert_eq!(d.click(beside), [false, true]);
+        // And once more, after what is behind was pressed.
+        assert_eq!((d.click(button), d.front(button)), ([true, false], Some(sheet)));
+    }
 }

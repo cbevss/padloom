@@ -63,6 +63,7 @@ group!(
         touch: Touch = Touch::default(),
         hide: Hide = Hide::default(),
         notes: Notes = Notes::default(),
+        defuser: Defuser = Defuser::default(),
         speed: Speed = Speed::default(),
     }
 );
@@ -203,7 +204,9 @@ group!(
         hide_action: bool = false,
         stay: f32 = 8.0,
         esc: bool = true,
-        keep_touched: bool = true,
+        /// Whether it stays for the pointer's sake once its key is let go of. It did unless told
+        /// otherwise, under another name, up to 2.20.
+        stay_touched: bool = false,
         refresh: bool = true,
         sort: Option<Col> = None,
         sort_up: bool = false,
@@ -633,6 +636,46 @@ group!(
         per_size: bool = false,
         per_monitor: bool = false,
         own: BTreeMap<String, Spots> = BTreeMap::new(),
+    }
+);
+
+/// How big the warning is: from small to large, which isn't the order `choice!` would give them.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DropSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl DropSize {
+    pub const ALL: &'static [DropSize] = &[DropSize::Small, DropSize::Medium, DropSize::Large];
+    pub const NAMES: &'static [&'static str] = &["Small", "Medium", "Large"];
+    pub fn place(self) -> usize {
+        self as usize
+    }
+    pub fn at(n: usize) -> Self {
+        Self::ALL.get(n).copied().unwrap_or_default()
+    }
+}
+
+choice!(
+    /// Where the warning about the defuser stands: places Siege leaves free.
+    DropAt { Low = "Above the compass", High = "Under the score", Middle = "Below the crosshair", }
+);
+
+group!(
+    /// The warning that the defuser was dropped and nobody has picked it up.
+    Defuser {
+        on: bool = true,
+        /// How long it has to lie there first, in seconds.
+        wait: f32 = 5.0,
+        size: DropSize = DropSize::Medium,
+        hide_dead: bool = true,
+        place: DropAt = DropAt::Low,
+        /// Moved from there by so much of the measure of a screen 1080 high.
+        right: f32 = 0.0,
+        up: f32 = 0.0,
     }
 );
 

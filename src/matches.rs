@@ -82,6 +82,7 @@ pub fn sync(config: &Config) {
     let (s, live) = (&config.siege, config.siege.app.on && config.siege.live.on);
     crate::fights::set(s.general.on && (s.report.on || live && s.live.report));
     crate::board::set(s.general.on && (s.board.on || live));
+    crate::siege::defuser::set(s.general.on && s.defuser.on);
     if config.match_card.on && config.match_card.boards {
         crate::scoreboard::start();
     }

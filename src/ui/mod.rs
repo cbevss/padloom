@@ -879,25 +879,7 @@ impl App {
                     ] } else { Vec::new() };
                 ui.painter().set(highlight, egui::Shape::Vec(shapes));
             }
-            // Where the list runs on past its edge, it fades out there to say so.
-            let fade = |top: bool| {
-                let r = nav.inner_rect;
-                let (near, far) = if top { (r.top(), r.top() + 18.0) } else { (r.bottom(), r.bottom() - 18.0) };
-                let mut mesh = egui::Mesh::default();
-                let (solid, clear) = (pal().sidebar, pal().sidebar.gamma_multiply(0.0));
-                for (x, y, c) in [(r.left(), near, solid), (r.right(), near, solid), (r.right(), far, clear), (r.left(), far, clear)] {
-                    mesh.colored_vertex(egui::pos2(x, y), c);
-                }
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(0, 2, 3);
-                ui.painter().add(egui::Shape::mesh(mesh));
-            };
-            if nav.state.offset.y > 1.0 {
-                fade(true);
-            }
-            if nav.content_size.y - nav.state.offset.y - nav.inner_rect.height() > 1.0 {
-                fade(false);
-            }
+            theme::edge_fades(ui, &nav, pal().sidebar);
 
         });
     }

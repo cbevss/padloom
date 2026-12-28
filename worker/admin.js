@@ -28,7 +28,7 @@ export async function admin(request, env, url, look) {
 
   if (request.method === "GET" && url.pathname === "/api/admin") return json({ players: await known.about(), accounts: await accounts(env).count() });
   if (request.method === "GET" && url.pathname === "/api/admin/search") return json(await search(url, env, known, look));
-  if (request.method === "GET" && url.pathname === "/api/admin/claims") return json({ disputes: await accounts(env).disputes(who.id), ubisoft: await accounts(env).ubisoft() });
+  if (request.method === "GET" && url.pathname === "/api/admin/claims") return json({ disputes: await accounts(env).disputes(who.id), ubisoft: await accounts(env).ubisoft(), requests: await accounts(env).requests() });
   if (request.method !== "POST") return json({ kind: "not_found" }, 404);
 
   let ask = {};

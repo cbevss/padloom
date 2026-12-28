@@ -19,9 +19,27 @@ pub fn start() {
     });
 }
 
-/// How long it takes to come and to go at the most: it is looked at in the middle of a fight.
+/// How long it takes to come at the most: it is looked at in the middle of a fight. It goes at
+/// once, as the game's own does when its key is let go of.
 const COMES: f32 = 90.0;
-const GOES: f32 = 70.0;
+/// How often it is looked at whether it should still be there, whatever else it waits for.
+const LOOKS: Duration = Duration::from_millis(5);
+
+fn is_asked_for() -> bool {
+    super::wanted() && show::up().board
+}
+
+/// Waits for so long, or until it isn't asked for any more.
+fn rest(long: Duration, asked_for: impl Fn() -> bool) {
+    let until = Instant::now() + long;
+    while asked_for() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(LOOKS));
+    }
+}
 
 fn asked(a: &Ask) -> bool {
     matches!(a, Ask::BoardOther | Ask::BoardCareer | Ask::BoardPlay | Ask::Pin | Ask::Unpin)
@@ -35,14 +53,13 @@ fn run() {
     let mut place: Option<(Where, Arc<Cfg>, Instant)> = None;
     loop {
         let cfg = crate::siege::now();
-        let up = super::wanted() && show::up().board;
+        let up = is_asked_for();
         let now = Instant::now();
         let step = now.duration_since(last).as_secs_f32().min(0.05);
         last = now;
         let moves = show::moves(&cfg);
         let was = seen;
-        let ms = cfg.looks.motion_ms;
-        seen = toward(seen, up as u8 as f32, step, if up { ms.min(COMES) } else { (ms * 0.7).min(GOES) }, moves);
+        seen = if up { toward(seen, 1.0, step, cfg.looks.motion_ms.min(COMES), moves) } else { 0.0 };
         if seen == 0.0 {
             if panel.is_up() {
                 panel.hide();
@@ -63,13 +80,16 @@ fn run() {
         }
         if was == 0.0 {
             state.begin(&cfg);
+            state.match_is(show::playing());
+        } else if state.match_is(show::playing()) {
+            show::board_over();
         }
         if !place.as_ref().is_some_and(|p| Arc::ptr_eq(&p.1, &cfg) && p.2.elapsed() < Duration::from_millis(500)) {
             let screen = spot::screen(&cfg);
             place = Some((Where { area: screen.area, unit: spot::unit(&cfg, &screen), screen: Some(screen), room: None }, cfg.clone(), now));
         }
         let Some((w, _, _)) = &place else { continue };
-        let reach = up && keys::reaches(&cfg);
+        let reach = keys::reaches(&cfg);
         panel.let_through(!reach && !state.dragged());
         let mut mouse = panel.look();
         mouse.held |= reach && crate::siege::windows::primary_down();
@@ -86,12 +106,11 @@ fn run() {
         {
             panel.put(p.at, p.size, &p.dots, settle(seen), done.new || !panel.is_up());
         }
-        // On its way out it is in nobody's way any more.
-        spot::set_board(state.place().filter(|_| up));
-        let moving = done.new || done.moving || seen < 1.0 || !up || state.dragged();
+        spot::set_board(state.place());
+        let moving = done.new || done.moving || seen < 1.0 || state.dragged();
         let hz = cfg.speed.hz * if cfg.speed.low { 0.5 } else { 1.0 };
         let rests = !moving && cfg.speed.idle && !state.touched();
-        std::thread::sleep(Duration::from_secs_f32(if rests { (2.0 / hz).max(0.033) } else { 1.0 / hz }));
+        rest(Duration::from_secs_f32(if rests { (2.0 / hz).max(0.033) } else { 1.0 / hz }), is_asked_for);
     }
 }
 
@@ -106,4 +125,19 @@ pub fn hold(long: Duration) {
     std::thread::sleep(long);
     show::with(|s| s.board_key(&c, false, Instant::now()));
     std::thread::sleep(Duration::from_millis(500));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_waits_no_longer_than_its_key_is_held() {
+        let began = Instant::now();
+        rest(Duration::from_secs(5), || began.elapsed() < Duration::from_millis(30));
+        assert!(began.elapsed() < Duration::from_secs(1));
+        let began = Instant::now();
+        rest(Duration::from_millis(30), || true);
+        assert!(began.elapsed() >= Duration::from_millis(30));
+    }
 }

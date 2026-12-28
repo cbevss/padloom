@@ -7,6 +7,7 @@
 pub mod cfg;
 pub mod app;
 pub mod body;
+pub mod defuser;
 pub mod health;
 pub mod editor;
 pub mod here;

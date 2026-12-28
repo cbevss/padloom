@@ -311,6 +311,43 @@ fn those_who_play_together_are_told_apart_from_strangers() {
 }
 
 #[test]
+fn your_party_is_who_the_game_says_it_is() {
+    // You have been in three matches with 912, and never saw 913 before.
+    let line = |n: u64| Line { id: id(n), name: format!("P{n}"), team: 1, you: n == 911, ..Default::default() };
+    for m in ["g1", "g2", "g3"] {
+        known::remember(&[Past { id: m.into(), lines: vec![line(911), line(912)], ..Default::default() }], None);
+    }
+    let marked = |party: Option<&[u64]>| {
+        let row = |n: u64| Row { id: id(n), name: format!("P{n}"), you: n == 911, party: party.map(|p| p.contains(&n)), ..Default::default() };
+        let mut s = Sheet { id: "now".into(), ..Default::default() };
+        s.teams[0].rows = vec![row(911), row(912), row(913)];
+        known::fill(&mut s, None);
+        s.teams[0].rows.iter().map(|r| r.squad.is_some()).collect::<Vec<_>>()
+    };
+    assert_eq!(marked(Some(&[911, 913])), [true, false, true]);
+    // Alone nobody is, whoever happens to be in the team.
+    assert_eq!(marked(Some(&[])), [false, false, false]);
+    // By the replays alone it is told from who keeps coming along.
+    assert_eq!(marked(None), [true, true, false]);
+}
+
+#[test]
+fn the_log_says_who_is_in_the_party() {
+    let mut t = table();
+    let joins = |t: &mut Table, key: u64, party: bool, enemy: bool| {
+        t.take("player_joined", &json!({"playerId": key, "username": format!("P{key}"), "profileId": id(key + 700), "isLocalPlayer": false, "platform": "playstation", "isSquadMember": party, "isEnemy": enemy, "team": enemy as u32, "matchStats": {}, "lifeState": "normal"}));
+    };
+    joins(&mut t, 21, true, false);
+    joins(&mut t, 22, false, false);
+    // In some modes the other side counts as a party as well: not as yours.
+    joins(&mut t, 23, true, true);
+    let now = t.news().unwrap();
+    assert_eq!([21, 22, 23].map(|n| now.seats.iter().find(|s| s.id == id(n + 700)).unwrap().party), [Some(true), Some(false), Some(false)]);
+    ends(&mut t, 0, 0, 0, &[]);
+    assert_eq!(t.ended()[0].lines.iter().filter(|l| l.party == Some(true)).count(), 1);
+}
+
+#[test]
 fn who_hides_their_name_stays_unknown() {
     // Three matches side by side, one of them with a hidden name by now.
     let line = |n: u64| Line { id: id(n), name: format!("P{n}"), team: 1, you: n == 901, ..Default::default() };

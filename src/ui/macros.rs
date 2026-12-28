@@ -206,7 +206,7 @@ impl App {
                 }
             }
             ui.add_space(10.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if lib.is_empty() {
                     ui.label(rt("No macros yet.").color(pal().faint));
                 }
@@ -232,6 +232,7 @@ impl App {
                     ui.add_space(6.0);
                 }
             });
+            edge_fades(ui, &list, pal().bg);
         });
 
         egui::CentralPanel::default().frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 12.0, right: 26.0, top: 20.0, bottom: 20.0 })).show(ctx, |ui| {

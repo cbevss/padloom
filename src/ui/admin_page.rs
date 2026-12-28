@@ -100,6 +100,8 @@ struct Ubisoft {
     /// Nothing until padloom.app has said so, which one that knows no such account never does.
     about: Value,
     doing: Option<Job>,
+    /// The friend requests it has now, counted. Nothing while that can't be told.
+    requests: Value,
     /// It is Ubisoft's own page that is waited for.
     signing_in: bool,
     said: Option<(String, bool)>,
@@ -125,7 +127,34 @@ fn ubisoft_problem(kind: &str) -> &'static str {
     }
 }
 
+/// The friend requests the account has now, in words, or that they can't be told.
+fn requests(v: &Value) -> String {
+    let n = |k: &str| tracker::n(&v[k]) as u64;
+    if !v.is_object() {
+        return "Its friend requests couldn't be read just now.".into();
+    }
+    let mut words = match n("waiting") {
+        0 => "No friend request is waiting there right now.".to_string(),
+        1 => "1 friend request is waiting there right now.".to_string(),
+        many => format!("{many} friend requests are waiting there right now."),
+    };
+    match n("friends") {
+        0 => {}
+        1 => words += " 1 account is a friend already.",
+        many => words += &format!(" {many} accounts are friends already."),
+    }
+    if n("other") > 0 {
+        let called: Vec<&str> = v["called"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        words += &format!(" {} more don't count: Ubisoft calls them {}.", n("other"), called.join(", "));
+    }
+    words
+}
+
 impl Ubisoft {
+    fn on(&self) -> bool {
+        self.about["on"].as_bool() == Some(true)
+    }
+
     /// Takes in what came of signing in or out.
     fn hear(&mut self, got: Result<Value, String>) {
         self.signing_in = false;
@@ -140,11 +169,13 @@ impl Ubisoft {
         };
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// Draws it, and says whether the friend requests are to be read again.
+    fn show(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, reading: bool) -> bool {
         section_title(ui, "Claiming by friend request");
         let name = self.about["name"].as_str().unwrap_or("").to_string();
         let free = self.doing.is_none();
-        if self.about["on"].as_bool() == Some(true) {
+        let mut again = false;
+        if self.on() {
             setting_row(ui, &format!("Signed in to Ubisoft as {name}"), "Whoever claims a profile sends this account a friend request. padloom.app looks for it by itself, also while your PC is off", |ui| {
                 if ui.add_enabled(free, ghost_button("Sign out of Ubisoft")).on_hover_text("Nobody can claim a profile this way then").clicked() {
                     self.said = None;
@@ -154,6 +185,13 @@ impl Ubisoft {
                     ui.spinner();
                 }
             });
+            setting_row(ui, "Claiming is on", &requests(&self.requests), |ui| {
+                again = ui.add_enabled(!reading, ghost_button("Look again")).on_hover_text("Reads the account's friend requests at Ubisoft now").clicked();
+                if reading {
+                    ui.spinner();
+                }
+            });
+            note(ui, "To claim a profile, open it on the Tracker tab and press \u{201C}Claim profile\u{201D} first, then send the request from its own Ubisoft account. A request alone doesn't say who at Padloom it is for, so one sent before that has to be taken back and sent again.", muted());
             note(ui, "padloom.app keeps the account signed in by itself. If Ubisoft ever signs it out, you have to sign in here again.", muted());
             if self.about["problem"].is_string() {
                 note(ui, "Ubisoft couldn't be reached the last time. padloom.app tries again by itself.", gold());
@@ -178,6 +216,7 @@ impl Ubisoft {
         if let Some((words, bad)) = &self.said {
             note(ui, words.as_str(), if *bad { gold() } else { win() });
         }
+        again
     }
 }
 
@@ -320,12 +359,18 @@ impl Ui {
             let v = got.unwrap_or_default();
             self.disputes = v["disputes"].as_array().cloned().unwrap_or_default();
             if self.ubisoft.doing.is_none() {
-                self.ubisoft.about = v["ubisoft"].clone();
+                (self.ubisoft.about, self.ubisoft.requests) = (v["ubisoft"].clone(), v["requests"].clone());
             }
         }
         if let Some(got) = self.ubisoft.doing.as_ref().and_then(Job::done) {
             self.ubisoft.doing = None;
+            let was = self.ubisoft.on();
             self.ubisoft.hear(got);
+            // Padloom knew before whether anyone can claim a profile, and that isn't so any more.
+            if self.ubisoft.on() != was {
+                crate::claims::anew(ctx);
+                self.counted = None;
+            }
         }
         if let Some(got) = self.ruling.as_ref().and_then(|r| r.1.done()) {
             self.ruling = None;
@@ -589,7 +634,9 @@ impl App {
                 if self.admin.ubisoft.about.is_object() {
                     card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        self.admin.ubisoft.show(ui, ctx);
+                        if self.admin.ubisoft.show(ui, ctx, self.admin.reading.is_some()) {
+                            self.admin.counted = None;
+                        }
                     });
                     ui.add_space(12.0);
                 }
@@ -743,7 +790,7 @@ impl App {
         (t.asked, t.open) = (Some((0, t.query.clone())), v["open"].as_str().map(str::to_string));
         (t.counts, t.counted, t.found) = (Some(v["counts"].clone()), Some(Instant::now()), Some(v["found"].clone()));
         t.disputes = v["disputes"].as_array().cloned().unwrap_or_default();
-        (t.ubisoft.about, t.ubisoft.signing_in) = (v["ubisoft"].clone(), v["ubisoft_open"].as_bool() == Some(true));
+        (t.ubisoft.about, t.ubisoft.requests, t.ubisoft.signing_in) = (v["ubisoft"].clone(), v["requests"].clone(), v["ubisoft_open"].as_bool() == Some(true));
         t.gathered = v["gathered"].is_object().then(|| gathered(&v["gathered"]));
     }
 }
@@ -785,6 +832,15 @@ mod tests {
         assert!(on(&u) && u.said.as_ref().is_some_and(|(_, bad)| *bad));
         u.hear(Ok(json!({ "ok": true })));
         assert!(!on(&u) && u.said.is_none());
+    }
+
+    #[test]
+    fn the_friend_requests_are_told_in_words() {
+        let said = |waiting: u64, friends: u64, called: &[&str]| requests(&json!({ "waiting": waiting, "friends": friends, "other": called.len(), "called": called }));
+        assert_eq!(said(0, 0, &[]), "No friend request is waiting there right now.");
+        assert_eq!(said(1, 1, &[]), "1 friend request is waiting there right now. 1 account is a friend already.");
+        assert_eq!(said(3, 0, &["PendingSentInvite"]), "3 friend requests are waiting there right now. 1 more don't count: Ubisoft calls them PendingSentInvite.");
+        assert!(requests(&Value::Null).contains("couldn't"));
     }
 
     #[test]

@@ -147,12 +147,27 @@ export class Friends {
     return all;
   }
 
+  /** The friends as they were a moment ago at most, asked for once for everyone who wants them. Throws when it can't be told. */
+  async lately() {
+    if (this.last && Date.now() - this.last.at < KEPT) return this.last.all;
+    return (this.reading ||= this.read().finally(() => (this.reading = null)));
+  }
+
   /** Whether a friend request from an account is there. `anew` is for what can't go by an answer from a moment ago. Throws when it can't be told. */
   async has(user, anew = false) {
-    const recent = !anew && this.last && Date.now() - this.last.at < KEPT;
-    const all = recent ? this.last.all : anew ? await this.read() : await (this.reading ||= this.read().finally(() => (this.reading = null)));
-    const state = all.get(user) || "";
+    const state = (await (anew ? this.read() : this.lately())).get(user) || "";
     return PENDING.test(state) || FRIENDS.test(state);
+  }
+
+  /** For the maker to see that requests get here: how many wait, how many are friends, and what Ubisoft calls the rest. Says nothing of whose they are. Null when it can't be told. */
+  async count() {
+    if (!this.about().on) return null;
+    try {
+      const all = [...(await this.lately()).values()], rest = all.filter((s) => !PENDING.test(s) && !FRIENDS.test(s));
+      return { waiting: all.filter((s) => PENDING.test(s)).length, friends: all.filter((s) => FRIENDS.test(s)).length, other: rest.length, called: [...new Set(rest.map((s) => line(s, 40) || "nothing"))].slice(0, 5) };
+    } catch {
+      return null;
+    }
   }
 
   /** Turns down a request that has done its work, so the same account can send one again some day. One that the maker has accepted stays. */

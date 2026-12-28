@@ -340,13 +340,7 @@ fn tool(ui: &mut egui::Ui, turn: Turn, on: bool) -> egui::Response {
             ui.painter().line_segment([c - vec2(5.5 * way, 0.0), c + vec2(5.5 * way, 0.0)], stroke);
             ui.painter().add(egui::Shape::line(vec![c + vec2(1.0 * way, -4.5), c + vec2(5.5 * way, 0.0), c + vec2(1.0 * way, 4.5)], stroke));
         }
-        Turn::Again => {
-            // Most of a circle, with an arrowhead where it ends.
-            let at = |deg: f32| c + vec2(deg.to_radians().cos(), deg.to_radians().sin()) * 5.6;
-            ui.painter().add(egui::Shape::line((0..=20).map(|i| at(-40.0 + 290.0 * i as f32 / 20.0)).collect(), stroke));
-            let tip = at(-40.0);
-            ui.painter().add(egui::Shape::convex_polygon(vec![tip + vec2(2.4, -4.4), tip + vec2(2.4, 1.6), tip + vec2(-3.4, 1.0)], colour, Stroke::NONE));
-        }
+        Turn::Again => super::theme::refresh_icon(ui.painter(), c, colour, 0.0),
     }
     let response = if on { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     let says = match turn { Turn::Back => "Back", Turn::Forward => "Forward", Turn::Again => "Refresh" };

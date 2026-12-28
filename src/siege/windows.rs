@@ -22,7 +22,7 @@ pub struct Mouse {
 
 /// One for each of the panels, one nobody looks at for the notes, which take no mouse, and those
 /// of the editor's five windows.
-static MICE: [Mutex<Mouse>; 9] = [const { Mutex::new(Mouse { at: None, pressed: None, held: false, wheel: 0 }) }; 9];
+static MICE: [Mutex<Mouse>; 10] = [const { Mutex::new(Mouse { at: None, pressed: None, held: false, wheel: 0 }) }; 10];
 static OURS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -36,7 +36,7 @@ pub fn is_ours(window: isize) -> bool {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = ((l & 0xFFFF) as i16 as i32, (l >> 16 & 0xFFFF) as i16 as i32);
     unsafe {
-        let mouse = || lock(&MICE[(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize).min(8)]);
+        let mouse = || lock(&MICE[(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize).min(9)]);
         match msg {
             // The game stays in front, whatever is pressed here.
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
@@ -99,6 +99,11 @@ impl Panel {
     /// One that is only looked at.
     pub fn plain() -> Option<Self> {
         Self::named("PadloomSiegeNotes\0", 3)
+    }
+
+    /// The one the defuser's warning is on, which may be up beside a notification.
+    pub fn warning() -> Option<Self> {
+        Self::named("PadloomDefuser\0", 9)
     }
 
     /// One of the five the panels are arranged with.

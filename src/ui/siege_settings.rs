@@ -50,6 +50,7 @@ pub(super) struct Ui {
     /// The picture is wanted where there is no room beside the settings.
     peek: bool,
     presets: looks::Presets,
+    warning: looks::Warning,
     columns: BoardTab,
     lifted: Option<columns::Lifted>,
     layout: layout::State,
@@ -94,10 +95,11 @@ const ELSEWHERE: [(Part, &str, &str); 14] = [
 ];
 
 /// The sections as they stand together in the list.
-const TOGETHER: [&[Part]; 5] = [
+const TOGETHER: [&[Part]; 6] = [
     &[Part::General],
     &[Part::Report, Part::Detail],
     &[Part::Board, Part::Columns, Part::Live, Part::Rounds],
+    &[Part::Defuser],
     &[Part::App, Part::People, Part::Account],
     &[Part::Looks, Part::Place, Part::Keys, Part::Touch, Part::Hide, Part::Notes, Part::Speed],
 ];
@@ -114,6 +116,7 @@ fn about(part: Part) -> &'static str {
         Part::App => "The whole tracker over the game, in a window of its own.",
         Part::Live => "The page of the match you are in.",
         Part::Rounds => "The row of rounds on the scoreboard and in Live Match.",
+        Part::Defuser => "Tells you when your team's defuser lies on the ground and nobody picks it up.",
         Part::People => "How players' pages open, and the logo beside those who use Padloom.",
         Part::Account => "Your Padloom account. Everything works without one.",
         Part::Looks => "Sizes, colours and movement of everything over the game.",
@@ -261,7 +264,7 @@ impl App {
         let mut first = starter(&cfg.siege.active);
         let columns = cfg.siege.columns.clone();
         let room = ui.available_rect_before_wrap();
-        let side = if room.width() >= 860.0 { 204.0 } else { 172.0 };
+        let side = if room.width() >= 860.0 { 204.0 } else { 180.0 };
         let left = Rect::from_min_max(room.min, pos2(room.left() + side, room.bottom()));
         let right = Rect::from_min_max(pos2(left.right() + 22.0, room.top()), room.max);
         let mut list = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)).id_salt("siege-parts"));
@@ -329,6 +332,7 @@ impl App {
                 return;
             }
             Part::Looks => looks::presets(ui, &mut cfg.siege, st),
+            Part::Defuser => looks::warning(ui, &cfg.siege, st),
             Part::Place => {
                 layout::show(ui, &mut cfg.siege, first, st);
                 return;
@@ -439,47 +443,47 @@ fn sections(ui: &mut egui::Ui, c: &mut Cfg, first: &mut Cfg, st: &mut Ui) {
     let foot = 34.0;
     let room = ui.available_rect_before_wrap();
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(room.min, pos2(room.right() + 14.0, room.bottom() - foot))).layout(Layout::top_down(Align::Min)));
-    // Where it takes little, the lines move together so that all of them are in sight.
-    let gap = 4.0;
-    let high = ((inner.available_height() - TOGETHER.len() as f32 * (2.0 * gap + 1.0)) / Part::ALL.len() as f32 - 1.0).floor().clamp(22.0, 27.0);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
+    // The lines keep their room whatever the height there is: a list too long for it scrolls.
+    let list = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
+        const APART: f32 = 8.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.set_max_width(room.width());
         for (n, together) in TOGETHER.iter().copied().chain([LAST]).enumerate() {
             if n > 0 {
-                ui.add_space(gap);
+                ui.add_space(APART);
                 let r = ui.available_rect_before_wrap();
-                ui.painter().hline(r.left() + 10.0..=r.right() - 10.0, r.top(), Stroke::new(1.0_f32, line().gamma_multiply(0.7)));
-                ui.add_space(gap);
+                ui.painter().hline(r.left() + 12.0..=r.right() - 12.0, r.top(), Stroke::new(1.0_f32, line().gamma_multiply(0.7)));
+                ui.add_space(APART);
             }
             for &part in together {
-                section(ui, part, high, changed(part, c, first), st);
+                section(ui, part, changed(part, c, first), st);
             }
         }
     });
-    let under = Rect::from_min_max(pos2(room.left() + 10.0, room.bottom() - foot + 14.0), room.max);
+    edge_fades(ui, &list, pal().bg);
+    let under = Rect::from_min_max(pos2(room.left() + 12.0, room.bottom() - foot + 14.0), room.max);
     let mut under = ui.new_child(egui::UiBuilder::new().max_rect(under).layout(Layout::left_to_right(Align::Min)));
     if link(&mut under, "Reset everything") {
         st.sure = Some(Sure::All);
     }
 }
 
-fn section(ui: &mut egui::Ui, part: Part, high: f32, changed: bool, st: &mut Ui) {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::click());
+fn section(ui: &mut egui::Ui, part: Part, changed: bool, st: &mut Ui) {
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let (on, p) = (st.part == part && !st.seeking(), pal());
     if on && std::mem::replace(&mut st.in_list, Some(part)) != Some(part) || response.gained_focus() {
         ui.scroll_to_rect(r.expand(12.0), None);
     }
     if on || response.hovered() {
-        ui.painter().rect_filled(r, Rounding::same(6.0), if on { p.accent_dim } else { p.card });
+        ui.painter().rect_filled(r, Rounding::same(8.0), if on { p.accent_dim } else { p.card });
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(r.shrink(1.0), Rounding::same(6.0), Stroke::new(1.5_f32, p.accent));
+        ui.painter().rect_stroke(r.shrink(1.0), Rounding::same(8.0), Stroke::new(1.5_f32, p.accent));
     }
     let colour = if on || response.hovered() { ink() } else { muted() };
-    cut(ui, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, part_name(part).to_string(), FontId::proportional(13.5), colour, r.width() - 26.0);
+    cut(ui, pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, part_name(part).to_string(), FontId::proportional(14.0), colour, r.width() - 32.0);
     if changed {
-        dot(ui.painter(), pos2(r.right() - 9.0, r.center().y), if on { ink() } else { faint() });
+        dot(ui.painter(), pos2(r.right() - 11.0, r.center().y), if on { ink() } else { faint() });
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if changed { response.on_hover_text(tx("Something here was changed")) } else { response };
