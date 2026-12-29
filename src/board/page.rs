@@ -89,9 +89,8 @@ pub struct View<'a> {
     pub touch: &'a str,
     pub problem: Option<&'a str>,
     pub waiting: bool,
-    /// The profiles of those who are using Padloom right now, and how bright their sign is.
+    /// The profiles of those who are using Padloom right now.
     pub here: &'a [String],
-    pub beat: f32,
     /// It is a part of the application's page and not a panel of its own.
     pub within: bool,
     /// Whether a match is on, which there may be nothing of yet.
@@ -671,7 +670,7 @@ impl Hand<'_, '_> {
         let wide = self.say(how, &name, x, middle, At::Left, room - extra);
         self.hot([x - 2.0, y + 2.0, wide + 4.0, if under.is_empty() { high - 4.0 } else { high * 0.52 }], Hot::Name(key));
         if signed {
-            let [l, t, w, h] = sign::draw(&mut self.c, &cfg.presence, how.size, [x + wide, middle], v.beat);
+            let [l, t, w, h] = sign::draw(&mut self.c, &cfg.presence, how.size, [x + wide, middle]);
             self.hot([l - 2.0, t - 3.0, w + 4.0, h + 6.0], Hot::Sign(key));
         }
         if !under.is_empty() {

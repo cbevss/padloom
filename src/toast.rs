@@ -433,7 +433,8 @@ pub fn render_card(card: &Card, scale: f32) -> (i32, i32, Vec<u8>) {
             // Rounded corners and a hairline round the rim: each dot is as solid as it is
             // inside the rounded shape, and takes the rim's colour at its very edge.
             let r = px(12.0) as f32;
-            let rim = mix(HAIR, card.accent, 0.4);
+            // A yellow one is left out: only the bar on the left has that colour.
+            let rim = if card.accent == crate::tracker::GOLD { HAIR } else { mix(HAIR, card.accent, 0.4) };
             for y in 0..h {
                 for x in 0..w {
                     let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);

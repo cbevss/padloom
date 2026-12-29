@@ -481,11 +481,6 @@ fn people(l: &mut List) {
     l.on("In the damage report", "", |c| &mut c.presence.report).so(|c| c.presence.on, OFF).later();
     l.on("Tooltip of the logo", "", |c| &mut c.presence.tips).so(|c| c.presence.on && c.general.tips, "The logos or tooltips are turned off.").later();
     l.number("Size of the logo", "", |c| &mut c.presence.size, [12.0, 30.0, 1.0], "px").so(|c| c.presence.on, OFF);
-    l.on("Glow", "", |c| &mut c.presence.glow).so(|c| c.presence.on, OFF);
-    l.share("How strong it glows", "", |c| &mut c.presence.glow_by, [0.1, 1.0]).so(|c| c.presence.on && c.presence.glow, "The glow is turned off.").later();
-    l.number("How far it glows", "", |c| &mut c.presence.glow_wide, [1.0, 10.0, 0.5], "px").so(|c| c.presence.on && c.presence.glow, "The glow is turned off.").later();
-    l.on("Let the glow breathe", "", |c| &mut c.presence.breathe).so(|c| c.presence.on && c.presence.glow && c.moves(), "The glow or animations are turned off.").later();
-    l.share("How fast it breathes", "", |c| &mut c.presence.breathe_speed, [0.4, 2.0]).so(|c| c.presence.on && c.presence.glow && c.presence.breathe, "The glow doesn't breathe.").later();
     l.on("Hide the logos in streamer mode", "", |c| &mut c.presence.streamer_hide).so(|c| c.presence.on, OFF).later();
     l.on("Stop sharing in streamer mode", "", |c| &mut c.presence.streamer_stop).later();
 }
@@ -616,7 +611,6 @@ fn touch(l: &mut List) {
     l.part(Part::Touch);
     pick!(l, "The mouse reaches the panels", "At any other time it goes straight through them to the game. The application overlay always takes the mouse while it is open.", Reach, |c| c.touch.reach);
     l.number("Let go after", "Without a movement of the mouse. Zero is never.", |c| &mut c.touch.idle, [0.0, 60.0, 1.0], "s").so(|c| matches!(c.touch.reach, Reach::Free | Reach::Toggled), "It isn't switched on by a key.").later();
-    l.on("Line around a panel the mouse can reach", "", |c| &mut c.touch.marker).so(|c| c.touch.reach != Reach::Never, "The mouse never reaches the panels.");
     l.head("Pointing");
     l.on("Open details by pointing", "Off, by clicking.", |c| &mut c.touch.hover);
     l.number("Wait before they open", "", |c| &mut c.touch.hover_ms, [0.0, 600.0, 10.0], "ms").so(|c| c.touch.hover, "Details open by clicking.");

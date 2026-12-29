@@ -166,7 +166,7 @@ fn every_page_is_drawn_at_any_size_and_knows_what_the_mouse_is_on() {
         let cfg = Cfg::default();
         let pal = Pal::of(&cfg, Which::Report);
         for scale in [1.0, 1.25, 2.0] {
-            let draw = |picked, tab, list, room| page::draw(&View { cfg: &cfg, pal: &pal, rounds: &rounds, picked, tab, list, scroll: 0.0, over: None, open: None, pinned: false, room, reach: true, taken: false, key: "Alt + N", here: &[], beat: 1.0, within: false }, scale).unwrap();
+            let draw = |picked, tab, list, room| page::draw(&View { cfg: &cfg, pal: &pal, rounds: &rounds, picked, tab, list, scroll: 0.0, over: None, open: None, pinned: false, room, reach: true, taken: false, key: "Alt + N", here: &[], within: false }, scale).unwrap();
             for tab in 0..3 {
                 let p = draw(4, tab, false, 900.0);
                 assert_eq!(p.sheet.dots.len(), (p.sheet.w * p.sheet.h * 4) as usize);
@@ -188,7 +188,7 @@ fn every_page_is_drawn_at_any_size_and_knows_what_the_mouse_is_on() {
             // A round with nothing in it is drawn too.
             assert!((0..3).all(|tab| draw(8, tab, false, 900.0).sheet.h > 0));
         }
-        let none = View { cfg: &cfg, pal: &pal, rounds: &[], picked: 0, tab: 0, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 700.0, reach: true, taken: false, key: "", here: &[], beat: 1.0, within: false };
+        let none = View { cfg: &cfg, pal: &pal, rounds: &[], picked: 0, tab: 0, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 700.0, reach: true, taken: false, key: "", here: &[], within: false };
         assert!(page::draw(&none, 1.0).is_none());
     }
 }
@@ -199,7 +199,7 @@ fn a_closer_look_is_there_for_any_two_and_for_a_player() {
     let cfg = Cfg::default();
     let pal = Pal::of(&cfg, Which::Report);
     let rounds = vec![round("a", 0, true)];
-    let mut view = View { cfg: &cfg, pal: &pal, rounds: &rounds, picked: 0, tab: 1, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 900.0, reach: true, taken: false, key: "", here: &[], beat: 1.0, within: false };
+    let mut view = View { cfg: &cfg, pal: &pal, rounds: &rounds, picked: 0, tab: 1, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 900.0, reach: true, taken: false, key: "", here: &[], within: false };
     for r in rounds[0].everybodys() {
         view.open = Some(Open::Fight(r.key()));
         let near = closer::draw(&view, Open::Fight(r.key()), Default::default(), 0.0, false, 900.0, 1.0).unwrap();
@@ -227,6 +227,25 @@ fn a_closer_look_is_there_for_any_two_and_for_a_player() {
     let low = closer::draw(&view, Open::Fight(k), Default::default(), 0.0, false, 220.0, 1.0).unwrap();
     assert!(low.seen < low.all && (low.sheet.panel[3] - low.sheet.panel[1]) <= 222);
     assert!(closer::draw(&view, Open::Player(9), Default::default(), 0.0, false, 900.0, 1.0).is_none());
+}
+
+#[test]
+fn no_panel_is_outlined_for_being_reached_or_pinned() {
+    crate::lang::set(crate::lang::Lang::English);
+    let cfg = Cfg::default();
+    let pal = Pal::of(&cfg, Which::Report);
+    let rounds = vec![round("a", 0, true)];
+    let what = Open::Fight(rounds[0].fights()[0].key());
+    // The dots round the middle of a panel's upper and left edge.
+    let rim = |s: &crate::siege::kit::Sheet<Hot>| -> Vec<Vec<u8>> {
+        let ([l, t, r, b], dot) = (s.panel, |x: i32, y: i32| s.dots[((y * s.w + x) * 4) as usize..][..4].to_vec());
+        (-2..3).flat_map(|n| [dot((l + r) / 2, t + n), dot(l + n, (t + b) / 2)]).collect()
+    };
+    let drawn = [false, true].map(|on| {
+        let view = View { cfg: &cfg, pal: &pal, rounds: &rounds, picked: 0, tab: 0, list: false, scroll: 0.0, over: None, open: Some(what), pinned: on, room: 900.0, reach: on, taken: false, key: "", here: &[], within: false };
+        [rim(&page::draw(&view, 1.0).unwrap().sheet), rim(&closer::draw(&view, what, Default::default(), 0.0, false, 900.0, 1.0).unwrap().sheet)]
+    });
+    assert_eq!(drawn[0], drawn[1]);
 }
 
 #[test]

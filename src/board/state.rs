@@ -527,7 +527,7 @@ impl State {
     pub fn draw(&mut self, cfg: &Arc<Cfg>, w: &Where, reach: bool, step: f32, now: Instant, moves: bool) -> Step {
         let mut done = Step::default();
         let Some((_, pal)) = self.pal.clone() else { return done };
-        let (people, beat) = (if self.sample { Arc::new(sample::here()) } else { here::now() }, here::beat(&cfg.presence, now, moves));
+        let people = if self.sample { Arc::new(sample::here()) } else { here::now() };
         let label = |k: &Option<crate::scripts::Hotkey>| k.as_ref().map(|k| k.label()).unwrap_or_default();
         let (key, touch) = (label(&cfg.keys.board), label(&cfg.keys.mouse));
         let problem = known::problem();
@@ -553,7 +553,6 @@ impl State {
             problem: problem.as_deref(),
             waiting: known::busy(),
             here: &people,
-            beat,
             within: self.within,
             playing: self.on,
             room: None,
@@ -569,7 +568,7 @@ impl State {
             self.scale(cfg, w, &page::plan(&view))
         };
         let plan = page::plan(&view);
-        let common = format!("{:?} {:?} {:p} {} {playlist:?} {:?} {scale} {:?} {beat:.2} {:?} {:?} {}", self.of, (sheet.is_some(), self.on), Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
+        let common = format!("{:?} {:?} {:p} {} {playlist:?} {:?} {scale} {:?} {:?} {:?} {}", self.of, (sheet.is_some(), self.on), Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
         let same = format!("{common} {} {:?} {:?} {:?} {reach} {} {key} {touch} {problem:?} {}", self.list, view.sort, view.over, self.open, view.taken, view.waiting);
         if self.main_of.as_ref() != Some(&same) {
             (self.main, self.main_of, done.new) = (Some(page::draw(&view, scale)), Some(same), true);

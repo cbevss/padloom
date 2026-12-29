@@ -152,9 +152,6 @@ pub fn draw(v: &View, what: Open, over: Over, scroll: f32, back: bool, room: f32
     let panel = [edge, edge, wide, top + seen];
     pal.ground(&mut p.c, panel, pal.beside);
     p.hot(panel, Hot::Panel);
-    if v.pinned {
-        p.c.frame(panel, pal.round, 1.0, pal.accent, 0.8);
-    }
     let page = [edge, edge + top, wide, seen];
     let mut near = Scroll { at: scroll };
     near.fit(all, seen);

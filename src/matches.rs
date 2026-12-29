@@ -81,7 +81,8 @@ pub fn sync(config: &Config) {
     // The page of the match in the application overlay needs both, whatever else is shown.
     let (s, live) = (&config.siege, config.siege.app.on && config.siege.live.on);
     crate::fights::set(s.general.on && (s.report.on || live && s.live.report));
-    crate::board::set(s.general.on && (s.board.on || live));
+    // So do the logos of those who use Padloom, which are asked for by the match's players.
+    crate::board::set(s.general.on && (s.board.on || live) || crate::siege::presence::wants(s));
     crate::siege::defuser::set(s.general.on && s.defuser.on);
     if config.match_card.on && config.match_card.boards {
         crate::scoreboard::start();

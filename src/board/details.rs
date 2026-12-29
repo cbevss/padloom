@@ -148,7 +148,7 @@ pub fn draw(v: &View, key: u64, pinned: bool, scale: f32) -> Option<Drawn<Hot>> 
     let wide = k.say(strong(18.0, text), &name, x, 28.0, At::Left, 330.0);
     let mut after = x + wide;
     if signed {
-        let [l, t, w, h] = sign::draw(&mut k.c, &cfg.presence, 18.0, [after, 28.0], v.beat);
+        let [l, t, w, h] = sign::draw(&mut k.c, &cfg.presence, 18.0, [after, 28.0]);
         k.hot([l - 2.0, t - 3.0, w + 4.0, h + 6.0], Hot::Sign(key));
         after += sign::wide(&cfg.presence, 18.0);
     }

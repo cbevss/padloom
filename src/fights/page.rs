@@ -81,9 +81,8 @@ pub struct View<'a> {
     pub taken: bool,
     /// The key that brings it up.
     pub key: &'a str,
-    /// The profiles of those who are using Padloom right now, and how bright their sign is.
+    /// The profiles of those who are using Padloom right now.
     pub here: &'a [String],
-    pub beat: f32,
     /// On a page, where there is nothing to hide it from.
     pub within: bool,
 }
@@ -127,7 +126,7 @@ impl<'a> View<'a> {
                 (wide, x + wide)
             }
         };
-        let place = sign::draw(c, &self.cfg.presence, how.size, [from, y - how.size * 0.34], self.beat);
+        let place = sign::draw(c, &self.cfg.presence, how.size, [from, y - how.size * 0.34]);
         (wide + extra, Some(place))
     }
 }
@@ -252,9 +251,6 @@ pub fn draw(v: &View, scale: f32) -> Option<Drawn> {
     let panel = [edge, edge, wide, high];
     pal.ground(&mut p.c, panel, pal.back);
     p.hot(panel, Hot::Panel);
-    if v.reach && cfg.touch.marker {
-        p.c.frame(panel, pal.round, 1.0, pal.accent, 0.55);
-    }
     p.top(edge);
     let page = [edge, edge + top, wide, seen];
     p.part = Some(page);

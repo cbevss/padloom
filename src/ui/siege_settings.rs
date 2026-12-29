@@ -415,13 +415,16 @@ impl App {
 /// Under the settings of the logos: whether yours is seen right now, and the way back to how
 /// they looked.
 fn presence(ui: &mut egui::Ui, c: &mut Cfg, first: &Cfg) {
-    if let Some((says, bad)) = crate::siege::presence::says() {
+    crate::claims::freshen(ui.ctx());
+    let held = crate::claims::look();
+    let lacks = || crate::siege::presence::lacks(c.presence.share, crate::account::look().account.is_some(), held.known.then_some(!held.claims.is_empty()));
+    // How it goes in the match being played, or what is missing before there is one.
+    if let Some((says, bad)) = crate::siege::presence::says().or_else(|| lacks().map(|l| (l, true))) {
         note(ui, says, if bad { gold() } else { win() });
         ui.add_space(4.0);
     }
-    let look = |p: &crate::siege::cfg::Presence| (p.size, p.glow, p.glow_by, p.glow_wide, p.breathe, p.breathe_speed);
-    if look(&c.presence) != look(&first.presence) && link(ui, "Reset how the logo looks") {
-        (c.presence.size, c.presence.glow, c.presence.glow_by, c.presence.glow_wide, c.presence.breathe, c.presence.breathe_speed) = look(&first.presence);
+    if c.presence.size != first.presence.size && link(ui, "Reset how the logo looks") {
+        c.presence.size = first.presence.size;
     }
 }
 

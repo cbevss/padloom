@@ -184,7 +184,7 @@ fn parts(pose: Pose, cfg: &Cfg, scale: f32, room: f32, tall: f32) -> Option<Scen
         Pose::Round => 2,
         _ => 0,
     };
-    let view = View { cfg, pal: &pal, rounds: &rounds, picked: rounds.len() - 1, tab, list: false, scroll: 0.0, over: None, open, pinned: false, room, reach: false, taken: false, key: &key, here: &here, beat: 1.0, within: false };
+    let view = View { cfg, pal: &pal, rounds: &rounds, picked: rounds.len() - 1, tab, list: false, scroll: 0.0, over: None, open, pinned: false, room, reach: false, taken: false, key: &key, here: &here, within: false };
     let main = page::draw(&view, scale)?.sheet;
     let row = open.and_then(|o| main.hots.iter().find(|h| h.1.opens().is_some_and(|other| crate::fights::matches(other, o)))).map_or(main.panel[1], |h| h.0[1]) - main.panel[1];
     let near_scale = scale * cfg.detail.scale;

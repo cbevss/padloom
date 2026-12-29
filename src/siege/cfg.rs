@@ -515,12 +515,7 @@ group!(
         live: bool = true,
         report: bool = true,
         tips: bool = true,
-        glow: bool = true,
-        glow_by: f32 = 0.85,
-        glow_wide: f32 = 5.0,
         size: f32 = 20.0,
-        breathe: bool = false,
-        breathe_speed: f32 = 1.0,
         streamer_hide: bool = true,
         streamer_stop: bool = true,
     }
@@ -736,7 +731,6 @@ group!(
     Touch {
         reach: Reach = Reach::Free,
         idle: f32 = 0.0,
-        marker: bool = true,
         hover: bool = true,
         hover_ms: f32 = 120.0,
         gone_ms: f32 = 200.0,
@@ -1145,7 +1139,7 @@ mod tests {
         assert_eq!((c.report.at_end, c.report.after_death, c.report.timer, c.report.hides, c.report.view), (true, false, false, Hides::Prep, View::Fights));
         assert_eq!((c.board.tab, c.board.remember_tab, c.board.at_end, c.app.page, c.app.live_first, c.app.dim), (BoardTab::Career, true, false, Page::Home, true, false));
         assert_eq!((c.touch.hover_ms, c.touch.gone_ms, c.looks.report.back, c.looks.report.scale), (120.0, 200.0, 0.95, 1.0));
-        assert_eq!((c.presence.on, c.presence.share, c.presence.size, c.presence.breathe, c.hide.streamer), (true, Share::Ask, 20.0, false, false));
+        assert_eq!((c.presence.on, c.presence.share, c.presence.size, c.hide.streamer), (true, Share::Ask, 20.0, false));
         // The supplied scoreboard's columns add up to the room it has for them.
         let wide = |l: &[Column]| l.iter().filter(|c| c.on).map(|c| c.wide).sum::<f32>();
         assert_eq!((wide(&c.columns.career), wide(&c.columns.play)), (1054.0, 1054.0));
@@ -1157,9 +1151,11 @@ mod tests {
 
     #[test]
     fn one_bad_value_costs_only_itself() {
-        let c = read(&json!({"report": {"stay": "soon", "delay": 3.0, "hides": "Never"}, "board": {"tab": "Play", "ping_high": 1e9}, "looks": 5, "touch": {"hover_ms": 90.0}, "nonsense": {"a": 1}}));
+        let c = read(&json!({"report": {"stay": "soon", "delay": 3.0, "hides": "Never"}, "board": {"tab": "Play", "ping_high": 1e9}, "looks": 5, "touch": {"hover_ms": 90.0}, "presence": {"glow": true, "glow_by": 0.5, "size": 24.0}, "nonsense": {"a": 1}}));
         assert_eq!((c.report.stay, c.report.delay, c.report.hides, c.board.tab, c.touch.hover_ms), (20.0, 3.0, Hides::Never, BoardTab::Play, 90.0));
         assert_eq!((c.looks, c.board.ping_high < 1e4), (Looks::default(), true));
+        // What there no longer is, like the glow the logos had, is passed over.
+        assert_eq!(c.presence, Presence { size: 24.0, ..Default::default() });
         for nothing in [json!(null), json!([]), json!("x"), json!({})] {
             assert_eq!(read(&nothing), Cfg::default());
         }

@@ -32,14 +32,18 @@ struct Room {
 /// What is to be told now. Nothing while there is no match, nobody is signed in, every overlay
 /// is off, or neither seeing others nor being seen is wanted.
 fn room(c: &Cfg, signed_in: bool, playing: bool, lobby: impl FnOnce() -> Option<(String, Option<String>, Vec<String>)>) -> Option<Room> {
-    let used = c.general.on && (c.report.on || c.board.on || c.app.on);
-    if !used || !signed_in || !playing || !(c.presence.on || shares(c)) {
+    if !wants(c) || !signed_in || !playing {
         return None;
     }
     let (id, own, mut all) = lobby()?;
     all.truncate(10);
     let share = shares(c) && own.as_ref().is_some_and(|o| all.contains(o));
     (c.presence.on || share).then_some(Room { id, own, all, share })
+}
+
+/// Whether the players of a match have to be known for this, whichever of the panels is on.
+pub fn wants(c: &Cfg) -> bool {
+    c.general.on && (c.report.on || c.board.on || c.app.on) && (c.presence.on || shares(c))
 }
 
 fn shares(c: &Cfg) -> bool {
@@ -112,6 +116,18 @@ pub fn says() -> Option<(&'static str, bool)> {
         SHOWN => Some((tr("Players in your match who use Padloom see its logo beside your name now."), false)),
         UNCLAIMED => Some((tr("You aren't shown: the profile you play with isn't one you have claimed."), true)),
         STALE => Some((tr("You aren't shown: your profile has to be verified again."), true)),
+        _ => None,
+    }
+}
+
+/// What somebody still has to do before anyone can see that they use Padloom. `claimed` is None
+/// while that isn't known.
+pub fn lacks(share: Share, signed_in: bool, claimed: Option<bool>) -> Option<&'static str> {
+    match (share, signed_in, claimed) {
+        (Share::No, ..) => None,
+        (_, false, _) => Some(tr("You aren't shown: sign in to Padloom and claim the profile you play with.")),
+        (_, _, Some(false)) => Some(tr("You aren't shown: claim the profile you play with first.")),
+        (Share::Ask, _, Some(true)) => Some(tr("You aren't shown until you pick Yes.")),
         _ => None,
     }
 }
@@ -235,6 +251,37 @@ mod tests {
         assert_eq!(room(&off, true, true, lobby), None);
         off.presence.share = Share::Yes;
         assert!(room(&off, true, true, lobby).unwrap().share);
+    }
+
+    #[test]
+    fn any_one_panel_is_enough_to_know_the_match_for() {
+        for (report, board, app) in [(true, false, false), (false, true, false), (false, false, true)] {
+            let mut c = Cfg::default();
+            (c.report.on, c.board.on, c.app.on) = (report, board, app);
+            assert!(wants(&c));
+            c.presence.on = false;
+            assert!(!wants(&c), "nobody is shown, and one isn't either");
+            c.presence.share = Share::Yes;
+            assert!(wants(&c));
+        }
+        let mut c = shared();
+        (c.report.on, c.board.on, c.app.on) = (false, false, false);
+        assert!(!wants(&c));
+    }
+
+    #[test]
+    fn it_says_what_is_missing_before_one_is_shown() {
+        crate::lang::set(crate::lang::Lang::English);
+        let says = |share, signed_in, claimed| lacks(share, signed_in, claimed).unwrap_or_default();
+        for share in [Share::Ask, Share::Yes] {
+            assert!(says(share, false, None).contains("sign in to Padloom"));
+            assert!(says(share, true, Some(false)).contains("claim the profile"));
+            assert_eq!(says(share, true, None), "", "it isn't known yet");
+        }
+        assert!(says(Share::Ask, true, Some(true)).contains("pick Yes"));
+        assert_eq!(says(Share::Yes, true, Some(true)), "");
+        // Who doesn't want to be shown has nothing to do.
+        assert_eq!((says(Share::No, false, None), says(Share::No, true, Some(false))), ("", ""));
     }
 
     #[test]
