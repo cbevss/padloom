@@ -402,7 +402,7 @@ impl State {
             Ask::Latest => s.pick(s.rounds.len().saturating_sub(1)),
             Ask::Pin => {
                 // What is open, or else the last fight there was.
-                let last = || self.rounds.get(s.picked).and_then(|r| r.fights().last().map(|f| Open::Fight(f.key())));
+                let last = || self.rounds.get(s.picked).and_then(|r| r.fights().iter().max_by_key(|f| f.to).map(|f| Open::Fight(f.key())));
                 if let Some(o) = self.hover.open().map(|o| o.what).or_else(last).filter(|_| cfg.detail.expand) {
                     self.open(o, true, now);
                 }

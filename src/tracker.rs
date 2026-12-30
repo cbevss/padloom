@@ -490,6 +490,10 @@ const NEXT_ROUND: [Duration; 2] = [Duration::from_secs(61), Duration::from_secs(
 /// The game saves a round this long after it ended.
 const SAVED_AFTER: Duration = Duration::from_millis(10_500);
 
+/// How long after its last round a match has been left, nearly always: its last screens take half
+/// a minute, and some look around a little longer. Only where nothing says when that was.
+const LEFT_BY: Duration = Duration::from_secs(45);
+
 /// How much longer the time between two rounds lasts, that long after the game saved the first.
 fn between(round: &crate::replay::Round, ago: Duration) -> Duration {
     let quick = round.kind == 1 || round.last();
@@ -509,6 +513,8 @@ fn follow_replays() {
     let mut met = false;
     // Until when it is certain that no round is on, going by the last one saved.
     let mut quiet: Option<Instant> = None;
+    // Until when the player may still be in a match that is over.
+    let mut stays: Option<Instant> = None;
     let mut pace = crate::siege::pace::Pace::default();
     // Whether a match is over and none has begun since, and which that was: all of its rounds
     // were looked up.
@@ -524,6 +530,13 @@ fn follow_replays() {
             use crate::siege::show::{Phase, phase, set_phase};
             if phase() != Phase::Over {
                 set_phase(Phase::Prep);
+            }
+        }
+        if stays.is_some_and(|t| t <= Instant::now()) {
+            stays = None;
+            use crate::siege::show::{Phase, left, phase};
+            if !crate::hitlog::live() && phase() == Phase::Over {
+                left();
             }
         }
         if player.is_none() && !report && !board {
@@ -573,6 +586,7 @@ fn follow_replays() {
                 if !crate::hitlog::live() && quiet.is_none() {
                     set_phase(if round.last() { Phase::Over } else { Phase::Between });
                     quiet = Some(Instant::now() + left);
+                    stays = round.last().then(|| Instant::now() + LEFT_BY.saturating_sub(SAVED_AFTER + *ago));
                 }
                 crate::fights::put(round.damage.clone());
             }

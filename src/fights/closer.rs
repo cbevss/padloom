@@ -31,6 +31,8 @@ const TILES: f32 = 48.5;
 const CHART: f32 = 44.0;
 const TALL: f32 = 90.0;
 const BESIDE: f32 = 52.0;
+/// Two who let go of one another for so long: the chart only hints at the time between.
+const APART: i64 = 20_000;
 
 const fn small(colour: Colour) -> Set {
     set(Face::Strong, LABEL, colour).apart(0.3)
@@ -395,7 +397,6 @@ impl Panel<'_> {
         } else {
             0.0
         };
-        let times = if f.of > 1 { crate::tf!("Fight {} of {}", f.n + 1, f.of) } else { String::new() };
         if mine {
             let them = if r.players[f.a].you { f.b } else { f.a };
             let side = if them == f.b { &f.into } else { &f.out };
@@ -404,9 +405,7 @@ impl Panel<'_> {
             self.x -= lead;
             let right = x + self.wide - PAD;
             let room = self.wide - 2.0 * PAD - lead - used - 10.0;
-            let two = !times.is_empty();
-            self.c.words(set(Face::Strong, 13.0, verdict.1), &verdict.0, right, y + if two { 28.0 } else { 33.0 }, At::Right, room);
-            self.c.words(set(Face::Plain, 11.0, p.faint), &times, right, y + 43.0, At::Right, room);
+            self.c.words(set(Face::Strong, 13.0, verdict.1), &verdict.0, right, y + 33.0, At::Right, room);
         } else {
             let half = (self.wide - 2.0 * PAD - 26.0) / 2.0;
             for (who, side, left) in [(f.a, &f.out, true), (f.b, &f.into, false)] {
@@ -521,17 +520,32 @@ impl Panel<'_> {
         self.c.words(small(p.soft), &up(tr("Health")), (left + right) / 2.0, y + 21.0, At::Middle, 64.0);
 
         let (top, high) = (y + 37.0, CHART * d.graph_high);
-        let long = (last.when - first.when) as f32;
-        let lead = (long * 0.16).max(60.0);
+        // Drawn at its full length, a long time apart would leave a speck of what came before it
+        // and one of what came after.
+        let apart: Vec<[f32; 2]> = hits.windows(2).filter(|w| w[1].when - w[0].when > APART).map(|w| [w[0].when as f32, w[1].when as f32]).collect();
+        let span = (last.when - first.when) as f32;
+        let busy = span - apart.iter().map(|a| a[1] - a[0]).sum::<f32>();
+        let short = (busy * 0.3 / apart.len().max(1) as f32).max(1000.0);
+        let cut = |when: f32| when - apart.iter().map(|[a, b]| (b - a - short).max(0.0) * ((when - a) / (b - a)).clamp(0.0, 1.0)).sum::<f32>();
+        let lead = ((cut(last.when as f32) - cut(first.when as f32)) * 0.16).max(60.0);
         let (from, to) = (first.when as f32 - lead, last.when as f32 + lead);
         // As high as anybody of the two ever stood, and no lower than a whole one's hundred.
         let whole = r.hits.iter().filter(|h| h.of == f.a || h.of == f.b).map(Hit::before).chain(both.iter().filter_map(|b| health_at(r, b.0, first.when - 1))).max().unwrap_or(100).max(100) as f32;
         let plot = right - left - 20.0;
-        let place = |when: f32, health: f32| [left + (when - from) / (to - from) * plot, top + high - health / whole * high];
+        let place = |when: f32, health: f32| [left + (cut(when) - cut(from)) / (cut(to) - cut(from)) * plot, top + high - health / whole * high];
         for mark in [100.0f32, 50.0, 0.0] {
             let at = place(from, mark)[1];
             self.c.hair(left, at - 0.5, plot, p.hair);
             self.c.words(set(Face::Plain, 9.0, p.faint), &format!("{mark:.0}"), right, at + 3.2, At::Right, 20.0);
+        }
+        // A stroke across the ground line, twice, says that time was left out there.
+        let left_out: Vec<(f32, i64)> = apart.iter().map(|[a, b]| (place((a + b) / 2.0, 0.0)[0], (b - a) as i64)).collect();
+        for (at, _) in &left_out {
+            let floor = place(from, 0.0)[1];
+            self.c.rect([at - 3.5, floor - 1.5, 7.0, 3.0], 0.0, p.panel);
+            for dx in [-3.0, 3.0] {
+                self.c.stroke(&[[at + dx - 1.8, floor + 4.0], [at + dx + 1.8, floor - 4.0]], 1.2, p.faint);
+            }
         }
         // The dots, as they are drawn over the lines at the end.
         struct Mark {
@@ -554,6 +568,10 @@ impl Panel<'_> {
                 line.extend([shift(place(at, health), health), place(at, s.from as f32), place(at, s.to as f32)]);
                 health = s.to as f32;
                 let Some(n) = s.hit else { continue };
+                // What others did to them meanwhile is no part of this: only their health tells.
+                if apart.iter().any(|[a, b]| at > *a && at < *b) {
+                    continue;
+                }
                 let down = r.downs.iter().any(|w| w.of == Some(who) && (w.when - s.when).abs() <= 400) && s.to > 0;
                 let state = if s.to == 0 { 2 } else { down as u8 };
                 let spot = place(at, health);
@@ -629,6 +647,10 @@ impl Panel<'_> {
             if last.when > first.when {
                 let said = if r.exact { format!("+{}", kit::span(last.when - first.when)) } else { last.clock.map(kit::clock).unwrap_or_default() };
                 self.c.words(ticks, &said, right, base, At::Right, 60.0);
+            }
+            // How long they were apart, where nothing else stands.
+            for (at, long) in left_out.iter().filter(|l| shown.is_none() && l.0 - left > 56.0 && right - l.0 > 72.0) {
+                self.c.words(Set { colour: p.faint, ..ticks }, &kit::span(*long), *at, base, At::Middle, 40.0);
             }
         }
         if let Some(h) = shown {
@@ -1081,5 +1103,5 @@ fn ended(r: &Report, h: &Hit) -> Option<String> {
 
 /// The key of a fight as it is listed, whichever of the two it is told of.
 pub fn same(a: Key, b: Key) -> bool {
-    a == b || (a.a, a.b, a.n) == (b.b, b.a, b.n)
+    a == b || (a.a, a.b) == (b.b, b.a)
 }

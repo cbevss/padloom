@@ -173,7 +173,7 @@ pub fn listed(v: &View, r: &Report) -> Vec<Fight> {
 fn order(by: Sort, all: &mut [Fight]) {
     match by {
         Sort::Order => {}
-        Sort::Newest => all.reverse(),
+        Sort::Newest => all.sort_by_key(|f| std::cmp::Reverse(f.to)),
         Sort::Most => all.sort_by_key(|f| std::cmp::Reverse(f.out.lost + f.into.lost)),
     }
 }
@@ -204,7 +204,7 @@ pub fn first_open(cfg: &Cfg, r: &Report) -> Option<Open> {
     let all = r.fights();
     let f = match cfg.report.opens {
         Opens::Nothing => None,
-        Opens::Newest => all.last(),
+        Opens::Newest => all.iter().max_by_key(|f| f.to),
         Opens::Fatal => all.iter().find(|f| f.into.killed),
     };
     f.filter(|_| cfg.detail.expand).map(|f| Open::Fight(f.key()))
@@ -484,7 +484,7 @@ impl Page<'_> {
         let hot = Hot::Fight(f.key());
         let (d, mate) = (&c.detail, !r.foes(f.a, f.b));
         let bodies = d.bodies && !d.compact && r.zones();
-        let lit = self.lit(hot) && f.of > 0;
+        let lit = self.lit(hot) && f.met;
         if lit {
             self.c.tint([x, y, self.wide, high], 0.0, kit::mix(p.panel, p.lit, 0.62 * c.looks.hover.min(1.6)), 1.0);
         }
@@ -542,7 +542,7 @@ impl Page<'_> {
         let main = if f.out.lost > 0 || f.into.lost == 0 { &f.out } else { &f.into };
         let whose = if f.out.lost > 0 || f.into.lost == 0 { f.a } else { f.b };
         let with = if main.with.is_empty() && main.headshot { tr("Headshot").to_string() } else { main.with.clone() };
-        let with = if with.is_empty() && f.of == 0 { tr("Without a hit").to_string() } else { with };
+        let with = if with.is_empty() && !f.met { tr("Without a hit").to_string() } else { with };
         let one = d.compact || with.is_empty() || !(d.gun_names || d.gun_icons);
         let (_, sign) = self.v.named(&mut self.c, r, f.b, set(Face::Strong, 13.0, p.text), from, mid + if one { 4.5 } else { -3.0 }, At::Left, room);
         if !one {
@@ -557,7 +557,7 @@ impl Page<'_> {
             }
         }
         let _ = whose;
-        if f.of > 0 && d.expand {
+        if f.met && d.expand {
             self.hot([x, y, self.wide, high], hot);
         }
         if let Some(at) = sign {
@@ -816,7 +816,7 @@ impl Page<'_> {
             let yours = r.players[by].you || r.players[of].you;
             let d = &self.v.cfg.detail;
             // The fight this was part of.
-            let k = r.between(by, of).into_iter().find(|f| m.when >= f.from - 200 && m.when <= f.to + 1000)?;
+            let k = r.between(by, of).filter(|f| m.when >= f.from - 200 && m.when <= f.to + 1000)?;
             (d.expand && (yours || d.lobby && d.lobby_fights)).then_some(Hot::Fight(k.key()))
         });
         let row = [x + 6.0, y, self.wide - 12.0, line - p.gap.min(4.0)];

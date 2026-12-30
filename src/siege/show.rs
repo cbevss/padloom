@@ -56,6 +56,8 @@ struct Report {
     card: Option<Instant>,
     held: bool,
     pinned: bool,
+    /// The player is out of the match it is about. Then it comes up for nobody but them.
+    left: bool,
 }
 
 #[derive(Default)]
@@ -227,14 +229,16 @@ impl Show {
         self.dropped = at;
     }
 
-    /// A round is over and its report is there, or a better one of the same round. Says whether
-    /// it comes up for it: once for every round.
-    pub fn round_over(&mut self, c: &Cfg, round: Round, now: Instant) -> bool {
+    /// A round is over and its report is there, or a better one of the same round. `last` says
+    /// that it decided the match, where that is known. Says whether the report comes up for it:
+    /// once for every round.
+    pub fn round_over(&mut self, c: &Cfg, round: Round, last: bool, now: Instant) -> bool {
         if self.report.last.as_ref() == Some(&round) {
             return false;
         }
         self.report.last = Some(round);
-        if c.report.at_end && c.report.on && (self.phase != Phase::Over || c.report.after_match) {
+        let last = last || self.phase == Phase::Over;
+        if c.report.at_end && c.report.on && !self.report.left && (!last || c.report.after_match) {
             self.open_report(c, now, false);
             return true;
         }
@@ -261,6 +265,14 @@ impl Show {
         }
     }
 
+    /// The player is out of a match that is over: in the menus, or looking for another. Its report
+    /// goes, even one that was still to come up. To be told over and over.
+    pub fn left(&mut self, c: &Cfg) {
+        if !std::mem::replace(&mut self.report.left, true) && c.report.hides != Hides::Never {
+            (self.report.open, self.report.pinned) = (None, false);
+        }
+    }
+
     fn board_for_a_while(&mut self, c: &Cfg, wanted: bool, now: Instant) {
         if wanted && c.board.on {
             self.board.until = Some(now + Duration::from_secs_f32(c.board.stay));
@@ -273,6 +285,7 @@ impl Show {
         }
         self.phase = phase;
         (self.since, self.dropped) = (Some(now), None);
+        self.report.left &= matches!(phase, Phase::Over | Phase::Nothing);
         let gone = match c.report.hides {
             Hides::Picks => matches!(phase, Phase::Picks | Phase::Prep | Phase::Action),
             Hides::Prep => matches!(phase, Phase::Prep | Phase::Action),
@@ -318,6 +331,7 @@ impl Show {
     pub fn new_match(&mut self) {
         (self.report.last, self.report.shut, self.report.open, self.dead) = (None, None, None, false);
         (self.report.pinned, self.board.pinned, self.dropped) = (false, false, None);
+        self.report.left = false;
     }
 
     /// The game is gone.
@@ -576,7 +590,14 @@ pub fn game_over() {
 /// A round is over: its report comes up, once. Told again of the same round it does nothing.
 pub fn round_over(id: &str, number: u32) -> bool {
     let c = super::now();
-    with(|s| s.round_over(&c, (id.to_string(), number), Instant::now()))
+    let last = crate::board::settled().is_some_and(|t| t.id == id);
+    with(|s| s.round_over(&c, (id.to_string(), number), last, Instant::now()))
+}
+
+/// The player has left a match that is over.
+pub fn left() {
+    let c = super::now();
+    with(|s| s.left(&c));
 }
 
 /// The card after a match comes up, for so long.
@@ -822,7 +843,7 @@ mod tests {
         }
         fn ends(&mut self, n: u32) -> bool {
             self.phase(Phase::Between);
-            self.s.round_over(&self.c, ("a".into(), n), self.now)
+            self.s.round_over(&self.c, ("a".into(), n), false, self.now)
         }
         fn tab(&mut self, down: bool) {
             self.s.board_key(&self.c, down, self.now);
@@ -1188,6 +1209,74 @@ mod tests {
         assert!(!g.up().report);
         // Asked for by its key it comes at once.
         g.s.card(g.now + Duration::from_secs(15));
+        g.alt_n();
+        assert!(g.up().report);
+    }
+
+    #[test]
+    fn the_last_rounds_report_stays_until_the_player_leaves_the_match() {
+        for hides in [Hides::Prep, Hides::Picks, Hides::Action] {
+            let mut g = Game::new();
+            g.c.report.hides = hides;
+            g.phase(Phase::Action);
+            assert!(g.ends(6) && g.up().report);
+            // The match is over and its last screens are up, for as long as they are.
+            g.phase(Phase::Over);
+            g.later(60.0);
+            assert!(g.up().report);
+            g.s.left(&g.c);
+            assert!(!g.up().report);
+            // Nothing brings it back but the player, and then it stays, whatever is heard again.
+            assert!(!g.ends(6) && !g.up().report);
+            g.phase(Phase::Over);
+            g.s.left(&g.c);
+            g.alt_n();
+            g.s.left(&g.c);
+            assert!(g.up().report);
+            // Another match takes that away too, and has reports of its own.
+            g.s.new_match();
+            assert!(!g.up().report);
+            g.phase(Phase::Action);
+            assert!(g.ends(0) && g.up().report);
+        }
+    }
+
+    #[test]
+    fn leaving_before_the_report_was_up_leaves_it_out() {
+        // The card is still there as the player goes.
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        g.s.card(g.now + Duration::from_secs(15));
+        assert!(g.ends(6));
+        g.later(8.0);
+        g.phase(Phase::Over);
+        g.s.left(&g.c);
+        g.later(10.0);
+        assert!(!g.up().report);
+        // Or the round is only heard of once they have gone.
+        let mut g = Game::new();
+        g.phase(Phase::Over);
+        g.s.left(&g.c);
+        assert!(!g.s.round_over(&g.c, ("a".into(), 6), true, g.now) && !g.up().report);
+        // One that is to go by hand alone does.
+        let mut g = Game::new();
+        g.c.report.hides = Hides::Never;
+        g.ends(6);
+        g.phase(Phase::Over);
+        g.s.left(&g.c);
+        assert!(g.up().report);
+    }
+
+    #[test]
+    fn the_last_round_can_go_without_a_report() {
+        let mut g = Game::new();
+        g.c.report.after_match = false;
+        g.phase(Phase::Action);
+        assert!(g.ends(5) && g.up().report);
+        g.phase(Phase::Action);
+        g.phase(Phase::Between);
+        // It is known at once that this one decided the match.
+        assert!(!g.s.round_over(&g.c, ("a".into(), 6), true, g.now) && !g.up().report);
         g.alt_n();
         assert!(g.up().report);
     }

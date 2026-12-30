@@ -224,7 +224,7 @@ pub fn has(id: &str, player: &str) -> (bool, bool) {
         for r in s.rounds.iter().filter(|r| r.id == id) {
             if let Some(who) = r.players.iter().position(|p| !player.is_empty() && p.id.eq_ignore_ascii_case(player)) {
                 has.0 = true;
-                has.1 |= r.me().is_some_and(|me| me != who && !r.between(me, who).is_empty());
+                has.1 |= r.me().is_some_and(|me| me != who && r.between(me, who).is_some());
             }
         }
         has
@@ -252,7 +252,7 @@ pub fn look_at_player(id: &str, player: &str, with_you: bool) -> bool {
 fn found(rounds: &[Report], player: &str, with_you: bool) -> Option<(usize, usize, Open)> {
     rounds.iter().enumerate().rev().find_map(|(n, r)| {
         let who = r.players.iter().position(|p| p.id.eq_ignore_ascii_case(player))?;
-        let fight = r.me().and_then(|me| r.between(me, who).last().map(|f| Open::Fight(f.key())));
+        let fight = r.me().and_then(|me| r.between(me, who).map(|f| Open::Fight(f.key())));
         if with_you { Some((n, 0, fight?)) } else { Some((n, 1, Open::Player(who))) }
     })
 }

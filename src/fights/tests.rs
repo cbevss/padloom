@@ -43,12 +43,45 @@ fn a_rounds_fights_are_worked_out_from_its_hits() {
 fn a_fight_reads_the_same_from_both_ends_and_is_never_yours_when_it_isnt() {
     let r = round("a", 0, true);
     // Birch and Pawn2: neither is the player.
-    let f = r.between(1, 3).remove(0);
-    let back = r.between(3, 1).remove(0);
+    let f = r.between(1, 3).unwrap();
+    let back = r.between(3, 1).unwrap();
     assert_eq!((f.out.lost, f.into.lost, back.out.lost, back.into.lost), (65, 0, 0, 65));
     assert_eq!(r.fight(f.key()).unwrap().out.hits, f.out.hits);
-    assert!(closer::same(f.key(), back.key()) && !closer::same(f.key(), r.between(0, 3)[0].key()));
+    assert!(closer::same(f.key(), back.key()) && !closer::same(f.key(), r.between(0, 3).unwrap().key()));
     assert!(f.hits(&r).iter().all(|h| (h.by, h.of) == (Some(1), 3)));
+}
+
+#[test]
+fn however_often_two_meet_it_is_one_fight() {
+    crate::lang::set(crate::lang::Lang::English);
+    let mut r = round("a", 0, true);
+    // Pawn2 again, a minute and a half after the first time, and once more: this time it is over.
+    let one = r.hits[0].clone();
+    let again = |by, of, lost, left, when: i64| Hit { by: Some(by), of, lost, left, when, ..one.clone() };
+    r.hits.retain(|h| (h.by, h.of) != (Some(1), 3));
+    let more = [again(3, 0, 20, 50, 110_000), again(0, 3, 15, 50, 110_400), again(0, 3, 50, 0, 150_000)];
+    r.hits.extend(more);
+    r.kills[1] = Kill { by: Some(0), of: 3, when: 150_000, ..Default::default() };
+    let names = |all: Vec<Fight>| all.iter().map(|f| (f.a, f.b)).collect::<Vec<_>>();
+    assert_eq!(names(r.fights()), [(0, 3), (0, 2), (0, 1)]);
+    let mut lobby = names(r.everybodys());
+    lobby.sort();
+    assert_eq!(lobby, [(0, 1), (0, 2), (0, 3)]);
+    // All of it is in the one, and it is the most recent, though it began first.
+    let f = r.between(0, 3).unwrap();
+    assert_eq!((f.out.lost, f.into.lost, f.out.killed, f.out.hits.len(), f.into.hits.len(), f.from, f.to), (125, 50, true, 3, 2, 20_000, 150_000));
+    let mut cfg = Cfg::default();
+    cfg.report.opens = crate::siege::cfg::Opens::Newest;
+    assert_eq!(page::first_open(&cfg, &r), Some(Open::Fight(f.key())));
+    // Every hit is still a dot of its own on the chart, the ones a moment apart as well.
+    let (pal, rounds) = (Pal::of(&cfg, Which::Report), [r]);
+    let view = View { cfg: &cfg, pal: &pal, rounds: &rounds, picked: 0, tab: 0, list: false, scroll: 0.0, over: None, open: None, pinned: false, room: 900.0, reach: true, taken: false, key: "", here: &[], within: false };
+    assert_eq!(page::listed(&view, &rounds[0]).len(), 3);
+    let near = closer::draw(&view, Open::Fight(f.key()), Default::default(), 0.0, false, 900.0, 1.0).unwrap();
+    assert_eq!(near.groups.len(), 5);
+    let mut at: Vec<(usize, i32)> = near.sheet.hots.iter().filter_map(|h| if let Hot::Dot(n) = h.1 { Some((n, (h.0[0] + h.0[2]) / 2)) } else { None }).collect();
+    at.sort();
+    assert!(at.windows(2).all(|w| w[0].1 < w[1].1), "{at:?}");
 }
 
 #[test]

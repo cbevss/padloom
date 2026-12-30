@@ -359,6 +359,8 @@ impl Match {
                     return Some(Heard::Next);
                 }
             }
+            // Said as the player leaves the match, half a minute after its last round: everybody has
+            // gone by then, and looking for another one only begins after it.
             "match_ended" => {
                 self.phase = Phase::Over;
                 return Some(Heard::Next);
@@ -399,13 +401,16 @@ impl Match {
         let hits = c["damageEvents"].as_array()?;
         let named = listed.iter().map(|p| p["playerId"].as_u64());
         let met = hits.iter().flat_map(|h| [h["instigatorPlayerId"].as_u64(), h["receiverPlayerId"].as_u64()]);
+        // Somebody who had to come back to the round has another number since, and is one player.
+        let whose = |id: u64| self.players.get(&id).map(|p| p.id.as_str()).filter(|p| !p.is_empty());
+        let same = |a: u64, b: u64| a == b || whose(a).is_some_and(|p| whose(b) == Some(p));
         for id in named.chain(met).flatten().chain(deaths.iter().flat_map(|d| [Some(d.of), d.by]).flatten()) {
-            if self.players.contains_key(&id) && !ids.contains(&id) {
+            if self.players.contains_key(&id) && !ids.iter().any(|i| same(*i, id)) {
                 ids.push(id);
             }
         }
         let about = |id: u64| listed.iter().find(|p| p["playerId"].as_u64() == Some(id)).unwrap_or(&none);
-        let place = |id: u64| ids.iter().position(|i| *i == id);
+        let place = |id: u64| ids.iter().position(|i| same(*i, id));
         // What the clock had left: it runs down from three minutes, and from less after a plant.
         let clock = |when: i64| match (self.began, self.planted) {
             (_, Some((p, _))) if when >= p => Some(PLANTED - (when - p)),
@@ -485,7 +490,7 @@ impl Match {
                 .map(|id| {
                     let (who, p) = (&self.players[id], about(*id));
                     let left = p["finalHealth"].as_u64().filter(|_| p["finalLifeState"] != "dead").map(|v| v as u32);
-                    Someone { id: who.id.clone(), name: who.name.clone(), operator: p["operatorName"]["value"].as_str().unwrap_or("").to_string(), you: *id == me, mate: who.team == my_team, guns: guns(&p["loadout"]), left }
+                    Someone { id: who.id.clone(), name: who.name.clone(), operator: p["operatorName"]["value"].as_str().unwrap_or("").to_string(), you: same(*id, me), mate: who.team == my_team, guns: guns(&p["loadout"]), left }
                 })
                 .collect(),
             hits: made,
@@ -624,6 +629,9 @@ fn follow() {
                 if fresh {
                     heard();
                     show::set_phase(game.phase);
+                    if game.phase == Phase::Over {
+                        show::left();
+                    }
                     show::set_dead(game.dead);
                     show::set_dropped(game.dropped.map(|_| Instant::now()));
                 }
@@ -655,6 +663,9 @@ fn follow() {
                     }
                     // Told the same again nothing happens.
                     show::set_phase(game.phase);
+                    if game.phase == Phase::Over {
+                        show::left();
+                    }
                     show::set_dead(game.dead);
                     if game.dropped != was {
                         show::set_dropped(game.dropped.map(|_| Instant::now()));
@@ -905,6 +916,24 @@ mod tests {
         // Nor the next match of this one's players.
         m.take(&line("match_started", 900_000, json!({"matchId": "another"})));
         assert_eq!(m.take(&line("round_ended", 990_000, json!({"roundData": {"index": 0}, "players": [], "damageEvents": []}))), None);
+    }
+
+    #[test]
+    fn somebody_who_came_back_to_the_round_is_one_player() {
+        let mut m = begun();
+        let mut join = |id: u64, name: &str, team: u64, profile: &str| {
+            m.take(&line("player_joined", 2, json!({"playerId": id, "username": name, "team": team, "profileId": profile, "isLocalPlayer": id == 11})));
+        };
+        // Rook1 was 31 before they lost their connection. The other two have no profile to tell.
+        join(31, "Rook1", 1, "PROFILE-A");
+        join(21, "Rook1", 1, "profile-a");
+        join(12, "Birch", 0, "");
+        join(22, "Pawn2", 1, "");
+        m.take(&line("phase_changed", 100_000, json!({"phase": "action"})));
+        let r = ended(&mut m, 0, vec![hit(11, 31, [40, 60], "bullet", "torso", 110_000), hit(31, 11, [10, 90], "bullet", "torso", 111_000), hit(11, 21, [60, 0], "bullet", "head", 180_000)]);
+        assert_eq!(r.players.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Nordwind", "Birch", "Rook1", "Pawn2"]);
+        let fights = r.fights();
+        assert_eq!(fights.iter().map(|f| (f.b, f.out.lost, f.into.lost)).collect::<Vec<_>>(), [(2, 100, 10)]);
     }
 
     #[test]

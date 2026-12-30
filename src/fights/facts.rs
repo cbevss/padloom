@@ -154,22 +154,21 @@ pub struct Side {
     pub with: String,
 }
 
-/// Which fight: whose view it is, the other one, and which of the two's fights.
+/// Which fight: whose view it is, and the other one. There is one for any two players.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Key {
     pub a: usize,
     pub b: usize,
-    pub n: usize,
 }
 
-/// Two players going at each other, as one of them saw it.
+/// Two players going at each other, as one of them saw it: all there was between them in the
+/// round, however often they met.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Fight {
     pub a: usize,
     pub b: usize,
-    pub n: usize,
-    /// How many fights the two had this round.
-    pub of: usize,
+    /// They did meet: it is more than an assist without a hit.
+    pub met: bool,
     pub out: Side,
     pub into: Side,
     /// Whether the other one was dead when the round was over, whoever did it.
@@ -181,7 +180,7 @@ pub struct Fight {
 
 impl Fight {
     pub fn key(&self) -> Key {
-        Key { a: self.a, b: self.b, n: self.n }
+        Key { a: self.a, b: self.b }
     }
 
     /// Every hit of it, whoever made it, in order.
@@ -235,41 +234,18 @@ pub struct Step {
     pub hit: Option<usize>,
 }
 
-/// Contact that broke off for so long is another fight.
-const APART: i64 = 20_000;
 /// A death paid back within this counts as traded.
 const TRADED: i64 = 10_000;
 
-fn between(r: &Report, a: usize, b: usize) -> Vec<Fight> {
+fn between(r: &Report, a: usize, b: usize) -> Option<Fight> {
     let pair = |by: Option<usize>, of: usize| (by == Some(a) && of == b) || (by == Some(b) && of == a);
-    let hits = r.hits.iter().enumerate().filter(|(_, h)| pair(h.by, h.of)).map(|(n, h)| (h.when, Some(n), None));
-    let kills = r.kills.iter().enumerate().filter(|(_, k)| pair(k.by, k.of)).map(|(n, k)| (k.when, None, Some(n)));
-    let mut met: Vec<(i64, Option<usize>, Option<usize>)> = hits.chain(kills).collect();
+    let hits = || r.hits.iter().filter(|h| pair(h.by, h.of));
+    let kills = || r.kills.iter().filter(|k| pair(k.by, k.of));
     // Of a hit and the death it caused, the hit is first.
-    met.sort_by_key(|m| (m.0, m.2.is_some()));
-    let mut parts: Vec<Vec<(i64, Option<usize>, Option<usize>)>> = Vec::new();
-    for m in met {
-        match parts.last_mut() {
-            // Somebody dead is in no other fight: what comes late still belongs to the last.
-            Some(p) if m.0 - p.last().map_or(0, |l| l.0) <= APART || p.iter().any(|l| l.2.is_some()) => p.push(m),
-            _ => parts.push(vec![m]),
-        }
-    }
-    let all = parts.len();
-    parts
-        .into_iter()
-        .enumerate()
-        .map(|(n, p)| {
-            let side = |by: usize, of: usize| {
-                let hits: Vec<usize> = p.iter().filter_map(|m| m.1).filter(|&h| r.hits[h].by == Some(by) && r.hits[h].of == of).collect();
-                let kill = p.iter().filter_map(|m| m.2).map(|k| &r.kills[k]).rfind(|k| k.by == Some(by) && k.of == of);
-                r.side_of(by, of, hits, kill)
-            };
-            let (from, to) = (p.first().map_or(0, |m| m.0), p.last().map_or(0, |m| m.0));
-            let clock = p.first().and_then(|m| m.1.map(|h| r.hits[h].clock).or(m.2.map(|k| r.kills[k].clock))).flatten();
-            Fight { a, b, n, of: all, out: side(a, b), into: side(b, a), died: r.dead(b), from, to, clock }
-        })
-        .collect()
+    let met = || hits().map(|h| (h.when, h.clock)).chain(kills().map(|k| (k.when, k.clock)));
+    let (from, clock) = met().min_by_key(|m| m.0)?;
+    let to = met().map(|m| m.0).max()?;
+    Some(Fight { a, b, met: true, out: r.side(a, b), into: r.side(b, a), died: r.dead(b), from, to, clock })
 }
 
 impl Report {
@@ -311,13 +287,13 @@ impl Report {
         self.side_of(by, of, hits, self.kills.iter().rfind(|k| k.by == Some(by) && k.of == of))
     }
 
-    /// The fights two players had, as the first of them saw them.
-    pub fn between(&self, a: usize, b: usize) -> Vec<Fight> {
-        if a == b || a.max(b) >= self.players.len() { Vec::new() } else { between(self, a, b) }
+    /// The fight of two players, as the first of them saw it.
+    pub fn between(&self, a: usize, b: usize) -> Option<Fight> {
+        if a == b || a.max(b) >= self.players.len() { None } else { between(self, a, b) }
     }
 
     pub fn fight(&self, k: Key) -> Option<Fight> {
-        self.between(k.a, k.b).into_iter().nth(k.n)
+        self.between(k.a, k.b)
     }
 
     /// Everybody's fights of a player, in the order they began.
@@ -335,8 +311,8 @@ impl Report {
     /// Those who died with your help but without a scratch from you: an assist and nothing else.
     pub fn helped(&self) -> Vec<Fight> {
         let Some(me) = self.me() else { return Vec::new() };
-        let help = self.kills.iter().filter(|k| k.assists.contains(&me) && k.of != me && self.between(me, k.of).is_empty());
-        help.map(|k| Fight { a: me, b: k.of, of: 0, out: Side { assist: true, ..Default::default() }, died: true, from: k.when, to: k.when, clock: k.clock, ..Default::default() }).collect()
+        let help = self.kills.iter().filter(|k| k.assists.contains(&me) && k.of != me && self.between(me, k.of).is_none());
+        help.map(|k| Fight { a: me, b: k.of, out: Side { assist: true, ..Default::default() }, died: true, from: k.when, to: k.when, clock: k.clock, ..Default::default() }).collect()
     }
 
     /// Every fight of the round once: yours as you saw them, the others from your team's side,
