@@ -41,6 +41,12 @@ fn first_pose(part: Part) -> Option<Pose> {
     }
 }
 
+/// Whether something is to be seen at all, as it is set: a player's details only where a click on
+/// them doesn't open their profile.
+fn seen(c: &Cfg, pose: Pose) -> bool {
+    pose != Pose::Details || c.board.details && !c.app.on
+}
+
 /// The pictures there are to a section, with their names.
 fn poses(part: Part) -> Vec<(Pose, &'static str)> {
     let some = |which: Which, of: &[Pose]| Pose::list(which).iter().filter(|p| of.contains(&p.0)).copied().collect::<Vec<_>>();
@@ -123,7 +129,7 @@ fn texture(ctx: &egui::Context, name: &str, (w, h, dots): preview::Picture) -> T
 /// real.
 pub(super) fn preview(ui: &mut egui::Ui, part: Part, c: &Cfg, st: &mut Ui, room: Vec2) {
     let Some(first) = first_pose(part) else { return };
-    let mut pose = st.pose.filter(|p| p.0 == part).map_or(first, |p| p.1);
+    let mut pose = st.pose.filter(|p| p.0 == part && seen(c, p.1)).map_or(first, |p| p.1);
     // The columns are those of one page or the other: that one is shown.
     let career = part == Part::Columns && st.columns == BoardTab::Career;
     if part == Part::Columns {
@@ -133,7 +139,7 @@ pub(super) fn preview(ui: &mut egui::Ui, part: Part, c: &Cfg, st: &mut Ui, room:
     ui.horizontal(|ui| {
         ui.label(bold(plain(tr("Preview"))).size(13.5).color(ink()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let all = poses(part);
+            let all: Vec<_> = poses(part).into_iter().filter(|p| seen(c, p.0)).collect();
             if part == Part::Columns || all.len() < 2 {
                 return;
             }

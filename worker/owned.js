@@ -346,10 +346,15 @@ export class Owned {
       .map((c) => [c.id, { verified: true, look: { accent: c.accent, banner: c.banner, hidden: false } }]));
   }
 
+  /** Whether anybody owns a profile. */
+  claimed(profile) {
+    return this.sql.exec("SELECT 1 FROM claim_profiles WHERE id = ?", profile).toArray().length > 0;
+  }
+
   /** The profiles an account owns, each with how its claim stands. Notes the match when `profile`, one of them, is to be shown in it. One that somebody else owns is "taken". */
   holds(who, session, match, profile, share) {
     const all = Object.fromEntries(this.sql.exec("SELECT claim_profiles.id, status FROM claim_profiles JOIN claims USING (ubisoft) WHERE account = ?", who).toArray().map((p) => [p.id, p.status]));
-    if (profile && !all[profile] && this.sql.exec("SELECT 1 FROM claim_profiles WHERE id = ?", profile).toArray().length) all[profile] = "taken";
+    if (profile && !all[profile] && this.claimed(profile)) all[profile] = "taken";
     if (share && profile && all[profile] === "verified")
       this.sql.exec(`INSERT INTO playing (session, profile, game, at) VALUES (?, ?, ?, ?) ON CONFLICT (session) DO UPDATE SET profile = excluded.profile, game = excluded.game, at = excluded.at
         WHERE playing.game <> excluded.game OR playing.profile <> excluded.profile`, session, profile, match, Date.now());

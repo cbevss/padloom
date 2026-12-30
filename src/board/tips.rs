@@ -104,15 +104,19 @@ pub fn tip(v: &View, h: Hot) -> Option<Tip> {
         }
         Hot::Name(k) => {
             let (team, r) = who(k)?;
-            let name = v.name(r, team);
             if !v.cfg.board.details || v.open == Some(k) {
                 return None;
             }
-            Tip::new(name).note(tr("Click for their ranks, figures and fights."))
+            Tip::new(v.name(r, team)).note(match () {
+                _ if !v.leads() => tr("Click for their ranks, figures and fights."),
+                _ if super::known::opens(v.cfg, r, team) => tr("Click to open their profile."),
+                _ if !super::known::open(r) => tr("They hide their name, so there is no profile to open."),
+                _ => return None,
+            })
         }
         Hot::Met(k) => {
             let (team, r) = who(k)?;
-            before(&r.met, v.name(r, team), v.cfg.app.on)
+            before(&r.met, v.name(r, team), v.leads() && super::known::opens(v.cfg, r, team))
         }
         Hot::Party(k) => {
             let (team, r) = who(k)?;
@@ -188,6 +192,12 @@ fn cell(v: &View, r: &Row, what: Col, n: u8) -> Option<Tip> {
     let known = |t: &'static str| Tip::new(tr(crate::siege::cfg::Col::NAMES[what.place()])).note(t);
     Some(match (figure(v.cfg, what, r), what) {
         (Figure::Rank(h), Col::Flex | Col::Solo) => rank(h, tr("Right now")),
+        // It may be of another playlist than the one being played: that is said.
+        (Figure::Rank(h), Col::Rank) => {
+            use crate::siege::cfg::Playlist::{self, *};
+            let of = [Flex, Solo, Legend][r.career.as_ref()?.now.min(2)];
+            rank(h, tr("Right now")).line(tr("Playlist"), tr(Playlist::NAMES[of.place()]))
+        }
         (Figure::Rank(h), _) => rank(h, match what {
             Col::Max2 => tr("Their best in Ranked 2.0"),
             Col::Max3 => tr("Their best in Ranked 3.0"),
@@ -195,7 +205,7 @@ fn cell(v: &View, r: &Row, what: Col, n: u8) -> Option<Tip> {
         }),
         (Figure::Operators(all), _) => liked(all.get(n as usize)?, what == Col::Atk),
         (Figure::Unknown, Col::Atk | Col::Def) => known(tr("stats.cc doesn't list their operators.")),
-        (Figure::Unranked(_), Col::Flex | Col::Solo) => known(tr("No rank this season.")),
+        (Figure::Unranked(_), Col::Flex | Col::Solo | Col::Rank) => known(tr("No rank this season.")),
         (Figure::Unknown, Col::Ping) => known(tr("Only known while the match is followed live.")),
         (Figure::Unranked(_), _) => known(tr("Never ranked in it, as far as stats.cc knows.")),
         (Figure::Unknown, _) => known(tr("Not known yet.")),

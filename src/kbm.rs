@@ -118,6 +118,16 @@ pub fn show_pressed(keys: &[u16]) {
     }
 }
 
+/// For tests: there is only one of what they change here.
+#[cfg(test)]
+pub static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// For tests: the hook saw this key go down.
+#[cfg(test)]
+pub fn hold_down(vk: u16) {
+    PRESSED[vk as usize].store(true, Ordering::Relaxed);
+}
+
 /// Set by the engine when the game in front runs as administrator and Padloom doesn't.
 pub static GAME_ADMIN: AtomicBool = AtomicBool::new(false);
 
@@ -183,6 +193,54 @@ fn swallow(vk: usize, down: bool) -> bool {
     }
     PRESSED[vk].store(down, Ordering::Relaxed);
     ACTIVE.load(Ordering::Relaxed) && BOUND[vk].load(Ordering::Relaxed)
+}
+
+/// Of the keys held down, those Windows has down as well: it knows nothing of one that was kept
+/// from the other apps.
+static KNOWN: [AtomicBool; N] = [const { AtomicBool::new(false) }; N];
+
+/// Catches up on what the hooks weren't told. Padloom also listens to the keyboards themselves,
+/// to know which one is used, and from a program that does Windows keeps the keys of its hook
+/// for as long as one of its windows is in front. A key let go of there would count as held
+/// until it is pressed again: the scoreboard stayed up after its key.
+///
+/// The engine looks at every pass. `own` says that such a window is in front, `away` that it is
+/// one the game's keys are of no use in, so that nothing kept from the game is still held.
+pub fn catch_up(own: bool, away: bool, down: impl Fn(u16) -> bool) {
+    for (vk, held) in PRESSED.iter().enumerate() {
+        if !held.load(Ordering::Relaxed) {
+            KNOWN[vk].store(false, Ordering::Relaxed);
+        } else if down(vk as u16) {
+            KNOWN[vk].store(true, Ordering::Relaxed);
+        } else if own && (KNOWN[vk].swap(false, Ordering::Relaxed) || away && BOUND[vk].load(Ordering::Relaxed)) {
+            held.store(false, Ordering::Relaxed);
+        }
+    }
+    if away {
+        KEPT.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The same from the windows over the game, which are told of a key or a button themselves when
+/// it is let go of: also of one that was kept from the game, and at once.
+pub fn told(msg: u32, w: WPARAM) {
+    let vk = match msg {
+        WM_KEYUP | WM_SYSKEYUP => (w & 0xFF) as u16,
+        WM_MBUTTONUP => 0x04,
+        WM_XBUTTONUP => if (w >> 16) & 0xFFFF == 1 { 0x05 } else { 0x06 },
+        _ => return,
+    };
+    // Those with a left and a right one are told of without saying which it was.
+    let sides: &[u16] = match vk {
+        0x10 => &[0x10, 0xA0, 0xA1],
+        0x11 => &[0x11, 0xA2, 0xA3],
+        0x12 => &[0x12, 0xA4, 0xA5],
+        _ => &[vk],
+    };
+    for vk in sides {
+        PRESSED[*vk as usize].store(false, Ordering::Relaxed);
+        let _ = KEPT.compare_exchange(*vk, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
 }
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -273,9 +331,10 @@ fn run_hooks() {
 mod tests {
     use super::*;
 
-    /// With keys no keyboard has, for there is only one of what they change.
+    /// With keys no keyboard has.
     #[test]
     fn a_key_is_kept_from_the_game_whole_or_not_at_all() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let (one, other) = (0xE8usize, 0xE9usize);
         // Pressed before it was for Padloom, it is the game's until it is let go of.
         assert!(!swallow(one, true));
@@ -289,5 +348,44 @@ mod tests {
         keep(0);
         assert!(swallow(one, true) && swallow(one, false) && !kept(one as u16));
         assert!(!swallow(one, true) && !swallow(one, false));
+    }
+
+    #[test]
+    fn a_key_let_go_of_unheard_is_no_longer_held() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (key, bound) = (0xEAusize, 0xEBusize);
+        let held = || [pressed(key as u16), pressed(bound as u16)];
+        let windows = |down: bool| move |vk: u16| down && vk == key as u16;
+        BOUND[bound].store(true, Ordering::Relaxed);
+        swallow(key, true);
+        swallow(bound, true);
+        // Windows is a moment behind the hook, and knows nothing of a key kept from the game.
+        catch_up(true, false, windows(false));
+        assert_eq!(held(), [true, true]);
+        catch_up(false, false, windows(true));
+        // The game is in front, where the hook hears everything itself.
+        catch_up(false, false, windows(false));
+        assert_eq!(held(), [true, true]);
+        // One of Padloom's windows is: only Windows says that it was let go of.
+        catch_up(true, false, windows(false));
+        assert_eq!(held(), [false, true]);
+        // Over the game the window itself is told of the other; the overlay forgets it.
+        told(WM_KEYDOWN, bound);
+        assert_eq!(held(), [false, true]);
+        told(WM_KEYUP, bound);
+        assert_eq!(held(), [false, false]);
+        swallow(bound, true);
+        catch_up(true, true, windows(false));
+        assert_eq!(held(), [false, false]);
+        BOUND[bound].store(false, Ordering::Relaxed);
+        // The button that asked for the mouse was kept from the game, and Shift has two sides.
+        KEPT.store(0x04, Ordering::Relaxed);
+        told(WM_XBUTTONUP, 2 << 16);
+        assert!(kept(0x04));
+        told(WM_MBUTTONUP, 0);
+        assert!(!kept(0x04));
+        PRESSED[0xA1].store(true, Ordering::Relaxed);
+        told(WM_KEYUP, 0x10);
+        assert!(!pressed(0x10));
     }
 }

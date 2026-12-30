@@ -12,7 +12,6 @@ use super::veil;
 use crate::account;
 use crate::claims::{self, Awaited, Claiming, Help, Held, Look, Refused, Stands, Step, Way};
 use crate::model::{Config, Player};
-use crate::siege::cfg::Share;
 use crate::tracker;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Rounding, Sense, Stroke};
 
@@ -313,7 +312,7 @@ impl App {
                         Step::Ways => second(ui, &held, &c, sheet),
                         Step::Confirm(way) => third(ui, &held, &c, *way),
                         Step::Waiting(a) => fourth(ui, &c, a, sheet),
-                        Step::Done(own) => last(ui, cfg, &own.player, own.way),
+                        Step::Done(own) => last(ui, &own.player, own.way),
                     };
                     if !matches!(now, Asked::Nothing) {
                         asked = now;
@@ -664,29 +663,14 @@ fn third(ui: &mut egui::Ui, held: &Held, c: &Claiming, way: Way) -> Asked {
     })
 }
 
-/// It is theirs. Whether others in a match may see that they use Padloom is asked here, once.
-fn last(ui: &mut egui::Ui, cfg: &mut Config, who: &Player, way: Option<Way>) -> Asked {
+/// It is theirs.
+fn last(ui: &mut egui::Ui, who: &Player, way: Option<Way>) -> Asked {
     target_row(ui, who);
     ui.horizontal(|ui| {
         verified_mark(ui, 18.0, accent());
         let by = way.map_or("", |w| w.by());
         ui.label(plain(tf!("Verified in Padloom by {}", by)).size(13.5).color(ink()));
     });
-    if cfg.siege.presence.share == Share::Ask {
-        egui::Frame::none().stroke(Stroke::new(1.0_f32, line())).rounding(Rounding::same(9.0)).inner_margin(egui::Margin::symmetric(14.0, 12.0)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(bold(rt("Show that you use Padloom?")).size(14.0).color(ink()));
-            ui.add(egui::Label::new(rt("Players in your match who use it too see the Padloom logo beside your name. Nothing else about you is sent to them, and you can change it in the settings.").size(12.5).color(muted())).wrap());
-            ui.horizontal(|ui| {
-                if ui.add(ghost_button("Yes, show it")).clicked() {
-                    cfg.siege.presence.share = Share::Yes;
-                }
-                if ui.add(ghost_button("No")).clicked() {
-                    cfg.siege.presence.share = Share::No;
-                }
-            });
-        });
-    }
     foot(ui, |ui| if ui.add(primary_button("Open My Profile")).clicked() { Asked::Open(who.clone()) } else { Asked::Nothing })
 }
 

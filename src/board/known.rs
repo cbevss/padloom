@@ -116,6 +116,8 @@ pub struct Career {
     pub flex: Held,
     pub solo: Held,
     pub legend: Held,
+    /// Which of the three the board shows as the rank they have now, see `stands`.
+    pub now: usize,
     /// The best they ever had in Ranked 2.0, and in Ranked 3.0 since.
     pub max2: Held,
     pub max3: Held,
@@ -127,6 +129,27 @@ pub struct Career {
     pub liked: [Vec<Liked>; 2],
     /// This season in the playlist asked for.
     pub season: Totals,
+}
+
+impl Career {
+    /// The ranks of this season, in the order of `RANKED`.
+    fn ranked(&self) -> [&Held; 3] {
+        [&self.flex, &self.solo, &self.legend]
+    }
+
+    /// The rank they have now, in the playlist it is of.
+    pub fn current(&self) -> &Held {
+        self.ranked()[self.now.min(2)]
+    }
+
+    /// In a match of so and so a playlist the rank they have now is the one they have in it. In
+    /// any other, and for whoever has none there, it is the highest they have this season.
+    pub(super) fn stands(&mut self, playlist: Option<usize>) {
+        let all = self.ranked();
+        let own = playlist.filter(|p| all.get(*p).is_some_and(|h| h.there()));
+        let best = || (0..all.len()).rev().max_by_key(|n| if all[*n].there() { all[*n].order() } else { 0 });
+        self.now = own.or_else(best).unwrap_or(0);
+    }
 }
 
 /// Which kind of Ranked a season was, by its place among the seasons.
@@ -210,6 +233,8 @@ pub fn career(config: Option<&Value>, profile: &Value, operators: Option<&Value>
         flex: now("ranked_season_records"),
         solo: now("ranked_solo_season_records"),
         legend: now("legend_season_records"),
+        // Whoever knows the match says which of them counts.
+        now: 0,
         max2: best(Some(Generation::Ranked2)),
         max3: best(Some(Generation::Ranked3)),
         max: best(None),
@@ -648,9 +673,18 @@ pub fn open(r: &super::Row) -> bool {
     r.you || !r.hidden
 }
 
+/// Whether somebody's profile may be opened from a board: not that of who hides their name, nor
+/// while the player has it hidden.
+pub fn opens(cfg: &crate::siege::cfg::Cfg, r: &super::Row, team: usize) -> bool {
+    use crate::siege::names::{Kin, hidden};
+    !r.id.is_empty() && open(r) && !hidden(cfg, Kin::of(r.you, team == 0))
+}
+
 /// Puts everything known from elsewhere on a board, with the careers of one playlist.
 pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
     let mut first = 0;
+    // Whichever playlist the figures are asked of, the rank is that of the match.
+    let played = playlist_of(&sheet.kind);
     for (side, team) in sheet.teams.iter_mut().enumerate() {
         let ids: Vec<String> = team.rows.iter().map(|r| if open(r) { r.id.to_lowercase() } else { String::new() }).collect();
         kept(|k| {
@@ -673,7 +707,11 @@ pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
         looked(|l| {
             for (row, id) in team.rows.iter_mut().zip(&ids) {
                 let own = l.own.as_ref().filter(|o| o.0 == *id).map(|o| &*o.1);
-                row.career = l.profiles.get(id).map(|p| career(l.config.as_deref(), p, own, playlist));
+                row.career = l.profiles.get(id).map(|p| {
+                    let mut c = career(l.config.as_deref(), p, own, playlist);
+                    c.stands(played);
+                    c
+                });
                 if let Some(met) = l.met.as_ref().and_then(|m| m.get(id)).filter(|_| !row.you && !row.hidden) {
                     // The match being played may be among those stats.cc counts already; it isn't one
                     // of before, and there is no telling, so what is known here goes first.

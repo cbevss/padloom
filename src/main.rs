@@ -348,20 +348,6 @@ fn main() -> eframe::Result<()> {
         println!("the game was in front {in_front} times of {}", (began.elapsed().as_millis() / 100).max(1));
         return Ok(());
     }
-    if let Some(i) = args.iter().position(|a| a == "--watch-match") {
-        // Dev aid: waits for the match being played to end, up to some seconds, and says what its
-        // card would and when: --watch-match SECONDS [NAME]. Shows nothing on screen.
-        let who = model::Player { username: args.get(i + 2).cloned().unwrap_or_default(), ..Default::default() };
-        let (began, mut reader) = (Instant::now(), replay::Reader::default());
-        while began.elapsed().as_secs() < args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(600) {
-            if let Some(m) = replay::folder(true).and_then(|f| reader.look(&f, &who, |_| false)) {
-                println!("{:?} {m:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()));
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1000));
-        }
-        return Ok(());
-    }
     if let Some(i) = args.iter().position(|a| a == "--record-siege") {
         // Dev aid: copies what Siege writes during a round, until some rounds are saved:
         // --record-siege TO ROUNDS HOURS. Shows nothing on screen.
@@ -441,17 +427,19 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--match-card") {
-        // Dev aid: draws the after-match card for the first match of a saved list to a PNG
-        // (png, matches.json, config.json); with PADLOOM_NOTE_SHOW also shows it for real. With
-        // PADLOOM_CARD_REPLAY set to a name it is that player's last match in Siege's replays,
-        // and with PADLOOM_CARD_RANK the small card that follows with the rank points.
+        // Dev aid: draws the after-match card to a PNG: of the first match of a list saved from
+        // stats.cc (png, matches.json, config.json), with PADLOOM_CARD_REPLAY set to a name of
+        // that player's last match in Siege's replays, and with neither of a made-up match. With
+        // PADLOOM_NOTE_SHOW it is shown for real as well.
         let read = |n: usize| args.get(i + n).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-        let (Some(list), config) = (read(2), read(3)) else { return Ok(()) };
-        let played = std::env::var("PADLOOM_CARD_REPLAY").ok().and_then(|name| replay::Reader::default().newest(&replay::folder(false)?, &model::Player { username: name, ..Default::default() }));
-        let card = match played {
-            Some((m, _)) => tracker::played_card(&m, config.as_ref(), &serde_json::Value::Null),
-            None if std::env::var("PADLOOM_CARD_RANK").is_ok() => tracker::rank_card(config.as_ref(), &list[0]).unwrap_or_default(),
-            None => tracker::card_of(config.as_ref(), &list[0]),
+        lang::set(storage::load_config().language);
+        let sheet = match std::env::var("PADLOOM_CARD_REPLAY") {
+            Ok(name) => replay::folder(false).and_then(|f| replay::Reader::default().newest(&f, &model::Player { username: name, ..Default::default() })).and_then(|(rounds, _)| board::of(rounds)),
+            Err(_) => Some(board::sample::sheet(board::sample::Stand::Final)),
+        };
+        let card = match (read(2), sheet) {
+            (Some(list), _) => tracker::card_of(read(3).as_ref(), &list[0]),
+            (_, sheet) => sheet.and_then(|t| siege::after::card(&t)).unwrap_or_default(),
         };
         let (w, h, mut dots) = toast::render_card(&card, 1.5);
         for d in dots.chunks_mut(4) {
@@ -461,7 +449,7 @@ fn main() -> eframe::Result<()> {
             let _ = img.save(path);
         }
         if std::env::var("PADLOOM_NOTE_SHOW").is_ok() {
-            tracker::show_card(config.as_ref(), &list[0]);
+            toast::card(card, Duration::from_secs(12));
             std::thread::sleep(Duration::from_secs(13));
         }
         return Ok(());

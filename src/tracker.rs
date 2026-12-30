@@ -451,15 +451,11 @@ pub fn clean_name(name: &str) -> String {
 
 /// Whose matches to watch for; none when the card is off or no player is given.
 static WATCH: Mutex<Option<Player>> = Mutex::new(None);
-static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The matches that have had their card, by id: one read from Siege's replay turns up at stats.cc
-/// a while later, and is the same match.
-static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// How often stats.cc is asked for a new match while Siege runs. Each ask counts against
-/// Padloom's daily allowance there, so it is no more often than a match can end.
-const LOOK_EVERY: Duration = Duration::from_secs(4 * 60);
-/// How long after Siege shuts the last match is still waited for.
-const LINGER: Duration = Duration::from_secs(8 * 60);
+
+/// Whether a match is to have a card once it is settled how it went.
+pub fn card_wanted() -> bool {
+    WATCH.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
 
 /// Told the setting, every so often: starts the watching the first time it is wanted.
 pub fn watch(cfg: &crate::model::TrackerCfg) {
@@ -473,13 +469,14 @@ pub fn watch(cfg: &crate::model::TrackerCfg) {
     if !same {
         *w = cfg.me().filter(|_| wanted);
     }
-    if wanted && !WATCHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        let _ = std::thread::Builder::new().name("padloom-siege".into()).spawn(follow);
+    drop(w);
+    if wanted {
         follow_rounds();
+        crate::hitlog::start();
     }
 }
 
-/// Starts reading the rounds Siege saves, the first time the card or the strip is wanted.
+/// Starts reading the rounds Siege saves, the first time anything is made of them.
 pub fn follow_rounds() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
@@ -492,27 +489,11 @@ pub fn follow_rounds() {
 const NEXT_ROUND: [Duration; 2] = [Duration::from_secs(61), Duration::from_secs(38)];
 /// The game saves a round this long after it ended.
 const SAVED_AFTER: Duration = Duration::from_millis(10_500);
-/// How long the last round's damage report is up before the match's card comes as well.
-const REPORT_FIRST: Duration = Duration::from_secs(12);
 
 /// How much longer the time between two rounds lasts, that long after the game saved the first.
 fn between(round: &crate::replay::Round, ago: Duration) -> Duration {
-    let quick = round.kind == 1 || crate::replay::over(round.score, round.rounds);
+    let quick = round.kind == 1 || round.last();
     NEXT_ROUND[quick as usize].saturating_sub(SAVED_AFTER + ago)
-}
-
-/// Whether no round is on, as far as is known.
-fn idle() -> bool {
-    use crate::siege::show::{Phase, phase};
-    matches!(phase(), Phase::Nothing | Phase::Over)
-}
-
-fn told(id: &str) -> bool {
-    TOLD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| t == id)
-}
-
-fn tell(id: &str) {
-    TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(id.to_string());
 }
 
 /// Watches the replay Siege saves as each round ends, for the damage report and the scoreboard,
@@ -528,8 +509,11 @@ fn follow_replays() {
     let mut met = false;
     // Until when it is certain that no round is on, going by the last one saved.
     let mut quiet: Option<Instant> = None;
-    // When the last round of a match that is over was saved.
-    let mut over: Option<std::time::SystemTime> = None;
+    let mut pace = crate::siege::pace::Pace::default();
+    // Whether a match is over and none has begun since, and which that was: all of its rounds
+    // were looked up.
+    let mut over = false;
+    let mut whole = String::new();
     loop {
         std::thread::sleep(Duration::from_millis(1000));
         let player = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -545,41 +529,49 @@ fn follow_replays() {
         if player.is_none() && !report && !board {
             continue;
         }
-        let Some(folder) = crate::replay::folder(true) else { continue };
+        let folder = crate::replay::folder(true);
+        crate::siege::pace::set_without(folder.is_none() && !crate::hitlog::live() && crate::replay::running().is_some());
+        let Some(folder) = folder else { continue };
         // Where nothing tells of a match as it goes on, a round being taken down says there is one.
-        if !crate::hitlog::live() && let Some(began) = Some(()).filter(|_| idle()).and_then(|_| crate::replay::recording(&folder)) {
-            if over.take_if(|o| *o < began).is_some() {
-                crate::fights::new_match("");
+        use crate::siege::show::{Phase, goes_on, phase, set_phase};
+        if let Some(began) = pace.look(crate::hitlog::live(), phase(), crate::replay::recording(&folder), crate::replay::last_saved(&folder), std::time::SystemTime::now()) {
+            if began.another {
                 crate::board::another();
-                crate::siege::show::new_match();
+                if std::mem::take(&mut over) {
+                    crate::fights::new_match("");
+                    crate::siege::show::new_match();
+                }
             }
-            if over.is_none() {
+            if matches!(phase(), Phase::Nothing | Phase::Over) {
                 quiet = None;
-                crate::siege::show::set_phase(crate::siege::show::Phase::Prep);
+                set_phase(Phase::Prep);
             }
+            goes_on();
         }
         // With no name given, it is whoever plays on this PC.
-        let who = player.clone().unwrap_or_default();
-        let ended = player.and_then(|p| reader.look(&folder, &p, told));
+        let who = player.unwrap_or_default();
         if board && !met {
             // Who you have played with, from the matches still there.
             met = true;
             crate::board::known::remember_all(crate::replay::line_ups(&folder));
         }
-        let last = if report || board { reader.just_played(&folder, &who) } else { None };
-        if let Some((round, ago)) = &last {
+        if let Some((round, ago)) = &reader.just_played(&folder, &who) {
             // Again and again: only a round there was nothing of yet changes anything.
             crate::board::round(round.past.clone(), Some(SAVED_AFTER + *ago));
-            if crate::replay::over(round.score, round.rounds) {
-                over = std::time::SystemTime::now().checked_sub(*ago);
+            if round.last() {
+                if whole != round.id {
+                    (whole, over) = (round.id.clone(), true);
+                    reader.whole(&folder).into_iter().flatten().for_each(|p| crate::board::round(p, None));
+                }
+                // Before the report of the round: that waits for the card to go.
+                crate::siege::after::look();
             }
             let left = between(round, *ago);
             if left.is_zero() {
                 crate::fights::keep(round.damage.clone());
             } else {
                 if !crate::hitlog::live() && quiet.is_none() {
-                    use crate::siege::show::{Phase, set_phase};
-                    set_phase(if crate::replay::over(round.score, round.rounds) { Phase::Over } else { Phase::Between });
+                    set_phase(if round.last() { Phase::Over } else { Phase::Between });
                     quiet = Some(Instant::now() + left);
                 }
                 crate::fights::put(round.damage.clone());
@@ -589,69 +581,6 @@ fn follow_replays() {
                 crate::fights::keep(before.damage);
             }
         }
-        if let Some(m) = ended {
-            tell(&m.id);
-            // The last round's damage first, then how the match went.
-            if crate::siege::show::up().report {
-                std::thread::sleep(REPORT_FIRST);
-            }
-            crate::toast::card(played_card(&m, None, &Value::Null), CARD_STAYS);
-        }
-    }
-}
-
-fn follow() {
-    let mut config: Option<Value> = None;
-    // The player whose profile id is known, and the newest match seen for them.
-    let mut known: Option<(Player, String)> = None;
-    let mut newest: Option<String> = None;
-    let mut played: Option<Instant> = None;
-    let mut next = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_secs(5));
-        let Some(who) = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            (known, newest, played) = (None, None, None);
-            continue;
-        };
-        if crate::platform::running_game().is_some_and(|g| g.to_lowercase().contains("rainbow six")) {
-            played = Some(Instant::now());
-        }
-        // Nothing is asked unless Siege is running, or shut a moment ago.
-        if !played.is_some_and(|t| t.elapsed() < LINGER) {
-            (newest, played, next) = (None, None, Instant::now());
-            continue;
-        }
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + LOOK_EVERY;
-        if known.as_ref().map(|k| &k.0) != Some(&who) {
-            // The same player, only better known now: the newest match seen still stands.
-            if !known.as_ref().is_some_and(|k| k.0.is(&who)) {
-                newest = None;
-            }
-            known = if crate::avatars::is_id(&who.id) { Some((who.clone(), who.id.clone())) } else { fetch(&path_of(&who)).ok().and_then(|p| p["id"].as_str().map(|id| (who.clone(), id.to_string()))) };
-        }
-        let Some((_, id)) = &known else { continue };
-        let Ok(list) = fetch(&format!("/profile/{id}/matches?limit=20")) else { continue };
-        let Some(latest) = list[0]["id"].as_str() else { continue };
-        // The first look only notes where things stand; a match that is new after it gets the card.
-        if newest.as_deref().is_some_and(|seen| seen != latest) {
-            if config.is_none() {
-                config = fetch("/config").ok();
-            }
-            if told(latest) {
-                // Its card was shown when it ended; only what the match did to the rank is new.
-                if let Some(card) = rank_card(config.as_ref(), &list[0]) {
-                    crate::toast::card(card, CARD_STAYS);
-                }
-            } else {
-                tell(latest);
-                show_card(config.as_ref(), &list[0]);
-            }
-            forget(&Player { id: id.clone(), ..who });
-        }
-        newest = Some(latest.to_string());
     }
 }
 
@@ -723,59 +652,6 @@ fn put_rank(card: &mut crate::toast::Card, config: Option<&Value>, m: &Value) {
     }
 }
 
-/// A match whose card was already shown, once its rank points are known: they alone, under the
-/// result they came from. None for a match that isn't ranked.
-pub fn rank_card(config: Option<&Value>, m: &Value) -> Option<crate::toast::Card> {
-    Some(card_head(config, m)).filter(|c| !c.rank.is_empty())
-}
-
-/// The card for a match read from Siege's own replays. The rank is only on it when stats.cc
-/// has already said what it did (`listed`, the same match in the player's list).
-pub fn played_card(m: &crate::replay::Match, config: Option<&Value>, listed: &Value) -> crate::toast::Card {
-    use crate::lang::tr;
-    let outcome = match m.score[0].cmp(&m.score[1]) {
-        std::cmp::Ordering::Greater => "win",
-        std::cmp::Ordering::Less => "loss",
-        std::cmp::Ordering::Equal => "draw",
-    };
-    let mut card = crate::toast::Card {
-        accent: outcome_colour(outcome),
-        outcome: name(config, "profile_match_outcomes", outcome).to_uppercase(),
-        score: format!("{} \u{2013} {}", m.score[0], m.score[1]),
-        map: crate::replay::map_name(m.map).to_string(),
-        playlist: crate::replay::kind_name(m.kind).to_string(),
-        ..Default::default()
-    };
-    if listed["id"].as_str() == Some(m.id.as_str()) {
-        put_rank(&mut card, config, listed);
-    }
-    let kd = ratio(m.kills as f64, m.deaths as f64);
-    let figure = |label: &str, value: String, colour: [u8; 3]| (tr(label).to_string(), value, colour);
-    card.figures = vec![
-        figure("Kills", m.kills.to_string(), TEXT),
-        figure("Deaths", m.deaths.to_string(), TEXT),
-        figure("Assists", m.assists.to_string(), TEXT),
-        figure("K/D", format!("{kd:.2}"), kd_colour(kd)),
-        figure("Score", count(m.points as f64), TEXT),
-        figure("Headshots", format!("{:.0}%", share(m.headshots as f64, m.seen_kills as f64)), TEXT),
-        figure("First kills", m.first_kills.to_string(), TEXT),
-        figure("Rounds won", format!("{} / {}", m.score[0], m.score[0] + m.score[1]), TEXT),
-        figure("Survived", format!("{} / {}", m.survived, m.seen), TEXT),
-        figure("Clutches", m.clutches.to_string(), if m.clutches > 0 { GOLD } else { TEXT }),
-    ];
-    let best = match m.best_round {
-        0..=2 => None,
-        3 => Some(("3K", BLUE)),
-        4 => Some(("4K", GOLD)),
-        _ => Some((tr("Ace"), GOLD)),
-    };
-    card.tags.extend(best.map(|(tag, colour)| (tag.to_string(), colour)));
-    if m.clutches > 0 {
-        card.tags.push((tr("Clutch").to_string(), GOOD));
-    }
-    card
-}
-
 pub fn kd_colour(kd: f64) -> [u8; 3] {
     if kd >= 1.2 { GOOD } else if kd >= 0.8 { TEXT } else { BAD }
 }
@@ -820,24 +696,28 @@ pub fn card_art(m: &Value) -> Option<crate::toast::Art> {
 /// How long a card stays on screen.
 const CARD_STAYS: Duration = Duration::from_secs(12);
 
-/// Puts the card for a match on screen.
-pub fn show_card(config: Option<&Value>, m: &Value) {
-    crate::toast::card(card_of(config, m), CARD_STAYS);
-}
-
 /// Shows the card of the last match played: from Siege's replays when they have it, with its
-/// rank points if stats.cc has listed it, or else the newest one stats.cc has (`listed`).
+/// rank points if stats.cc has listed it (`listed`), or else the newest one stats.cc has.
 pub fn show_last(who: Player, config: Option<Arc<Value>>, listed: Option<Arc<Value>>) {
     let _ = std::thread::Builder::new().name("padloom-last-match".into()).spawn(move || {
         let config = config.as_deref();
         let listed = listed.as_deref().map(|l| &l[0]).filter(|m| m.is_object());
         let read = crate::replay::folder(false).and_then(|f| crate::replay::Reader::default().newest(&f, &who));
+        let read = read.and_then(|(rounds, ago)| crate::board::of(rounds).map(|t| (t, ago)));
         // A match stats.cc has that ended well after the last replay was played without one.
         let since = |m: &Value| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().zip(seconds_of(m["ended_at"].as_str().unwrap_or(""))).map(|(now, ended)| now.as_secs() as i64 - ended);
-        match (read, listed) {
-            (Some((m, ago)), l) if l.is_none_or(|l| l["id"].as_str() == Some(m.id.as_str()) || since(l).is_none_or(|s| s + 600 > ago.as_secs() as i64)) => crate::toast::card(played_card(&m, config, l.unwrap_or(&Value::Null)), CARD_STAYS),
-            (_, Some(l)) => show_card(config, l),
-            _ => {}
+        let read = read.filter(|(t, ago)| listed.is_none_or(|l| l["id"].as_str() == Some(t.id.as_str()) || since(l).is_none_or(|s| s + 600 > ago.as_secs() as i64)));
+        let card = match read.and_then(|(t, _)| Some((crate::siege::after::card(&t)?, t.id))) {
+            Some((mut card, id)) => {
+                if let Some(l) = listed.filter(|l| l["id"].as_str() == Some(id.as_str())) {
+                    put_rank(&mut card, config, l);
+                }
+                Some(card)
+            }
+            None => listed.map(|l| card_of(config, l)),
+        };
+        if let Some(card) = card {
+            crate::toast::card(card, CARD_STAYS);
         }
     });
 }
@@ -1058,44 +938,6 @@ pub fn length(started: &str, ended: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_match_read_from_its_replay_has_a_card_of_its_own() {
-        let m = crate::replay::Match { id: "a1".into(), map: 407193663917, kind: 2, score: [4, 2], kills: 9, deaths: 5, assists: 2, points: 4210, seen: 6, seen_kills: 9, headshots: 3, first_kills: 1, survived: 2, clutches: 1, best_round: 3, ..Default::default() };
-        let card = super::played_card(&m, None, &serde_json::Value::Null);
-        assert_eq!((card.outcome.as_str(), card.score.as_str(), card.map.as_str(), card.playlist.as_str()), ("WIN", "4 \u{2013} 2", "Club House", "Ranked"));
-        let figures: Vec<&str> = card.figures.iter().map(|f| f.1.as_str()).collect();
-        assert_eq!(figures, ["9", "5", "2", "1.80", "4,210", "33%", "1", "4 / 6", "2 / 6", "1"]);
-        assert_eq!(card.tags.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["3K", "Clutch"]);
-        // Nothing on it came from stats.cc, so it says nothing of them, and has no rank yet.
-        assert!(card.credit.is_empty() && card.rank.is_empty() && card.points.is_empty() && card.art.is_none());
-        // Once they have the match, its rank points are known: added to the card, or told alone.
-        let listed = serde_json::json!({"id": "a1", "map": "club-house", "playlist": "ranked", "scores": [2, 4], "ranked_session": {"rank": "v7-gold-iv", "rank_points": 2617, "rank_points_delta": 36}, "player_summary": {"team": 1, "outcome": "win"}});
-        let whole = super::played_card(&m, None, &listed);
-        assert_eq!((whole.change.as_str(), whole.figures.len(), whole.credit.contains("stats.cc")), ("+36 RP", 10, true));
-        assert_eq!(super::played_card(&crate::replay::Match { id: "b2".into(), ..m }, None, &listed).change, "");
-        let small = super::rank_card(None, &listed).unwrap();
-        assert_eq!((small.score.as_str(), small.rank.as_str(), small.change.as_str(), small.figures.len()), ("4 \u{2013} 2", "Gold IV", "+36 RP", 0));
-        assert!(small.credit.contains("stats.cc"));
-        // Streamer mode keeps the rank off it, and off the one that would only tell of the rank.
-        {
-            let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-            let mut c = crate::siege::cfg::Cfg::default();
-            (c.hide.streamer, c.hide.ranks) = (true, true);
-            crate::siege::set(&c);
-            let hidden = super::played_card(&m, None, &listed);
-            assert!(hidden.rank.is_empty() && hidden.points.is_empty() && hidden.change.is_empty() && hidden.art.is_none());
-            assert_eq!((hidden.figures.len(), super::rank_card(None, &listed).is_none()), (10, true));
-            crate::siege::set(&crate::siege::cfg::Cfg::default());
-        }
-        // Each of them is drawn, the ones with nothing said of a rank too: up to 2.14.1 that
-        // closed Padloom.
-        for c in [&card, &whole, &small, &crate::toast::Card::default()] {
-            let (w, h, dots) = crate::toast::render_card(c, 1.0);
-            assert!(w > 200 && h > 80 && dots.len() == (w * h * 4) as usize);
-        }
-        assert!(super::rank_card(None, &serde_json::json!({"id": "c3", "player_summary": {"outcome": "loss"}})).is_none());
-    }
-
-    #[test]
     fn a_finished_match_becomes_a_card() {
         let m = serde_json::json!({
             "map": "club-house", "playlist": "ranked", "scores": [2, 4],
@@ -1109,8 +951,23 @@ mod tests {
         assert_eq!(figures, ["9", "5", "2", "1.80", "33%", "0", "0 / 6", "2 / 6", "1", "0"]);
         assert!(card.credit.contains("stats.cc") && card.tags.iter().any(|t| t.0 == "3K") && card.art.is_some());
         assert_eq!(card.accent, [0x35, 0xD6, 0x9B]);
-        let (w, h, dots) = crate::toast::render_card(&card, 1.0);
-        assert!(w > 200 && h > 120 && dots.len() == (w * h * 4) as usize);
+        // Streamer mode keeps the rank off it.
+        {
+            let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = crate::siege::cfg::Cfg::default();
+            (c.hide.streamer, c.hide.ranks) = (true, true);
+            crate::siege::set(&c);
+            let hidden = super::card_of(None, &m);
+            assert!(hidden.rank.is_empty() && hidden.points.is_empty() && hidden.change.is_empty() && hidden.art.is_none());
+            assert_eq!(hidden.figures.len(), 10);
+            crate::siege::set(&crate::siege::cfg::Cfg::default());
+        }
+        // Each of them is drawn, the ones with nothing said of a rank too: up to 2.14.1 that
+        // closed Padloom.
+        for c in [&card, &crate::toast::Card::default()] {
+            let (w, h, dots) = crate::toast::render_card(c, 1.0);
+            assert!(w > 200 && h > 80 && dots.len() == (w * h * 4) as usize);
+        }
     }
 
     use super::*;

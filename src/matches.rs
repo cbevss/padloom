@@ -2,8 +2,8 @@
 //!
 //! Rocket League, Counter-Strike 2, Dota 2 and League of Legends give Padloom their figures
 //! themselves (see `livescore`); any other game's are read off its scoreboard while that is on
-//! screen (see `scoreboard`). Siege's are in the replay it saves as each round ends (see
-//! `replay`), and its card is made in `tracker`.
+//! screen (see `scoreboard`). Siege's are in what the game itself keeps of a match, and its card
+//! is made in `siege::after`.
 //! What is collected stays on this PC and is forgotten when Padloom closes.
 
 use crate::lang::tr;
@@ -81,8 +81,8 @@ pub fn sync(config: &Config) {
     // The page of the match in the application overlay needs both, whatever else is shown.
     let (s, live) = (&config.siege, config.siege.app.on && config.siege.live.on);
     crate::fights::set(s.general.on && (s.report.on || live && s.live.report));
-    // So do the logos of those who use Padloom, which are asked for by the match's players.
-    crate::board::set(s.general.on && (s.board.on || live) || crate::siege::presence::wants(s));
+    // Who plays has to be known with any of the panels on, to show who of them uses Padloom.
+    crate::board::set(crate::siege::presence::wants(s));
     crate::siege::defuser::set(s.general.on && s.defuser.on);
     if config.match_card.on && config.match_card.boards {
         crate::scoreboard::start();
@@ -109,20 +109,22 @@ pub fn tell(game: &str, news: News) {
         News::Moment(card) if during != During::Off => crate::toast::strip(card, if during == During::Always { NOW_STAYS } else { MOMENT_STAYS }),
         News::Now(_) | News::Moment(_) => {}
         News::Over(outcome, mut card) => {
-            let tally = {
-                let mut all = lock(&TALLY);
-                let at = all.iter().position(|t| t.0 == game).unwrap_or_else(|| {
-                    all.push((game.to_string(), Tally::default()));
-                    all.len() - 1
-                });
-                all[at].1.add(outcome);
-                all[at].1
-            };
-            card.tags.extend(tally.tags());
+            card.tags.extend(count_in(game, outcome));
             *lock(&LAST) = Some(card.clone());
             crate::toast::card(card, CARD_STAYS);
         }
     }
+}
+
+/// Counts a match that is over. Gives what there is to say of the ones since Padloom started.
+pub fn count_in(game: &str, outcome: Outcome) -> Vec<(String, [u8; 3])> {
+    let mut all = lock(&TALLY);
+    let at = all.iter().position(|t| t.0 == game).unwrap_or_else(|| {
+        all.push((game.to_string(), Tally::default()));
+        all.len() - 1
+    });
+    all[at].1.add(outcome);
+    all[at].1.tags()
 }
 
 /// Shows the last match's card again, or made-up figures when there was none yet.
@@ -158,18 +160,18 @@ impl Tally {
     }
 }
 
-type Figure = (String, String, [u8; 3]);
+pub type Figure = (String, String, [u8; 3]);
 
-fn figure(label: &str, value: String, colour: [u8; 3]) -> Figure {
+pub fn figure(label: &str, value: String, colour: [u8; 3]) -> Figure {
     (tr(label).to_string(), value, colour)
 }
 
-fn plain(label: &str, value: f64) -> Figure {
+pub fn plain(label: &str, value: f64) -> Figure {
     figure(label, count(value), TEXT)
 }
 
 /// A share of something in percent; a dash when there was nothing to take a share of.
-fn percent(part: f64, whole: f64) -> String {
+pub fn percent(part: f64, whole: f64) -> String {
     if whole > 0.0 { format!("{:.0}%", share(part, whole).min(100.0)) } else { "\u{2013}".into() }
 }
 
@@ -184,7 +186,7 @@ fn kda(kills: f64, deaths: f64, assists: f64) -> Figure {
     figure("KDA", format!("{v:.2}"), if v >= 3.0 { GOOD } else if v >= 1.5 { TEXT } else { BAD })
 }
 
-fn kd(kills: f64, deaths: f64) -> Figure {
+pub fn kd(kills: f64, deaths: f64) -> Figure {
     let v = ratio(kills, deaths);
     figure("K/D", format!("{v:.2}"), kd_colour(v))
 }

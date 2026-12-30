@@ -102,10 +102,10 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Whether a player is using Padloom right now.
     pub fn signed(&self, r: &Report, who: usize) -> bool {
-        let (p, c) = (&r.players[who], &self.cfg.presence);
-        let whose = if p.you { c.own } else if p.mate { c.mates } else { c.foes };
-        c.on && c.report && whose && !(self.cfg.hide.streamer && c.streamer_hide) && !p.id.is_empty() && self.here.iter().any(|h| *h == p.id)
+        let p = &r.players[who];
+        !p.id.is_empty() && self.here.iter().any(|h| *h == p.id)
     }
 
     /// Writes a name, with Padloom's sign after it if they are using it. Says how wide it came

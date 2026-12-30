@@ -43,6 +43,9 @@ pub struct Seen {
     pub front: bool,
     pub minimised: bool,
     pub source: Source,
+    /// How long ago Siege saved its last round, and whether it takes one down right now.
+    pub saved: Option<Duration>,
+    pub recording: bool,
     pub phase: Phase,
     pub up: Up,
     /// Rounds the report holds, and whether you and the match are known in the last of them.
@@ -76,13 +79,17 @@ pub fn look(c: &Cfg, private: Vec<String>) -> Seen {
         Some(_) => Source::Replays,
         None => Source::Nothing,
     };
+    let folder = crate::replay::folder(false);
+    let file = |f: fn(&std::path::Path) -> Option<std::time::SystemTime>| folder.as_deref().and_then(f).map(|t| t.elapsed().unwrap_or_default());
     Seen {
         version: crate::updater::current_version().to_string(),
         windows: crate::platform::windows_name(),
-        running: crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || crate::replay::is_siege(&g.1)),
+        running: crate::replay::running().is_some(),
         front: crate::fights::siege_in_front(),
         minimised: spot::minimised(),
         source,
+        saved: file(crate::replay::last_saved),
+        recording: file(crate::replay::recording).is_some_and(|t| t < super::show::LONGEST),
         phase: super::show::phase(),
         up: super::show::up(),
         rounds: rounds.len(),
@@ -148,6 +155,8 @@ pub fn groups(c: &Cfg, s: &Seen) -> Vec<Group> {
             ("In front", yes(s.front), false),
             ("Minimised", yes(s.minimised), false),
             ("Rounds come from", source.to_string(), false),
+            ("Last round Siege saved", s.saved.map_or_else(|| tr("Siege keeps no match replays yet").to_string(), since), s.saved.is_none()),
+            ("Siege is recording a round", yes(s.recording), false),
             ("What is on right now", phase_name(s.phase).to_string(), false),
             ("Rounds held", s.rounds.to_string(), false),
             ("Your player is known", if s.rounds > 0 { yes(s.you) } else { "–".into() }, s.rounds > 0 && !s.you),
@@ -265,6 +274,7 @@ mod tests {
             windows: "Windows 11 (build 26300)".into(),
             running: true,
             source: Source::Log,
+            saved: Some(Duration::from_secs(40)),
             rounds: 3,
             you: true,
             screens: vec![Screen { name: "\\\\.\\DISPLAY1".into(), area: [0, 0, 1920, 1080], main: false }, screen.clone()],
@@ -312,8 +322,8 @@ mod tests {
         assert!(bad(&c, &s).is_empty(), "{:?}", bad(&c, &s));
         c.keys.live = c.keys.app.clone();
         c.general.monitor = "\\\\.\\DISPLAY7".into();
-        (s.you, s.answers.failed) = (false, 2);
-        assert_eq!(bad(&c, &s), ["Your player is known", "Monitor chosen", "Keys used twice", "Failed"]);
+        (s.you, s.answers.failed, s.saved) = (false, 2, None);
+        assert_eq!(bad(&c, &s), ["Last round Siege saved", "Your player is known", "Monitor chosen", "Keys used twice", "Failed"]);
     }
 
     #[test]

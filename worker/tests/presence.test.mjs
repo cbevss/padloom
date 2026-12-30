@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SECOND, id, own, psn, siege, world } from "./fakes.mjs";
+import { SECOND, forgetHidden, id, own, psn, siege, world } from "./fakes.mjs";
 
 const MATCH = id(900), NEXT = id(901);
+/** What a copy of Padloom goes by without an account. */
+const RUN = (n) => String(n).padStart(43, "r");
 const code = (got) => [got.status, got.error];
 
 /** Ten players in a lobby, each with a PC profile. `crew` of them have an account and have claimed theirs. */
@@ -158,14 +160,75 @@ test("another player's profile can't be shown, and nor can one that isn't in the
   assert.deepEqual(code(await beat(a, { ids: ids.slice(1) })), [400, "bad"]);
 });
 
-test("without a claim one can look but not be shown", async () => {
+test("without a claim one is shown as well", async () => {
   const { w, all: [a], beat, ids } = await lobby(1), token = await w.signIn(w.user("Birch"));
   await beat(a);
-  for (const share of [true, false]) {
-    const got = await w.api("presence", { match: MATCH, ids, share, profile: ids[5] }, token);
-    assert.deepEqual([got.here, got.sharing, got.why], [[a.profile], false, share ? "unclaimed" : undefined]);
-  }
+  const got = await w.api("presence", { match: MATCH, ids, share: true, profile: ids[5] }, token);
+  assert.deepEqual([got.here, got.sharing, got.why], [[a.profile, ids[5]], true, undefined]);
+  assert.deepEqual((await beat(a)).here, [a.profile, ids[5]]);
+  // A copy of Padloom from when it could be turned off still can.
+  assert.equal((await w.api("presence", { match: MATCH, ids, share: false, profile: ids[5] }, token)).sharing, false);
   assert.deepEqual((await beat(a)).here, [a.profile]);
+});
+
+test("and so is somebody without an account, who sees the others too", async () => {
+  const { w, all: [a], beat, ids } = await lobby(1), loose = (n, more = {}) => w.api("presence", { match: MATCH, ids, share: true, profile: ids[n], run: RUN(n), ...more });
+  await beat(a);
+  assert.deepEqual(await loose(5), { status: 200, ok: true, here: [a.profile, ids[5]], every: 15, lasts: 45, sharing: true });
+  assert.deepEqual((await loose(7)).here, [a.profile, ids[5], ids[7]]);
+  assert.deepEqual((await beat(a)).here, [a.profile, ids[5], ids[7]]);
+  // Two of them see each other with nobody signed in at all, and nothing of it is written down.
+  assert.deepEqual((await loose(5, { match: NEXT })).here, [ids[5]]);
+  assert.deepEqual((await loose(7, { match: NEXT })).here, [ids[5], ids[7]]);
+  assert.equal(w.count("playing"), 1);
+  assert.deepEqual(await w.api("presence/leave", { match: MATCH, run: RUN(5) }), { status: 200, ok: true });
+  assert.deepEqual((await beat(a)).here, [a.profile, ids[7]]);
+  await w.wait(45 * SECOND);
+  assert.deepEqual((await beat(a)).here, [a.profile]);
+});
+
+test("without an account nobody can be shown as a player somebody has claimed", async () => {
+  const { w, all: [a, b], beat, ids } = await lobby(2), loose = (profile, more = {}) => w.api("presence", { match: MATCH, ids, share: true, profile, run: RUN(1), ...more });
+  await beat(a);
+  const spoof = await loose(b.profile);
+  assert.deepEqual([spoof.sharing, spoof.why, spoof.here], [false, "unclaimed", []]);
+  assert.deepEqual((await beat(a)).here, [a.profile]);
+  // Nor without saying what it goes by, or with a session that isn't one.
+  for (const run of [undefined, "", "x", 5, `${RUN(1)}x`]) assert.deepEqual(code(await loose(ids[5], { run })), [401, "signin"]);
+  assert.deepEqual(code(await w.api("presence", { match: MATCH, ids, share: true, profile: ids[5], run: RUN(1) }, "A".repeat(43))), [401, "signin"]);
+  assert.deepEqual((await beat(a)).here, [a.profile]);
+});
+
+test("a profile that is claimed meanwhile is its owner's within a minute", async () => {
+  const { w, all: [a], beat, ids } = await lobby(1), loose = () => w.api("presence", { match: MATCH, ids, share: true, profile: ids[1], run: RUN(1) });
+  await beat(a);
+  assert.equal((await loose()).sharing, true);
+  const user = w.user("Birch", [psn("70000000999", "x")]);
+  w.links.set("playstation:70000000999", ids[1]);
+  const { token } = await own(w, user, ids[1]);
+  await w.wait(45 * SECOND);
+  assert.deepEqual([(await loose()).sharing, (await beat({ profile: ids[1], token })).sharing], [false, true]);
+});
+
+test("who asked to be left out of Padloom isn't shown", async () => {
+  const { w, all: [a], beat, ids } = await lobby(1);
+  await beat(a);
+  await w.env.PLAYERS.get("players").remove(ids[5], true, true);
+  forgetHidden();
+  const got = await w.api("presence", { match: MATCH, ids, share: true, profile: ids[5], run: RUN(5) });
+  assert.deepEqual([got.sharing, got.why, got.here], [false, undefined, [a.profile]]);
+  assert.deepEqual((await beat(a)).here, [a.profile]);
+});
+
+test("a match can't be filled up by those without an account", async () => {
+  const { w, all: [a], beat, ids } = await lobby(1);
+  await beat(a);
+  for (let n = 0; n < 60; n++) {
+    await w.api("presence", { match: MATCH, ids, share: true, profile: ids[5], run: RUN(100 + n) });
+    await w.wait(100);
+  }
+  assert.equal(w.env.PRESENCE.of(MATCH).object.sessions.size, 41);
+  assert.deepEqual((await beat(a)).here, [a.profile, ids[5]]);
 });
 
 test("the match's id isn't enough to be told who is there", async () => {
@@ -179,7 +242,7 @@ test("the match's id isn't enough to be told who is there", async () => {
   assert.deepEqual(await look(b.profile), []);
 });
 
-test("a claim that is stale, given up or released isn't shown any more", async () => {
+test("once a claim is stale, given up or released, one is shown like anybody without", async () => {
   const { w, all: [a, b], beat } = await lobby(2), store = w.env.ACCOUNTS.get("accounts");
   await beat(a);
   await beat(b);
@@ -187,13 +250,13 @@ test("a claim that is stale, given up or released isn't shown any more", async (
   assert.equal((await w.api("claims/recheck", { user: b.profile }, b.token)).claim.status, "stale");
   assert.deepEqual((await beat(a)).here, [a.profile]);
   const got = await beat(b);
-  assert.deepEqual([got.sharing, got.why], [false, "stale"]);
+  assert.deepEqual([got.sharing, got.why], [true, undefined]);
   assert.equal((await w.api("claims/remove", { user: a.profile }, a.token)).status, 200);
-  assert.deepEqual((await beat(b)).here, []);
-  assert.equal((await beat(a)).why, "unclaimed");
+  assert.deepEqual((await beat(b)).here, [b.profile]);
+  assert.equal((await beat(a)).sharing, true);
   assert.equal(await store.release("1", b.profile), true);
   await w.wait(45 * SECOND);
-  assert.equal((await beat(b)).why, "unclaimed");
+  assert.equal((await beat(b)).sharing, true);
 });
 
 test("nobody outside the lobby that was asked about is told of", async () => {
@@ -259,8 +322,9 @@ test("nothing in the match says who or where anyone is", async () => {
   const { w, all: [a, b], beat } = await lobby(2);
   await beat(a);
   await beat(b);
+  await w.api("presence", { match: MATCH, ids: [a.profile, id(6)], share: true, profile: id(6), run: RUN(5) });
   const { object, storage } = w.env.PRESENCE.of(MATCH), text = JSON.stringify([...object.sessions]);
-  for (const never of [a.user, b.user, "Player", "203.0.113.1", a.token, "Pawn", "Rook"]) assert.ok(!text.includes(never), never);
+  for (const never of [a.user, b.user, "Player", "203.0.113.1", a.token, RUN(5), "Pawn", "Rook"]) assert.ok(!text.includes(never), never);
   assert.deepEqual(storage.sql.exec("SELECT name FROM sqlite_master").toArray(), []);
 });
 

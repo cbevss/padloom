@@ -326,8 +326,7 @@ fn board(l: &mut List) {
     l.on("Cross out who is dead", "A red cross over the operator, and the name in red, until the next round.", |c| &mut c.board.fallen);
     l.on("Keep you at the top", "", |c| &mut c.board.you_top);
     l.on("Matches with them before", "", |c| &mut c.board.met);
-    l.on("Player details on a click", "", |c| &mut c.board.details);
-    l.on("Open profiles from the details", "", |c| &mut c.board.actions).so(|c| c.board.details, "Player details are turned off.").later();
+    l.on("Open profiles with a click", "In the application overlay. With that turned off, their details open beside them instead.", |c| &mut c.board.details);
     l.head("Sorting");
     l.on("Sort by clicking a heading", "The two teams stay apart.", |c| &mut c.board.sorting);
     l.on("Remember the order", "", |c| &mut c.board.remember_sort).so(|c| c.board.sorting, "Sorting is turned off.");
@@ -343,7 +342,8 @@ fn board(l: &mut List) {
     pick!(l, "Their order", "", HistorySort, |c| c.board.history_sort).so(|c| c.board.history, NONE).later();
     l.number("Wait before showing", "", |c| &mut c.board.history_ms, [0.0, 600.0, 10.0], "ms").so(|c| c.board.history, NONE).later();
     l.share("Size of the list", "", |c| &mut c.board.history_scale, [0.8, 1.5]).so(|c| c.board.history, NONE).later();
-    l.on("Pin it with a click", "", |c| &mut c.board.history_pin).so(|c| c.board.history, NONE).later();
+    let pins = l.on("Pin it with a click", "", |c| &mut c.board.history_pin);
+    pins.so(|c| c.board.history && !(c.board.details && c.app.on), "A click opens the player's profile, or the list of operators played is turned off.").later();
     l.head("Around the players");
     l.on("Operator bans", "", |c| &mut c.board.bans);
     l.on("Team averages", "", |c| &mut c.board.averages);
@@ -469,20 +469,8 @@ fn people(l: &mut List) {
     l.on("Colours that owners gave their profiles", "", |c| &mut c.people.accents);
     l.on("Banners that owners gave their profiles", "", |c| &mut c.people.banners);
     l.head("Overlay Presence");
-    const OFF: &str = "The Padloom logos are turned off.";
-    l.on("Show who is using Padloom", "The Padloom logo beside players in your match who have it open right now and share that.", |c| &mut c.presence.on);
-    pick!(l, "Share that I am using Padloom", "Players in your match who use Padloom see the logo beside your name. It needs a claimed profile. Nothing else about you is sent to them.", Share, |c| c.presence.share);
-    l.on("Teammates", "", |c| &mut c.presence.mates).so(|c| c.presence.on, OFF);
-    l.on("Opponents", "", |c| &mut c.presence.foes).so(|c| c.presence.on, OFF);
-    l.on("Yourself", "", |c| &mut c.presence.own).so(|c| c.presence.on, OFF);
-    l.on("On the Career page", "", |c| &mut c.presence.career).so(|c| c.presence.on, OFF).later();
-    l.on("On the Scoreboard page", "", |c| &mut c.presence.play).so(|c| c.presence.on, OFF).later();
-    l.on("In Live Match", "", |c| &mut c.presence.live).so(|c| c.presence.on, OFF).later();
-    l.on("In the damage report", "", |c| &mut c.presence.report).so(|c| c.presence.on, OFF).later();
-    l.on("Tooltip of the logo", "", |c| &mut c.presence.tips).so(|c| c.presence.on && c.general.tips, "The logos or tooltips are turned off.").later();
-    l.number("Size of the logo", "", |c| &mut c.presence.size, [12.0, 30.0, 1.0], "px").so(|c| c.presence.on, OFF);
-    l.on("Hide the logos in streamer mode", "", |c| &mut c.presence.streamer_hide).so(|c| c.presence.on, OFF).later();
-    l.on("Stop sharing in streamer mode", "", |c| &mut c.presence.streamer_stop).later();
+    l.on("Tooltip of the logo", "", |c| &mut c.presence.tips).so(|c| c.general.tips, "Tooltips are turned off, under General.");
+    l.number("Size of the logo", "", |c| &mut c.presence.size, [12.0, 30.0, 1.0], "px");
 }
 
 fn looks(l: &mut List) {

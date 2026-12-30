@@ -164,8 +164,18 @@ const NOT_GAMES: &[&str] = &["epicgameslauncher", "epicwebhelper", "unrealcefsub
 /// after the game has closed.
 const NOT_GAME_DIRS: &[&str] = &["\\riot games\\riot client", "\\epic games\\launcher\\", "\\epic games\\epic online services\\", "\\steamapps\\common\\wallpaper_engine\\", "\\steamapps\\common\\steamvr\\", "\\steamapps\\common\\steamworks shared\\", "\\steamapps\\common\\steam controller configs\\"];
 
+/// Whether a program is Siege, wherever it is installed: Ubisoft's launcher lets everybody choose
+/// a folder of their own. Its launcher and helpers ("RainbowSixLauncher.exe") aren't it.
+fn siege_itself(path: &str) -> bool {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase();
+    file.strip_suffix(".exe").is_some_and(|f| f == "rainbowsix" || f.starts_with("rainbowsix_"))
+}
+
 /// Game name from an executable path, if it's inside a game library folder.
 pub fn game_from_path(path: &str) -> Option<String> {
+    if siege_itself(path) {
+        return Some("Rainbow Six".to_string());
+    }
     let p = path.to_lowercase().replace('/', "\\");
     if !GAME_DIRS.iter().any(|d| p.contains(d)) || NOT_GAME_DIRS.iter().any(|d| p.contains(d)) {
         return None;
@@ -226,7 +236,9 @@ fn game_title(path: &str) -> Option<String> {
     static FOUND: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
     let p = path.replace('/', "\\");
     let lower = p.to_lowercase();
-    let (lib, at) = GAME_DIRS.iter().find_map(|d| lower.find(d).map(|i| (*d, i)))?;
+    let Some((lib, at)) = GAME_DIRS.iter().find_map(|d| lower.find(d).map(|i| (*d, i))) else {
+        return siege_itself(path).then(|| "Tom Clancy's Rainbow Six Siege".to_string());
+    };
     let rest = &p[at + lib.len()..];
     let folder = &rest[..rest.find('\\')?];
     let key = lower[..at + lib.len() + folder.len()].to_string();
@@ -335,6 +347,17 @@ mod game_tests {
         assert_eq!(super::game_title(r"Z:\Nowhere\steamapps\common\Tom Clancy's Rainbow Six Siege\RainbowSix.exe").as_deref(), Some("Tom Clancy's Rainbow Six Siege"));
         assert_eq!(super::game_title(r"Z:\Epic Games\rocketleague\Binaries\Win64\RocketLeague.exe"), None, "a code name is left to the exe's name");
         assert_eq!(super::game_title(r"C:\Windows\explorer.exe"), None);
+    }
+
+    #[test]
+    fn siege_is_found_wherever_it_is_installed() {
+        for there in [r"E:\Games\R6\RainbowSix.exe", r"D:\Ubisoft\Tom Clancy's Rainbow Six Siege\RainbowSix_BE.exe", r"C:\Program Files\Epic Games\RainbowSixSiege\RainbowSix_EAC.exe"] {
+            assert!(super::name_of_game(there).is_some_and(|n| crate::replay::is_siege(&n)), "{there}");
+        }
+        assert_eq!(super::name_of_game(r"E:\Games\R6\RainbowSix.exe").as_deref(), Some("Tom Clancy's Rainbow Six Siege"));
+        for not in [r"E:\Games\R6\RainbowSixLauncher.exe", r"E:\Games\R6\RainbowSixHelper.exe", r"E:\Games\R6\Notes.exe"] {
+            assert_eq!(game_from_path(not), None, "{not}");
+        }
     }
 
     #[test]

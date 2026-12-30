@@ -713,6 +713,8 @@ fn run(shared: Arc<Shared>) {
             crate::output::set_limits(config.macro_max_passes, config.macro_max_secs);
         }
 
+        // A key let go of with one of Padloom's windows in front may not have been heard.
+        crate::kbm::catch_up(fg_padloom, fg_padloom && !fg_hand, platform::key_is_down);
         // At once when the mouse is taken or given back, for what waits in between is needed then.
         if now_i.duration_since(fg_check) >= Duration::from_millis(300) || crate::siege::hand::in_front() != fg_hand {
             fg_check = now_i;

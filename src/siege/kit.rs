@@ -551,7 +551,9 @@ impl Tip {
             y += 16.0 * grow;
         }
         for (a, b) in &self.lines {
-            let used = c.words(what, a, l, y + 12.0 * grow, At::Left, wide * 0.62);
+            // As much as the figure leaves free, and never next to nothing beside a long one.
+            let free = (wide - ruler.wide(value, b) - 8.0).max(wide * 0.62);
+            let used = c.words(what, a, l, y + 12.0 * grow, At::Left, free);
             c.words(value, b, r, y + 12.0 * grow, At::Right, wide - used - 8.0);
             y += 16.0 * grow;
         }

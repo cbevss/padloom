@@ -6,7 +6,7 @@
 //! What the files look like was learnt from r6-dissect (see NOTICE.md) and from comparing the
 //! figures with finished matches.
 
-use crate::board::{Ban, Line, Past};
+use crate::board::{Ban, End, Line, Past};
 use crate::model::Player;
 use crate::fights::{Hit, Kill as Death, Report, Someone};
 use std::collections::{HashMap, HashSet};
@@ -21,9 +21,6 @@ const MOST: usize = 300 << 20;
 const PLAYING: Duration = Duration::from_secs(7 * 60);
 /// How long the final score stands.
 const FINAL: Duration = Duration::from_secs(60);
-/// How long after its last round a match may still be shown: one that ended before Padloom
-/// was started is old news.
-const NEWS: Duration = Duration::from_secs(3 * 60);
 /// The game writes a round in one go, in under a second; one just begun is left this long.
 const WRITTEN: Duration = Duration::from_millis(1200);
 
@@ -32,55 +29,25 @@ const WRITTEN: Duration = Duration::from_millis(1200);
 pub struct Round {
     /// The match it belongs to, by the same id stats.cc gives it.
     pub id: String,
-    pub map: u64,
     pub kind: u32,
     /// Which round it was, from 0.
     pub number: u32,
     /// How many rounds a match has, and how many more in overtime.
     pub rounds: [u32; 2],
-    /// The rounds won by each team once this one was over, and which team the player is on.
+    /// The rounds won by each team once this one was over.
     pub score: [u32; 2],
-    pub team: usize,
-    /// The player's row on the scoreboard when the round ended: totals for the whole match.
-    pub kills: u32,
-    pub deaths: u32,
-    pub assists: u32,
-    pub points: u32,
-    /// What happened in this round alone.
-    pub round_kills: u32,
-    pub headshots: u32,
-    pub first_kill: bool,
-    pub survived: bool,
-    /// How many were left against the player alone, when the round was won from there.
-    pub clutch: u32,
     /// The damage of the round.
     pub damage: Report,
     /// The round as the scoreboard needs it: everybody's.
     pub past: Past,
 }
 
-/// A match, added up from its rounds.
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct Match {
-    pub id: String,
-    pub map: u64,
-    pub kind: u32,
-    /// The player's team first.
-    pub score: [u32; 2],
-    pub kills: u32,
-    pub deaths: u32,
-    pub assists: u32,
-    pub points: u32,
-    /// How many of its rounds were there to read: fewer than were played when the player
-    /// left and came back.
-    pub seen: u32,
-    pub seen_kills: u32,
-    pub headshots: u32,
-    pub first_kills: u32,
-    pub survived: u32,
-    pub clutches: u32,
-    /// The most kills in one round.
-    pub best_round: u32,
+impl Round {
+    /// Whether the match ended with it: by its score, or because the game says so, as when a
+    /// team gave up.
+    pub fn last(&self) -> bool {
+        self.past.end.is_some() || over(self.score, self.rounds)
+    }
 }
 
 // ---- the file ----
@@ -248,9 +215,6 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
         .or_else(|| seats.iter().position(|s| s.id == playing))?;
     let mine = &seats[me];
     mine.row?;
-    let rose = |k: usize| mine.after[k].saturating_sub(mine.before[k].unwrap_or(0));
-    let won = score[mine.team] > started[mine.team];
-    let first = kills.iter().find(|k| k.of.is_some());
     let id = fact("id")?.to_string();
     let which = number("roundnumber").unwrap_or(0);
     let damage = damage(&body, &seats, &kills, me, Report { id: id.clone(), number: which, ..Default::default() });
@@ -258,11 +222,24 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     let kind = number("matchtype").unwrap_or(0);
     let rounds = [number("roundspermatch")?, number("roundspermatchovertime").unwrap_or(0)];
     let picks = picks(&body);
+    // Only the round that ended the match has this, said of whoever played on this PC: 1 is a
+    // match lost, 2 one won, and 5 one the others gave up. 7 is one that was called off.
+    let end = number("matchresult").map(|how| match (how, seats.iter().find(|s| s.id == playing)) {
+        (2 | 5, Some(s)) => End::Won(s.team),
+        (1, Some(s)) => End::Won(1 - s.team),
+        _ => End::Level,
+    });
     let mut past = Past {
         id: id.clone(),
         number: which,
         map: map_name(map).to_string(),
-        kind: kind_name(kind).to_string(),
+        kind: match fact("playlistcategory") {
+            // The kind of match doesn't tell these two apart: a flex one can be 2 or 22.
+            Some("459529061869") => "Ranked Solo/Duo",
+            Some("245225348570") => "Ranked Flex",
+            _ => kind_name(kind),
+        }
+        .to_string(),
         mode: if fact("gamemodeid") == Some("327933806") { "Bomb" } else { "" }.to_string(),
         rounds,
         score: Some(score),
@@ -271,6 +248,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
         lines: lines(&seats, &kills, &damage, me, (0..2).find(|&t| score[t] > started[t])),
         bans: picks.into_iter().filter(|p| p.2).map(|p| Ban { attacker: p.1, operator: operator_name(p.0).to_string(), by: None }).collect(),
         live: false,
+        end,
         ..Default::default()
     };
     past.tell(&damage);
@@ -278,26 +256,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     damage.map = past.map.clone();
     damage.attack = past.attack.map(|t| t == mine.team);
     damage.won = past.won.map(|t| t == mine.team);
-    Some(Round {
-        id,
-        map,
-        kind,
-        number: which,
-        rounds,
-        score,
-        team: mine.team,
-        kills: mine.after[0],
-        deaths: mine.after[1],
-        assists: mine.after[2],
-        points: mine.after[3],
-        round_kills: rose(0),
-        headshots: kills.iter().filter(|k| k.credit == Some(me) && k.headshot).count() as u32,
-        first_kill: first.is_some_and(|k| k.credit == Some(me)),
-        survived: rose(1) == 0,
-        clutch: if won { left_alone(&seats, &kills, me) } else { 0 },
-        damage,
-        past,
-    })
+    Some(Round { id, kind, number: which, rounds, score, damage, past })
 }
 
 /// What is said of an operator when both sides have chosen: that it is one, for which side, and
@@ -492,30 +451,6 @@ pub fn over(score: [u32; 2], [rounds, extra]: [u32; 2]) -> bool {
     rounds > 0 && if least >= half && rounds % 2 == 0 { most > half + extra / 2 || most + least >= rounds + extra } else { most > half }
 }
 
-/// Adds a match up from its rounds, in the order they were played.
-pub fn sum(rounds: &[Round]) -> Option<Match> {
-    let last = rounds.last()?;
-    let add = |f: fn(&Round) -> u32| rounds.iter().map(f).sum::<u32>();
-    Some(Match {
-        id: last.id.clone(),
-        map: last.map,
-        kind: last.kind,
-        score: [last.score[last.team], last.score[1 - last.team]],
-        // The board counts on through the match, so its last row has rounds that weren't seen too.
-        kills: last.kills,
-        deaths: last.deaths,
-        assists: last.assists,
-        points: last.points,
-        seen: rounds.len() as u32,
-        seen_kills: add(|r| r.round_kills),
-        headshots: add(|r| r.headshots),
-        first_kills: add(|r| r.first_kill as u32),
-        survived: add(|r| r.survived as u32),
-        clutches: add(|r| (r.clutch > 0) as u32),
-        best_round: rounds.iter().map(|r| r.round_kills).max().unwrap_or(0),
-    })
-}
-
 /// What the game calls the maps it numbers. One not listed is left unnamed.
 pub fn map_name(id: u64) -> &'static str {
     match id {
@@ -654,13 +589,18 @@ fn operator_name(portrait: u64) -> &'static str {
 
 /// The folder the replays are in, beside the game.
 fn replays_beside(program: &Path) -> Option<PathBuf> {
-    Some(program.parent()?.join("MatchReplay")).filter(|f| f.is_dir())
+    // The first round ever is being taken down before there is a folder to save it in.
+    Some(program.parent()?.join("MatchReplay")).filter(|f| f.is_dir() || f.with_file_name(TAKEN_DOWN).is_dir())
+}
+
+/// The program of the Siege that is running.
+pub fn running() -> Option<String> {
+    crate::platform::running_games().into_iter().find(|g| is_siege(&g.0) || is_siege(&g.1)).map(|g| g.1)
 }
 
 /// Where the running Siege keeps its replays, or the one installed when it isn't running.
 pub fn folder(running_only: bool) -> Option<PathBuf> {
-    let running = crate::platform::running_games().into_iter().map(|g| g.1).find(|p| p.to_lowercase().contains("rainbow six"));
-    match running {
+    match running() {
         Some(p) => replays_beside(Path::new(&p)),
         None if running_only => None,
         None => crate::livescore::steam_game_folder(359550).map(|f| f.join("MatchReplay")).filter(|f| f.is_dir()),
@@ -674,10 +614,18 @@ fn matches(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Beside the replays: where a round is while it is played.
+const TAKEN_DOWN: &str = "DissectTmp";
+
+/// When Siege last saved a round.
+pub fn last_saved(folder: &Path) -> Option<SystemTime> {
+    std::fs::metadata(rounds_in(matches(folder).first()?).last()?).ok()?.modified().ok()
+}
+
 /// When the round began that Siege is taking down right now, by the file it has for that in the
 /// folder beside its replays. There is none between rounds, nor outside of a match.
-pub fn recording(folder: &Path) -> Option<std::time::SystemTime> {
-    let there = std::fs::read_dir(folder.with_file_name("DissectTmp")).ok()?.flatten();
+pub fn recording(folder: &Path) -> Option<SystemTime> {
+    let there = std::fs::read_dir(folder.with_file_name(TAKEN_DOWN)).ok()?.flatten();
     there.filter(|e| e.file_name().to_string_lossy().ends_with("_StreamInfo.tmprec")).filter_map(|e| e.metadata().ok()?.created().ok()).max()
 }
 
@@ -773,11 +721,11 @@ impl Reader {
         }
     }
 
-    /// Everything read of the match a folder's last round belongs to, if that round ended it.
-    /// Leaving a match and coming back starts a second folder for it, so the ones before are
+    /// Every round there is of the match a folder's last round belongs to, if that round ended
+    /// it. Leaving a match and coming back starts a second folder for it, so the ones before are
     /// looked in too.
-    fn ended(&mut self, all: &[PathBuf], n: usize) -> Option<Match> {
-        let last = rounds_in(all.get(n)?).pop().and_then(|f| self.round(&f)).filter(|r| over(r.score, r.rounds))?;
+    fn ended(&mut self, all: &[PathBuf], n: usize) -> Option<Vec<Past>> {
+        let last = rounds_in(all.get(n)?).pop().and_then(|f| self.round(&f)).filter(Round::last)?;
         let mut rounds: Vec<Round> = Vec::new();
         for (i, dir) in all.iter().enumerate().skip(n).take(4) {
             let files = rounds_in(dir);
@@ -788,36 +736,22 @@ impl Reader {
         }
         rounds.sort_by_key(|r| r.number);
         rounds.dedup_by_key(|r| r.number);
-        sum(&rounds)
+        Some(rounds.into_iter().map(|r| r.past).collect())
     }
 
-    /// One look at the folder: reads a round that is new, and gives the match when it has just
-    /// ended and hasn't been given before.
-    pub fn look(&mut self, folder: &Path, who: &Player, told: impl Fn(&str) -> bool) -> Option<Match> {
-        self.looks_for(who);
-        let all = matches(folder);
-        let files = rounds_in(all.first()?);
-        self.read.retain(|f, _| all.iter().take(4).any(|d| f.starts_with(d)));
-        let last = files.last().filter(|f| age(f).is_some_and(|a| a >= WRITTEN))?;
-        let news = age(last).is_some_and(|a| a < NEWS);
-        if let Some(round) = self.round(last) {
-            if news && over(round.score, round.rounds) && !told(&round.id) {
-                return self.ended(&all, 0);
-            }
-        }
-        // While a round is played there is time for the ones before it, one at a look.
-        let left = files.iter().rev().find(|f| !self.read.contains_key(*f)).cloned();
-        if let Some(f) = left.filter(|_| news) {
-            self.round(&f);
-        }
-        None
+    /// All of the match that ended last, once it has: its earlier rounds were read while it was
+    /// played, so this takes no time then.
+    pub fn whole(&mut self, folder: &Path) -> Option<Vec<Past>> {
+        self.ended(&matches(folder), 0)
     }
 
     /// The last round of the match being played, and how long ago it was saved. None before its
     /// first is over, and a while after its last.
     pub fn just_played(&mut self, folder: &Path, who: &Player) -> Option<(Round, Duration)> {
         self.looks_for(who);
-        let last = rounds_in(matches(folder).first()?).pop()?;
+        let all = matches(folder);
+        self.read.retain(|f, _| all.iter().take(4).any(|d| f.starts_with(d)));
+        let last = rounds_in(all.first()?).pop()?;
         let ago = age(&last).filter(|a| (WRITTEN..PLAYING).contains(a))?;
         self.round(&last).map(|r| (r, ago))
     }
@@ -832,8 +766,8 @@ impl Reader {
         self.round(&next)
     }
 
-    /// The last finished match there is, and how long ago it ended.
-    pub fn newest(&mut self, folder: &Path, who: &Player) -> Option<(Match, Duration)> {
+    /// The rounds of the last finished match there is, and how long ago it ended.
+    pub fn newest(&mut self, folder: &Path, who: &Player) -> Option<(Vec<Past>, Duration)> {
         self.looks_for(who);
         let all = matches(folder);
         (0..all.len().min(6)).find_map(|n| {
@@ -862,7 +796,7 @@ pub fn report(folder: &Path, who: &Player, from: usize, most: usize) {
         let mut reader = Reader { who: who.clone(), ..Default::default() };
         let name = all[n].file_name().unwrap_or_default().to_string_lossy().into_owned();
         match reader.ended(&all, n) {
-            Some(m) => println!("{name} {} ms {m:?}", began.elapsed().as_millis()),
+            Some(rounds) => println!("{name} {} ms {} rounds {:?}", began.elapsed().as_millis(), rounds.len(), crate::board::of(rounds).and_then(|t| crate::siege::after::card(&t)).map(|c| c.words())),
             None => println!("{name} not finished"),
         }
     }
@@ -965,6 +899,16 @@ mod tests {
         // Nothing is in it while the round is on, and that is enough.
         std::fs::write(there.join("P1_1_Y2026_StreamInfo.tmprec"), b"").unwrap();
         assert!(recording(&saved).is_some_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(60))));
+        // On a PC where no round was ever saved there is no folder for them yet.
+        assert_eq!(replays_beside(&root.join("RainbowSix.exe")), Some(saved.clone()));
+        std::fs::remove_dir(&saved).unwrap();
+        assert_eq!(replays_beside(&root.join("RainbowSix.exe")), Some(saved.clone()));
+        std::fs::remove_dir_all(&there).unwrap();
+        assert_eq!((replays_beside(&root.join("RainbowSix.exe")), last_saved(&saved)), (None, None));
+        std::fs::create_dir_all(saved.join("Match-2026-01-01_10-00-00-1")).unwrap();
+        assert_eq!(last_saved(&saved), None);
+        std::fs::write(saved.join("Match-2026-01-01_10-00-00-1").join("a-R01.rec"), b"x").unwrap();
+        assert!(last_saved(&saved).is_some());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -976,14 +920,8 @@ mod tests {
 
     impl Made {
         fn new(number: u32, started: [u32; 2], score: [u32; 2], before: [[u32; 4]; 4]) -> Self {
-            let mut head = b"dissect\0made up".to_vec();
-            let mut say = |name: &str, value: &str| {
-                for w in [name, value] {
-                    head.extend((w.len() as u32).to_le_bytes());
-                    head.extend([0; 4]);
-                    head.extend(w.as_bytes());
-                }
-            };
+            let mut made = Made { head: b"dissect\0made up".to_vec(), body: vec![7; 50] };
+            let mut say = |name: &str, value: &str| made.say(name, value);
             let people = Self::people();
             for (i, (name, id, team)) in people.iter().enumerate() {
                 say("playerid", &(100 + i).to_string());
@@ -1006,7 +944,6 @@ mod tests {
             ] {
                 say(name, &value);
             }
-            let mut made = Made { head, body: vec![7; 50] };
             for (i, (name, id, _)) in people.iter().enumerate() {
                 made.row(i, &[(KILLS, before[i][0]), (DEATHS, before[i][1]), (ASSISTS, before[i][2]), (POINTS, before[i][3])]);
                 made.body.extend([1, 2, 3]);
@@ -1019,6 +956,15 @@ mod tests {
                 made.body.extend(id.as_bytes());
             }
             made
+        }
+
+        /// One of the facts at the front.
+        fn say(&mut self, name: &str, value: &str) {
+            for w in [name, value] {
+                self.head.extend((w.len() as u32).to_le_bytes());
+                self.head.extend([0; 4]);
+                self.head.extend(w.as_bytes());
+            }
         }
 
         fn people() -> [(&'static str, &'static str, usize); 4] {
@@ -1098,6 +1044,11 @@ mod tests {
         }
     }
 
+    /// The line of whoever the round was read for.
+    fn mine(r: &Round) -> &Line {
+        r.past.lines.iter().find(|l| l.you).unwrap()
+    }
+
     fn who(name: &str, id: &str) -> Player {
         Player { username: name.into(), id: id.into(), ..Default::default() }
     }
@@ -1121,14 +1072,14 @@ mod tests {
     fn a_round_is_read_off_its_scoreboard() {
         let file = a_round().file();
         let r = read(&file, &who("nordwind", "")).unwrap();
-        assert_eq!((r.id.as_str(), map_name(r.map), kind_name(r.kind), r.number), ("made-up-match", "Club House", "Ranked", 3));
-        assert_eq!((r.kills, r.deaths, r.assists, r.points), (6, 2, 1, 1900));
-        assert_eq!((r.score, r.team, r.round_kills, r.headshots), ([1, 3], 1, 2, 1));
-        assert!(r.first_kill && r.survived);
-        assert_eq!(r.clutch, 1);
+        assert_eq!((r.id.as_str(), r.past.map.as_str(), r.past.kind.as_str(), r.number), ("made-up-match", "Club House", "Ranked", 3));
+        let l = mine(&r);
+        assert_eq!((l.sums, r.score, l.team, l.kills, l.headshots), ([1900, 6, 2, 1], [1, 3], 1, 2, 1));
+        assert!(l.opened && !l.died && l.clutch && !r.last());
         // Another player's row, found by their name; and by their profile when the name has changed.
         let pawn = read(&file, &who("PAWN2", "")).unwrap();
-        assert_eq!((pawn.team, pawn.kills, pawn.deaths, pawn.survived, pawn.clutch), (0, 3, 3, false, 0));
+        let l = mine(&pawn);
+        assert_eq!((l.team, l.sums[1], l.sums[2], l.died, l.clutch), (0, 3, 3, true, false));
         assert_eq!(read(&file, &who("New name", "0000000d-0000-4000-8000-00000000000d")), Some(pawn));
         // Somebody who wasn't in the match: then it is whoever played on this PC.
         assert_eq!(read(&file, &who("Nobody", "")), Some(r));
@@ -1276,7 +1227,7 @@ mod tests {
         r.row(1, &[(KILLS, 1)]);
         r.kill("Birch", "Pawn2", false);
         let r = read(&r.file(), &who("Nordwind", "")).unwrap();
-        assert_eq!((r.round_kills, r.headshots, r.first_kill, r.clutch), (1, 1, true, 0));
+        assert_eq!((mine(&r).kills, mine(&r).headshots, mine(&r).opened, mine(&r).clutch), (1, 1, true, false));
         // A team mate whose name the game left blank is still a team mate: with them gone the
         // player was alone, and won.
         let mut r = Made::new(0, [0, 0], [0, 1], [[0; 4]; 4]);
@@ -1288,7 +1239,7 @@ mod tests {
         r.row(3, &[(KILLS, 1)]);
         r.kill("Pawn2", "", false);
         let r = read(&r.file(), &who("Nordwind", "")).unwrap();
-        assert_eq!((r.clutch, r.survived, r.first_kill), (2, true, false));
+        assert_eq!((mine(&r).clutch, mine(&r).died, mine(&r).opened), (true, false, false));
     }
 
     #[test]
@@ -1304,7 +1255,39 @@ mod tests {
     }
 
     #[test]
-    fn a_match_ends_with_its_last_round_and_is_told_once() {
+    fn the_game_says_itself_who_won() {
+        // As it is said of whoever played on this PC, who is on the second team here.
+        let ended = |how: Option<u32>, score: [u32; 2]| {
+            let mut m = Made::new(2, [0, 2], score, [[0; 4]; 4]);
+            if let Some(how) = how {
+                m.say("matchresult", &how.to_string());
+            }
+            // Read for one of the others it is the same.
+            let r = [who("Nordwind", ""), who("Pawn2", "")].map(|w| read(&m.file(), &w).unwrap());
+            assert_eq!(r[0].past.end, r[1].past.end);
+            (r[0].past.end, r[0].last())
+        };
+        assert_eq!(ended(None, [0, 3]), (None, false));
+        // The others gave up, long before the score would have said so.
+        assert_eq!(ended(Some(5), [0, 2]), (Some(End::Won(1)), true));
+        assert_eq!((ended(Some(2), [0, 4]), ended(Some(1), [4, 0])), ((Some(End::Won(1)), true), (Some(End::Won(0)), true)));
+        assert_eq!(ended(Some(7), [0, 2]), (Some(End::Level), true));
+    }
+
+    #[test]
+    fn the_playlist_says_which_ranked_it_was() {
+        let kind = |playlist: Option<&str>| {
+            let mut m = Made::new(2, [0, 2], [0, 3], [[0; 4]; 4]);
+            if let Some(p) = playlist {
+                m.say("playlistcategory", p);
+            }
+            read(&m.file(), &who("Nordwind", "")).unwrap().past.kind
+        };
+        assert_eq!([kind(Some("459529061869")), kind(Some("245225348570")), kind(None)], ["Ranked Solo/Duo", "Ranked Flex", "Ranked"]);
+    }
+
+    #[test]
+    fn a_match_ends_with_its_last_round_and_is_there_as_a_whole() {
         let dir = std::env::temp_dir().join(format!("padloom-replays-{}", std::process::id()));
         let (first, second) = (dir.join("Match-2026-01-01_10-00-00-1"), dir.join("Match-2026-01-01_10-20-00-1"));
         std::fs::create_dir_all(&first).unwrap();
@@ -1316,14 +1299,13 @@ mod tests {
         };
         let me = who("Nordwind", "");
         let mut reader = Reader::default();
-        let nothing_told = |_: &str| false;
         assert_eq!(reader.just_played(&dir, &me), None);
         save(first.join("a-R01.rec"), &a_round(), 400);
-        assert_eq!(reader.look(&dir, &me, nothing_told), None);
+        assert_eq!(reader.whole(&dir), None);
         // There is no folder for the match come back to yet, so this is the one being played.
         std::fs::remove_dir(&second).unwrap();
         let (r, ago) = reader.just_played(&dir, &me).unwrap();
-        assert_eq!((r.score, r.team, r.kills, r.deaths, r.assists), ([1, 3], 1, 6, 2, 1));
+        assert_eq!((r.score, mine(&r).team, mine(&r).sums), ([1, 3], 1, [1900, 6, 2, 1]));
         assert!((399..410).contains(&ago.as_secs()));
         std::fs::create_dir_all(&second).unwrap();
         // The player left, came back (a second folder), and died in the round that won it.
@@ -1333,17 +1315,20 @@ mod tests {
         last.kill("Rook1", "YOU", false);
         save(second.join("b-R01.rec"), &last, 0);
         // Written this very moment: the game may not be done with it.
-        assert_eq!(reader.look(&dir, &me, nothing_told), None);
+        assert_eq!(reader.just_played(&dir, &me), None);
         save(second.join("b-R01.rec"), &last, 5);
-        assert!(over(reader.just_played(&dir, &me).unwrap().0.score, [6, 3]), "the match is over");
-        let m = reader.look(&dir, &me, nothing_told).unwrap();
-        assert_eq!((m.score, m.kills, m.deaths, m.assists), ([4, 1], 6, 3, 1));
-        assert_eq!((m.seen, m.survived, m.clutches, m.first_kills, m.best_round, m.headshots), (2, 1, 1, 1, 2, 1));
-        assert_eq!(reader.look(&dir, &me, |id| id == "made-up-match"), None);
-        // An old match isn't news, but it is still the last one there was.
+        assert!(reader.just_played(&dir, &me).unwrap().0.last(), "the match is over");
+        let rounds = reader.whole(&dir).unwrap();
+        assert_eq!(rounds.iter().map(|r| r.number).collect::<Vec<_>>(), [3, 4]);
+        // All of it is on the card, the rounds from before the player came back too.
+        let t = crate::board::of(rounds.clone()).unwrap();
+        let you = t.teams[0].rows.iter().find(|r| r.you).unwrap();
+        assert_eq!((t.teams[0].score, t.teams[1].score, t.result, you.sums), (4, 1, Some(crate::matches::Outcome::Win), [1900, 6, 3, 1]));
+        assert_eq!((you.rounds, you.lived, you.clutches, you.opened, you.headshots, you.each.iter().map(|e| e.kills).max()), (2, 1, 1, 1, 1, Some(2)));
+        // A while later it is still the last one there was.
         save(second.join("b-R01.rec"), &last, 900);
-        assert_eq!(reader.look(&dir, &me, nothing_told), None);
-        assert!(reader.newest(&dir, &me).is_some_and(|(was, ago)| was == m && ago.as_secs() >= 899));
+        assert_eq!(reader.just_played(&dir, &me), None);
+        assert!(reader.newest(&dir, &me).is_some_and(|(was, ago)| was == rounds && ago.as_secs() >= 899));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -555,12 +555,32 @@ fn heard() {
     *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
 }
 
+/// When a line was written that tells of a match, as the log has it: in milliseconds since 1970.
+/// Most lines are about other things, and go on being written when no match can be heard: they
+/// say nothing of whether one is followed. In a match these are never more than 80 s apart, and
+/// outside of one there are none.
+fn told_at(line: &str) -> Option<i64> {
+    let said = &line[line.find(SIGN)? + SIGN.len()..];
+    let kind = said.split('"').next()?;
+    if !KINDS.contains(&kind) && !table::KINDS.contains(&kind) {
+        return None;
+    }
+    let at = said.rsplit_once("\"creationTime\":")?.1;
+    at[..at.find(|c: char| !c.is_ascii_digit()).unwrap_or(at.len())].parse().ok()
+}
+
+/// How long ago that was.
+fn ago(told: i64) -> Duration {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    now.saturating_sub(Duration::from_millis(told.max(0) as u64))
+}
+
 fn follow() {
     let Some(folder) = std::env::var_os("APPDATA").map(|a| Path::new(&a).join(FOLDER)) else { return };
     let mut tail: Option<(Tail, Match)> = None;
     let mut played = false;
     loop {
-        let playing = (crate::fights::wanted() || crate::board::wanted() || crate::siege::defuser::wanted()) && crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || g.1.to_lowercase().contains("rainbow six"));
+        let playing = (crate::fights::wanted() || crate::board::followed() || crate::siege::defuser::wanted()) && crate::replay::running().is_some();
         if !playing {
             tail = None;
             if std::mem::take(&mut played) {
@@ -580,21 +600,25 @@ fn follow() {
                 // What is there already is read through for the match being played, which may have
                 // begun the day before. Only a round that ended just now is shown.
                 let (mut game, mut ended) = (Match::default(), Vec::<Report>::new());
-                let (mut next, mut now) = (true, None);
+                let (mut next, mut now, mut told) = (true, None, None);
                 for file in there.iter().rev().take(2).rev() {
                     let mut t = Tail::new(file.clone());
-                    t.more(|line| match game.take(line) {
-                        Some(Heard::Ended(r)) => {
-                            ended.retain(|e| e.id == r.id);
-                            ended.push(*r);
-                            next = false;
+                    t.more(|line| {
+                        told = told_at(line).or(told);
+                        match game.take(line) {
+                            Some(Heard::Ended(r)) => {
+                                ended.retain(|e| e.id == r.id);
+                                ended.push(*r);
+                                next = false;
+                            }
+                            Some(Heard::Next) => next = true,
+                            None => {}
                         }
-                        Some(Heard::Next) => next = true,
-                        None => {}
                     });
                     now = Some(t);
                 }
-                let fresh = std::fs::metadata(newest).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t < FRESH);
+                let age = told.map_or(OLD, ago);
+                let fresh = age < FRESH;
                 let last = if fresh && !next { ended.pop() } else { None };
                 ended.into_iter().for_each(crate::fights::keep);
                 if fresh {
@@ -604,7 +628,6 @@ fn follow() {
                     show::set_dropped(game.dropped.map(|_| Instant::now()));
                 }
                 // Of a match that is long over nothing is shown.
-                let age = std::fs::metadata(newest).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or(OLD);
                 let past = game.table.ended();
                 if let Some(now) = game.table.news().filter(|_| age < OLD) {
                     let id = now.id.clone();
@@ -617,7 +640,12 @@ fn follow() {
                 tail = now.map(|t| (t, game));
             }
             Some((t, game)) => {
+                // The reports of rounds that ended just now.
+                let mut fresh: Vec<Report> = Vec::new();
                 let mut hear = |line: &str| {
+                    if told_at(line).is_none() {
+                        return;
+                    }
                     let (id, was) = (game.id.clone(), game.dropped);
                     let told = game.take(line);
                     heard();
@@ -625,15 +653,17 @@ fn follow() {
                         crate::fights::new_match(&game.id);
                         show::new_match();
                     }
-                    // First that the round is over, then its report: it comes up for the end.
                     // Told the same again nothing happens.
                     show::set_phase(game.phase);
                     show::set_dead(game.dead);
                     if game.dropped != was {
                         show::set_dropped(game.dropped.map(|_| Instant::now()));
                     }
-                    if let Some(Heard::Ended(r)) = told {
-                        crate::fights::put(*r);
+                    match told {
+                        Some(Heard::Ended(r)) => fresh.push(*r),
+                        // The next round is on already: they are only to look back at.
+                        Some(Heard::Next) => fresh.drain(..).for_each(crate::fights::keep),
+                        None => {}
                     }
                 };
                 t.more(&mut hear);
@@ -647,7 +677,11 @@ fn follow() {
                 }
                 if let Some(now) = game.table.news() {
                     crate::board::stands(now, Duration::ZERO);
+                    // The card of a match this round decided goes first, and then the round's
+                    // report: the two are never up together.
+                    crate::siege::after::look();
                 }
+                fresh.into_iter().for_each(crate::fights::put);
             }
         }
         std::thread::sleep(Duration::from_millis(400));
@@ -710,6 +744,35 @@ pub fn stages(folder: &Path, id: &str, rounds: u32, playing: bool) -> Vec<(crate
         told.push((n, ended));
     }
     told
+}
+
+#[cfg(test)]
+mod told {
+    use super::*;
+
+    #[test]
+    fn only_what_tells_of_a_match_counts_as_following_one() {
+        let said = |kind: &str| format!(r#"[2026-01-01 10:00:00.000] [info] [SetupPipeServer] {{"type":"{kind}","game":"siege","content":{{}},"creationTime":1767261600123}}"#);
+        assert_eq!([told_at(&said("phase_changed")), told_at(&said("player_stats_changed"))], [Some(1767261600123); 2]);
+        // The rest goes on whether or not a match can be heard.
+        for other in [said("started_queuing").as_str(), "[2026-01-01 10:00:00.000] [info] [UpdateManager] Nothing new", "[2026-01-01 10:00:00.000] [info] [SetupPipeServer] Connected", ""] {
+            assert_eq!(told_at(other), None, "{other}");
+        }
+        assert!(ago(1767261600123) > Duration::from_secs(60) && ago(i64::MAX) == Duration::ZERO);
+    }
+}
+
+/// For the tests that go over real logs: after every line what it changed, as `follow` has it.
+#[cfg(test)]
+pub fn each(folder: &Path, mut f: impl FnMut(&str, Option<crate::board::Now>, Vec<crate::board::Past>)) {
+    let mut game = Match::default();
+    for file in files(folder) {
+        Tail::new(file).more(|line| {
+            game.take(line);
+            let ended = game.table.ended();
+            f(line, game.table.news(), ended);
+        });
+    }
 }
 
 #[cfg(test)]

@@ -35,6 +35,8 @@ pub fn is_ours(window: isize) -> bool {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let at = ((l & 0xFFFF) as i16 as i32, (l >> 16 & 0xFFFF) as i16 as i32);
+    // The button that asked for the mouse is let go of over the panel it was asked for.
+    crate::kbm::told(msg, w);
     unsafe {
         let mouse = || lock(&MICE[(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize).min(9)]);
         match msg {

@@ -59,7 +59,6 @@ pub(super) fn place_of(to: Go, me: Option<Player>) -> Place {
         // What the two of them have played is on your side of it.
         (About::Encounters, Some(me)) if !me.is(&who) => Place::Encounter { who: me, with: who },
         (About::Encounters, _) => Place::Profile { who, part: Part::Encounters },
-        (About::Matches, _) => Place::Profile { who, part: Part::Matches },
         (About::Profile, _) => Place::page_of(who),
     }
 }
@@ -237,10 +236,6 @@ impl App {
                 live.report.round(n);
                 live.reports = true;
             }
-            Some(Want::Player(id, with_you)) if c.live.report => {
-                live.report.player(&id, with_you);
-                live.reports = true;
-            }
             _ => {}
         }
         if moving {
@@ -343,7 +338,6 @@ mod tests {
         // The matches with somebody are yours with them; without knowing who you are, theirs.
         assert!(matches!(place_of(go(About::Encounters), Some(me.clone())), Place::Encounter { who, with } if who.is(&me) && with.username == "Birch"));
         assert!(matches!(place_of(go(About::Encounters), None), Place::Profile { part: Part::Encounters, .. }));
-        assert!(matches!(place_of(go(About::Matches), Some(me)), Place::Profile { part: Part::Matches, .. }));
     }
 
     #[test]

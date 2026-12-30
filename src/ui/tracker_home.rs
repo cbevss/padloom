@@ -524,7 +524,7 @@ impl App {
                 let room = (ui.available_width() - 230.0).max(160.0);
                 ui.allocate_ui_with_layout(vec2(room, 10.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(room);
-                    note(ui, "As soon as a match ends, Padloom puts your result, K/D and the rest of your report in the corner of the screen. It works them out itself from the replay Siege saves after each round, so Match Replay has to be on in Siege's settings. Your rank points follow once stats.cc has them. Without a replay the whole card comes from stats.cc, a few minutes after the match. It never takes the mouse or the keyboard.", muted());
+                    note(ui, "Right after a match's last round, Padloom shows in the corner of the screen whether you won, your K/D and the rest of your figures. All of it is worked out on this PC, so there is nothing to wait for; for that, Match Replay has to be on in Siege's settings. Siege doesn't save your rank points: My Profile has them about two minutes after a match. The card never takes the mouse or the keyboard.", muted());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     toggle(ui, &mut cfg.tracker.card);

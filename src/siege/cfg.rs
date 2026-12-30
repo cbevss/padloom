@@ -224,7 +224,6 @@ group!(
         ops: bool = true,
         met: bool = true,
         details: bool = true,
-        actions: bool = true,
         tips: bool = true,
         review: bool = true,
         history: bool = true,
@@ -261,7 +260,7 @@ choice!(
     /// Everything a column of the scoreboard can be.
     Col {
         Name = "Player name", Flex = "Ranked Flex", Solo = "Ranked Solo/Duo", Level = "Level", Matches = "Matches", Wr = "Win rate", Kd = "KD", Kpm = "Kills per match", Hs = "Headshot percentage",
-        Atk = "Attack operators", Def = "Defence operators", Max2 = "Highest Ranked 2.0", Max3 = "Highest Ranked 3.0", Max = "Highest rank ever", Score = "Score", Kda = "K / D / A", Kills = "Kills", Deaths = "Deaths", Assists = "Assists",
+        Atk = "Attack operators", Def = "Defence operators", Max2 = "Highest Ranked 2.0", Max3 = "Highest Ranked 3.0", Rank = "Current rank", Max = "Highest rank ever", Score = "Score", Kda = "K / D / A", Kills = "Kills", Deaths = "Deaths", Assists = "Assists",
         Entries = "Entries", Opened = "Opening kills", Fell = "Opening deaths", EntryDiff = "Entry differential", Kpr = "Kills per round", Dpr = "Damage per round", Srv = "Survival percentage", Clutch = "Clutches",
         Ping = "Ping", Dealt = "Total damage", Taken = "Damage received", Heads = "Headshots", PlayHs = "Match headshot percentage", PlayKd = "Match KD", Apr = "Assists per round", Dea = "Deaths per round", Trades = "Trades", Survived = "Rounds survived",
     }
@@ -297,8 +296,8 @@ pub const CAREER: [Column; 12] = [
 pub const CAREER_LAST: [Column; 2] = [column(Col::Max3, true, 69.0), column(Col::Max, false, 76.0)];
 
 /// The columns of the match, the ones to begin with first.
-pub const PLAY: [Column; 26] = [
-    column(Col::Name, true, 404.0),
+pub const PLAY: [Column; 27] = [
+    column(Col::Name, true, 336.0),
     column(Col::Score, true, 68.0),
     column(Col::Kda, true, 101.0),
     column(Col::Kills, false, 50.0),
@@ -320,6 +319,7 @@ pub const PLAY: [Column; 26] = [
     column(Col::Trades, false, 58.0),
     column(Col::Apr, false, 54.0),
     column(Col::Dea, false, 60.0),
+    column(Col::Rank, true, 68.0),
     column(Col::Max, true, 72.0),
     column(Col::Max2, false, 74.0),
     column(Col::Max3, false, 69.0),
@@ -346,7 +346,7 @@ impl Columns {
         let mut c = Self::default();
         let keep = |list: &mut Vec<Column>, on: &[Col]| list.iter_mut().for_each(|c| c.on = on.contains(&c.what));
         keep(&mut c.career, &[Col::Name, Col::Flex, Col::Solo, Col::Wr, Col::Kd, Col::Max]);
-        keep(&mut c.play, &[Col::Name, Col::Score, Col::Kda, Col::Dpr, Col::Max, Col::Ping]);
+        keep(&mut c.play, &[Col::Name, Col::Score, Col::Kda, Col::Dpr, Col::Rank, Col::Max, Col::Ping]);
         c
     }
 
@@ -368,8 +368,14 @@ impl Columns {
                 good
             });
             for a in &all {
-                if !list.iter().any(|c| c.what == a.what) {
-                    list.push(Column { on: false, ..*a });
+                if list.iter().any(|c| c.what == a.what) {
+                    continue;
+                }
+                // The rank of the season is younger than most columns written down: it comes in
+                // beside the highest one, and shows where that does.
+                match list.iter().position(|c| a.what == Col::Rank && c.what == Col::Max) {
+                    Some(n) => list.insert(n, Column { on: list[n].on, ..*a }),
+                    None => list.push(Column { on: false, ..*a }),
                 }
             }
             list.iter_mut().for_each(|c| c.wide = limit(c.wide, 36.0, 420.0, 60.0));
@@ -500,24 +506,11 @@ group!(
     }
 );
 
-choice!(Share { Ask = "Ask me", Yes = "Yes", No = "No", });
-
 group!(
-    /// The Padloom logo beside players who are using Padloom right now.
+    /// The Padloom logo beside players who are using Padloom right now. It is always there.
     Presence {
-        on: bool = true,
-        share: Share = Share::Ask,
-        mates: bool = true,
-        foes: bool = true,
-        own: bool = true,
-        career: bool = true,
-        play: bool = true,
-        live: bool = true,
-        report: bool = true,
         tips: bool = true,
         size: f32 = 20.0,
-        streamer_hide: bool = true,
-        streamer_stop: bool = true,
     }
 );
 
@@ -1139,7 +1132,7 @@ mod tests {
         assert_eq!((c.report.at_end, c.report.after_death, c.report.timer, c.report.hides, c.report.view), (true, false, false, Hides::Prep, View::Fights));
         assert_eq!((c.board.tab, c.board.remember_tab, c.board.at_end, c.app.page, c.app.live_first, c.app.dim), (BoardTab::Career, true, false, Page::Home, true, false));
         assert_eq!((c.touch.hover_ms, c.touch.gone_ms, c.looks.report.back, c.looks.report.scale), (120.0, 200.0, 0.95, 1.0));
-        assert_eq!((c.presence.on, c.presence.share, c.presence.size, c.hide.streamer), (true, Share::Ask, 20.0, false));
+        assert_eq!((c.presence.tips, c.presence.size, c.hide.streamer), (true, 20.0, false));
         // The supplied scoreboard's columns add up to the room it has for them.
         let wide = |l: &[Column]| l.iter().filter(|c| c.on).map(|c| c.wide).sum::<f32>();
         assert_eq!((wide(&c.columns.career), wide(&c.columns.play)), (1054.0, 1054.0));
@@ -1177,6 +1170,18 @@ mod tests {
         let play = &c.columns.play;
         assert_eq!((play[0].what, play[0].on, play[0].wide, play[1].what, play[1].wide), (Col::Name, true, 150.0, Col::Ping, 36.0));
         assert_eq!((play.len(), play.iter().filter(|c| c.what == Col::Ping).count(), play.iter().filter(|c| c.on).count()), (PLAY.len(), 1, 2));
+        // Columns written down before there was one for the rank of the season get it beside the
+        // highest one, wherever that was put, and only where it is shown.
+        let of = |on: bool| {
+            let max = json!({"what": "Max", "on": on, "wide": 72.0});
+            let c = read(&json!({"columns": {"play": [{"what": "Name", "on": true, "wide": 404.0}, max, {"what": "Score", "on": true, "wide": 68.0}]}}));
+            c.columns.play[..4].iter().map(|c| (c.what, c.on)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(true), [(Col::Name, true), (Col::Rank, true), (Col::Max, true), (Col::Score, true)]);
+        assert_eq!(of(false), [(Col::Name, true), (Col::Rank, false), (Col::Max, false), (Col::Score, true)]);
+        // Turned off later on it stays off.
+        let c = read(&json!({"columns": {"play": [{"what": "Max", "on": true, "wide": 72.0}, {"what": "Rank", "on": false, "wide": 68.0}]}}));
+        assert!(c.columns.play.iter().any(|c| c.what == Col::Rank && !c.on));
     }
 
     #[test]

@@ -96,7 +96,7 @@ fn forget() {
 }
 
 /// What went wrong when asking padloom.app: the answer's status, 0 when there was none, and its kind.
-type Failed = (u16, String);
+pub type Failed = (u16, String);
 
 fn ask(token: &str, path: &str, body: Option<Value>) -> Result<Value, Failed> {
     let agent = crate::tracker::site_agent().map_err(|_| (0, String::new()))?;
@@ -119,6 +119,11 @@ pub fn call(path: &str, body: Option<Value>) -> Result<Value, Failed> {
 /// Asks padloom.app for something anyone may have, without saying who asks.
 pub fn ask_openly(path: &str) -> Result<Value, Failed> {
     ask("", path, None)
+}
+
+/// Tells padloom.app something without saying who does.
+pub fn call_openly(path: &str, body: Value) -> Result<Value, Failed> {
+    ask("", path, Some(body))
 }
 
 /// When Padloom starts: whoever was signed in still is, unless the site says otherwise.
@@ -165,7 +170,7 @@ pub fn freshen(ctx: &egui::Context) {
 }
 
 /// Text nobody can guess, as it goes in a link.
-fn secret() -> Option<String> {
+pub fn secret() -> Option<String> {
     use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
     let mut bytes = [0u8; 32];
     let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };

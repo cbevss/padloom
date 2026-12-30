@@ -3,7 +3,7 @@
 
 use super::closer::{self, Near, Over};
 use super::page::{self, Drawn, Hot, Open, View};
-use super::{Report, Shown, found, with};
+use super::{Report, Shown, with};
 use crate::siege::cfg::{Cfg, Side, Which};
 use crate::siege::hover::{Hover, Look};
 use crate::siege::kit::{Area, Pal, Piece, Scroll, Sheet, Tip, merge, tip_spot};
@@ -113,16 +113,6 @@ impl Inside {
     pub fn round(&mut self, number: u32) {
         if let Some(n) = self.shown.rounds.iter().position(|r| r.number == number) {
             self.shown.pick(n);
-        }
-    }
-
-    /// Turns to what a player did in the last round they were in, or to what went on between
-    /// them and you.
-    pub fn player(&mut self, id: &str, with_you: bool) {
-        if let Some((n, tab, open)) = found(&self.shown.rounds, id, with_you) {
-            self.shown.pick(n);
-            self.shown.turn_to(tab);
-            self.shown.open = Some(open);
         }
     }
 

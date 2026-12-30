@@ -67,10 +67,12 @@ fn sums(v: &Value) -> [u32; 4] {
 }
 
 /// Which team attacks in a round, and which won it, as the log lists its rounds: 2 is a round
-/// lost, and what is above it are the ways to win one.
+/// lost, and what is above it are the ways to win one. With both above it nobody won: the match
+/// was called off.
 fn known(r: &Value) -> (Option<usize>, Option<usize>) {
     let teams = [&r["team0"], &r["team1"]];
-    (teams.iter().position(|t| t["role"] == "attacker"), teams.iter().position(|t| t["state"].as_u64().is_some_and(|s| s > 2)))
+    let won = teams.map(|t| t["state"].as_u64().is_some_and(|s| s > 2));
+    (teams.iter().position(|t| t["role"] == "attacker"), won.iter().position(|w| *w).filter(|_| won != [true, true]))
 }
 
 impl Table {

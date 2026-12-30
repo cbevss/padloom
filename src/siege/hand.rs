@@ -42,6 +42,8 @@ pub fn start() {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // The key that holds the scoreboard up is let go of here, and not in the game.
+    crate::kbm::told(msg, w);
     match msg {
         // Pressed once more it would come over the panels.
         WM_MOUSEACTIVATE if in_front() => MA_NOACTIVATE as LRESULT,
@@ -233,6 +235,14 @@ mod tests {
                 windows::wheel([150, 150], 120);
                 windows::wheel([20, 20], 120);
                 assert_eq!(panel.look().wheel, 120);
+                // The scoreboard's key was pressed in the game and is let go of here.
+                crate::kbm::hold_down(0xEC);
+                assert!(crate::kbm::pressed(0xEC));
+                SendMessageW(w, WM_KEYUP, 0xEC, 0);
+                assert!(!crate::kbm::pressed(0xEC));
+                crate::kbm::hold_down(0xEC);
+                SendMessageW(board, WM_KEYUP, 0xEC, 0);
+                assert!(!crate::kbm::pressed(0xEC));
                 // Closed with its key it stays.
                 SendMessageW(w, WM_SYSCOMMAND, SC_CLOSE as usize, 0);
                 SendMessageW(w, WM_CLOSE, 0, 0);

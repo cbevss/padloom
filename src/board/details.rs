@@ -112,14 +112,9 @@ pub fn seasons(r: &Row) -> &[Held] {
 
 /// What can be done about a player here.
 pub fn acts(v: &View, r: &Row, team: usize) -> Vec<(Act, &'static str)> {
-    let known = !r.id.is_empty() && !crate::siege::names::hidden(v.cfg, crate::siege::names::Kin::of(r.you, team == 0)) && super::known::open(r);
-    let go = v.cfg.board.actions && v.cfg.app.on && known;
     let hit = v.sheet.map_or((false, false), |s| crate::fights::has(&s.id, &r.id));
     [
         (Act::Copy, tr("Copy name"), !v.name(r, team).is_empty()),
-        (Act::Profile, tr("Open profile"), go),
-        (Act::Matches, tr("Match history"), go),
-        (Act::Encounters, tr("Encounters"), go && !r.you),
         (Act::Damage, tr("Damage"), hit.0),
         (Act::Fights, tr("Fights with you"), hit.1 && !r.you),
     ]
@@ -142,7 +137,7 @@ pub fn draw(v: &View, key: u64, pinned: bool, scale: f32) -> Option<Drawn<Hot>> 
     let (plain, strong) = (|size: f32, c| set(Face::Plain, size, c), |size: f32, c| set(Face::Strong, size, c));
     // ---- who ----
     k.picture(r, 40.0, 38.0, 46.0);
-    let signed = v.signed(r, team);
+    let signed = v.signed(r);
     let name = v.name(r, team);
     let x = 76.0;
     let wide = k.say(strong(18.0, text), &name, x, 28.0, At::Left, 330.0);

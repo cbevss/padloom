@@ -53,8 +53,6 @@ pub enum Want {
     Go(Go),
     /// The damage report of a round.
     Round(u32),
-    /// What a player did in the last round there is, or what went on between them and you.
-    Player(String, bool),
 }
 
 /// What one look came to.
@@ -302,7 +300,7 @@ impl State {
         if std::mem::replace(&mut self.calm, show::calm()) != self.calm {
             self.close();
         }
-        if self.open.is_some_and(|k| self.view_row(k).is_none()) {
+        if self.open.is_some_and(|k| self.view_row(k).is_none()) || self.open.is_some() && page::leads(cfg, self.within) {
             (self.open, self.pinned) = (None, false);
         }
         if mouse.pressed.is_some() && reach {
@@ -348,14 +346,16 @@ impl State {
             _ if was_list => {}
             Hot::Tab(career) => self.turn(career),
             Hot::Head(c) if cfg.board.sorting => self.sort_by(cfg, c),
-            Hot::Face(k) if cfg.board.history && cfg.board.history_pin => {
+            Hot::Face(k) if cfg.board.history && cfg.board.history_pin && !(cfg.board.details && page::leads(cfg, self.within)) => {
                 let own = crate::siege::cfg::Touch { pin: true, ..cfg.touch.clone() };
                 self.hover.click(&own, k, now);
             }
-            Hot::Met(k) if cfg.app.on => self.go(k, About::Encounters),
+            Hot::Met(k) if page::leads(cfg, self.within) => self.go(cfg, k, About::Encounters),
             Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Cell(k, ..) if cfg.board.details => {
                 self.hover.close();
-                if self.open == Some(k) { (self.open, self.pinned) = (None, false) } else { self.open = Some(k) }
+                if page::leads(cfg, self.within) {
+                    self.go(cfg, k, About::Profile);
+                } else if self.open == Some(k) { (self.open, self.pinned) = (None, false) } else { self.open = Some(k) }
             }
             Hot::Round(n) if cfg.board.review && self.sheet.as_ref().is_some_and(|s| s.slots.get(n).is_some_and(|s| s.won.is_some())) => {
                 if self.within && crate::fights::has_round(&id, n as u32) {
@@ -404,8 +404,10 @@ impl State {
         }
     }
 
-    fn go(&mut self, key: u64, about: About) {
-        if let Some((_, r)) = self.view_row(key).filter(|r| known::open(r.1)) {
+    /// Opens a page about a player: here, or in the application overlay, which takes the place of
+    /// the scoreboard.
+    fn go(&mut self, cfg: &Cfg, key: u64, about: About) {
+        if let Some((_, r)) = self.view_row(key).filter(|(team, r)| known::opens(cfg, r, *team)) {
             let c = r.career.as_ref();
             let to = Go { id: r.id.clone(), user: c.map(|c| c.user.clone()).unwrap_or_default(), platform: c.map(|c| c.platform.clone()).unwrap_or_default(), name: r.name.clone(), about };
             if self.within { self.wants = Some(Want::Go(to)) } else { show::go(to) }
@@ -422,10 +424,6 @@ impl State {
                     self.copied = Some((Hot::Act(a), now));
                 }
             }
-            Act::Profile => self.go(key, About::Profile),
-            Act::Matches => self.go(key, About::Matches),
-            Act::Encounters => self.go(key, About::Encounters),
-            Act::Damage | Act::Fights if self.within => self.wants = Some(Want::Player(who, a == Act::Fights)),
             Act::Damage | Act::Fights => {
                 crate::fights::look_at_player(id, &who, a == Act::Fights);
             }
@@ -535,6 +533,7 @@ impl State {
         let pop = self.hover.open().map(|o| o.what);
         let playlist = self.sheet.as_ref().map_or(cfg.board.playlist, |s| self.playlist(cfg, s));
         let sheet = self.sheet.clone();
+        let without = crate::siege::pace::without();
         let mut view = View {
             cfg,
             pal: &pal,
@@ -555,6 +554,7 @@ impl State {
             here: &people,
             within: self.within,
             playing: self.on,
+            without,
             room: None,
             round: 0.0,
             looked: self.looked.filter(|_| crate::fights::has_round(sheet.as_ref().map_or("", |s| &s.id), self.looked.unwrap_or(u32::MAX))),
@@ -568,7 +568,7 @@ impl State {
             self.scale(cfg, w, &page::plan(&view))
         };
         let plan = page::plan(&view);
-        let common = format!("{:?} {:?} {:p} {} {playlist:?} {:?} {scale} {:?} {:?} {:?} {}", self.of, (sheet.is_some(), self.on), Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
+        let common = format!("{:?} {:?} {without} {:p} {} {playlist:?} {:?} {scale} {:?} {:?} {:?} {}", self.of, (sheet.is_some(), self.on), Arc::as_ptr(cfg), self.career, self.order, view.room, crate::lang::now(), view.looked, people.join(","));
         let same = format!("{common} {} {:?} {:?} {:?} {reach} {} {key} {touch} {problem:?} {}", self.list, view.sort, view.over, self.open, view.taken, view.waiting);
         if self.main_of.as_ref() != Some(&same) {
             (self.main, self.main_of, done.new) = (Some(page::draw(&view, scale)), Some(same), true);
@@ -729,6 +729,9 @@ impl State {
         match self.over.map(|o| o.1) {
             None | Some(Hot::Panel | Hot::Move | Hot::Card | Hot::Side(_) | Hot::Standing | Hot::Gold | Hot::Average(_) | Hot::Ban(..) | Hot::Season(_) | Hot::Liked(..) | Hot::Played(_) | Hot::Each(_)) => false,
             Some(Hot::Head(_)) => cfg.board.sorting,
+            Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Cell(k, ..)) if page::leads(cfg, self.within) => {
+                cfg.board.details && self.view_row(k).is_some_and(|(team, r)| known::opens(cfg, r, team))
+            }
             Some(Hot::Round(n)) => cfg.board.review && self.sheet.as_ref().is_some_and(|s| crate::fights::has_round(&s.id, n as u32)),
             Some(_) => true,
         }
@@ -739,7 +742,8 @@ impl State {
 /// "m" the open list of playlists, "h3" the operators of the third player pointed at (the other
 /// team's from 5 on), "d3" the details of that one, "s4" sorted by the fourth heading (twice for
 /// the other way), "r2" that round pointed at, "a1" an average, "b0" a ban, "t0" a cell of the
-/// first row, "compact", "contrast", "streamer", "ot" and "w1280x720" a screen.
+/// first row, "compact", "contrast", "streamer", "ot" and "w1280x720" a screen. "none" is with no match on, "off" with nothing to see
+/// one by.
 pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
     let words: Vec<&str> = look.split([',', ' ']).collect();
     let after = |c: &str| words.iter().find_map(|w| w.strip_prefix(c)?.parse::<usize>().ok());
@@ -758,6 +762,11 @@ pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
     s.begin(&cfg);
     s.career = words.contains(&"c");
     s.list = words.contains(&"m");
+    // What is said in place of a match: that there is none, or what it takes to see one.
+    if words.contains(&"none") || words.contains(&"off") {
+        s.match_is(false);
+        crate::siege::pace::set_without(words.contains(&"off"));
+    }
     s.gather(&cfg, now);
     if words.contains(&"signs") {
         here::set(s.sheet.iter().flat_map(|s| &s.teams).flat_map(|t| &t.rows).step_by(3).map(|r| r.id.clone()).collect());
@@ -863,6 +872,10 @@ mod tests {
             self.state.draw(&self.cfg, &self.w, true, ms as f32 / 1000.0, self.now, false)
         }
 
+        fn set(&mut self, change: impl Fn(&mut Cfg)) {
+            change(Arc::make_mut(&mut self.cfg));
+        }
+
         fn to(&mut self, h: impl Fn(&Hot) -> bool) -> &mut Self {
             let a = self.state.main.as_ref().unwrap().place(h).expect("there is such a place");
             self.mouse = [self.state.main_at[0] + (a[0] + a[2]) / 2, self.state.main_at[1] + (a[1] + a[3]) / 2];
@@ -944,7 +957,9 @@ mod tests {
         // Looked at again and again, nothing is drawn anew.
         t.look(16, false);
         assert!((0..5).all(|_| !t.look(16, false).new));
-        // A click keeps it, and the pointer may go.
+        // Where there is no overlay to open their profile in, a click keeps it, and the pointer
+        // may go.
+        t.set(|c| c.app.on = false);
         t.click(move |h| *h == Hot::Face(c));
         t.mouse = [5, 5];
         t.look(900, false);
@@ -956,9 +971,62 @@ mod tests {
     }
 
     #[test]
-    fn a_row_opens_the_details_beside_which_it_can_still_be_seen() {
+    fn a_click_on_a_player_opens_their_profile_and_no_card() {
         let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let mut t = Try::new("opens", |_| {});
+        let mut t = Try::new("profile", |_| {});
+        let k = t.key(1, 2);
+        // As with the scoreboard's key held and the mouse on it.
+        let c = crate::siege::now();
+        assert!(c.app.on && c.general.on, "the settings to begin with");
+        let begin = || {
+            show::with(|s| *s = Default::default());
+            show::with(|s| {
+                s.set_front(&c, show::Front::Game, false);
+                s.board_key(&c, true, Instant::now());
+            });
+            assert!(show::up().board && show::went().is_none());
+        };
+        // Wherever on them: the operator, the name, a figure or the row itself.
+        for n in 0..4 {
+            begin();
+            t.click(move |h| match n {
+                0 => *h == Hot::Face(k),
+                1 => *h == Hot::Name(k),
+                2 => matches!(h, Hot::Cell(p, ..) if *p == k),
+                _ => *h == Hot::Row(k),
+            });
+            let to = show::went().expect("a page to go to");
+            assert_eq!((to.name.as_str(), to.about, to.id.as_str()), ("Kestrel", About::Profile, "00000007-0000-4000-8000-000000000007"));
+            // The overlay is up, the scoreboard has gone, and nothing little is open on it.
+            assert!(show::up().app && !show::up().board);
+            assert!(t.state.open.is_none() && t.state.card.is_none() && !t.state.pinned(), "{n}");
+        }
+        // Whoever hides their name has no profile to open, nor has anybody while names are hidden.
+        begin();
+        let hide = |t: &mut Try, on: bool| t.state.sheet.as_mut().unwrap().teams[1].rows[2].hidden = on;
+        hide(&mut t, true);
+        t.state.press(&t.cfg.clone(), Hot::Row(k), [0, 0], t.now);
+        assert!(show::went().is_none() && show::up().board && t.state.open.is_none());
+        hide(&mut t, false);
+        t.set(|c| c.hide.streamer = true);
+        t.state.press(&t.cfg.clone(), Hot::Row(k), [0, 0], t.now);
+        assert!(show::went().is_none());
+        t.set(|c| (c.hide.streamer, c.board.details) = (false, false));
+        t.state.press(&t.cfg.clone(), Hot::Row(k), [0, 0], t.now);
+        assert!(show::went().is_none());
+        // On the page of the live match it is that window which turns to them.
+        t.set(|c| (c.board.details, c.app.on) = (true, false));
+        t.state.within = true;
+        t.state.press(&t.cfg.clone(), Hot::Row(k), [0, 0], t.now);
+        assert!(matches!(t.state.wants.take(), Some(Want::Go(to)) if to.name == "Kestrel" && to.about == About::Profile));
+        assert!(show::went().is_none() && t.state.open.is_none());
+        show::with(|s| *s = Default::default());
+    }
+
+    #[test]
+    fn without_the_overlay_a_row_opens_the_details_beside_which_it_can_still_be_seen() {
+        let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Try::new("opens", |c| c.app.on = false);
         for team in [0, 1] {
             for n in [0, 4] {
                 let k = t.key(team, n);
@@ -978,6 +1046,13 @@ mod tests {
         t.click(move |h| *h == Hot::Row(k));
         t.state.pinned = true;
         t.click(|h| *h == Hot::Standing);
+        assert_eq!(t.state.open, Some(k));
+        // With the overlay turned on a click leads there, and what is still open goes.
+        t.set(|c| c.app.on = true);
+        t.look(16, false);
+        assert!(t.state.open.is_none());
+        t.set(|c| c.app.on = false);
+        t.click(move |h| *h == Hot::Row(k));
         assert_eq!(t.state.open, Some(k));
         // And with another match they go.
         play("another", 1, |n| n);
@@ -1105,6 +1180,13 @@ mod tests {
         assert!(!t.state.match_is(true));
         t.look(16, false);
         assert!(t.state.main.as_ref().unwrap().dots != dots);
+        // Where Siege keeps nothing to see one by, it says what to do about it.
+        t.state.match_is(false);
+        crate::siege::pace::set_without(true);
+        t.look(16, false);
+        crate::siege::pace::set_without(false);
+        let m = t.state.main.as_ref().unwrap();
+        assert!(m.dots != dots && size(m.panel)[0] > small[0]);
     }
 
     #[test]

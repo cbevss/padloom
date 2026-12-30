@@ -180,6 +180,7 @@ mod tests {
     #[test]
     fn the_keys_open_and_close_the_panels() {
         let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _keys = crate::kbm::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = Cfg::default();
         show::with(|s| *s = Default::default());
         show::with(|s| s.set_front(&c, Front::Game, false));
@@ -250,6 +251,28 @@ mod tests {
         look(&c, &[0x55]);
         look(&c, &[]);
         assert!(up(&c).board);
+        // With the mouse on the scoreboard the hook doesn't hear of its key being let go of. The
+        // scoreboard goes all the same, and the mouse is the game's again.
+        (c.keys.board, c.keys.board_way) = (Some(Hotkey { mods: vec![], input: HotInput::Key(0xED) }), Hold::Hold);
+        look(&c, &[]);
+        show::with(|s| *s = Default::default());
+        show::with(|s| s.set_front(&c, Front::Game, false));
+        let engine = |own: bool, windows: bool| {
+            crate::kbm::catch_up(own, false, |vk| windows && vk == 0xED);
+            let key = |vk: u16| vk == 0xED && (crate::kbm::pressed(vk) || windows);
+            poll(&c, &Inputs { key: &key, pad: None }, false);
+        };
+        engine(false, false);
+        crate::kbm::hold_down(0xED);
+        engine(false, true);
+        show::with(|s| s.touch_key(&c, true, true, || false, Instant::now()));
+        assert!(up(&c).board && show::hand());
+        show::with(|s| s.set_front(&c, Front::Own, false));
+        engine(true, true);
+        assert!(up(&c).board);
+        engine(true, false);
+        assert!(!up(&c).board && !show::hand());
+        c.keys.board = Some(Hotkey { mods: vec![], input: HotInput::Key(0x55) });
         // A key for a page opens what the page is of.
         c.keys.live = Some(Hotkey { mods: vec![], input: HotInput::Key(0x70) });
         look(&c, &[]);

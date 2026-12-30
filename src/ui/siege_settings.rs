@@ -412,17 +412,14 @@ impl App {
     }
 }
 
-/// Under the settings of the logos: whether yours is seen right now, and the way back to how
-/// they looked.
+/// Under the settings of the logos: who sees yours, and the way back to how they looked.
 fn presence(ui: &mut egui::Ui, c: &mut Cfg, first: &Cfg) {
-    crate::claims::freshen(ui.ctx());
-    let held = crate::claims::look();
-    let lacks = || crate::siege::presence::lacks(c.presence.share, crate::account::look().account.is_some(), held.known.then_some(!held.claims.is_empty()));
-    // How it goes in the match being played, or what is missing before there is one.
-    if let Some((says, bad)) = crate::siege::presence::says().or_else(|| lacks().map(|l| (l, true))) {
-        note(ui, says, if bad { gold() } else { win() });
-        ui.add_space(4.0);
+    if crate::siege::presence::taken() {
+        note(ui, "You aren't shown: somebody has claimed the profile you play with. If it is yours, sign in to Padloom with the account that claimed it.", gold());
+    } else {
+        note(ui, "Players in your match who use Padloom see its logo beside your name. It goes when the damage report, the scoreboard and the application overlay are all turned off.", muted());
     }
+    ui.add_space(4.0);
     if c.presence.size != first.presence.size && link(ui, "Reset how the logo looks") {
         c.presence.size = first.presence.size;
     }

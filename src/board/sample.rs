@@ -152,6 +152,7 @@ pub fn sheet(stand: Stand) -> Sheet {
         bans: Some([out(["MONTAGNE", "BLACKBEARD", "DOKKAEBI"]), out(["FENRIR", "CLASH", "TUBARÃO"])]),
         live: stand != Stand::Final,
         over: stand == Stand::Final,
+        result: (stand == Stand::Final).then_some(crate::matches::Outcome::Win),
         stage: Some(if stand == Stand::Final { Stage::Over } else { Stage::Playing }),
         round: played as u32 + (stand != Stand::Final) as u32,
         ..Default::default()

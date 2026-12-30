@@ -239,6 +239,27 @@ fn old_matches_dont_come_back() {
 }
 
 #[test]
+fn a_match_that_was_left_makes_way_and_can_be_come_back_to() {
+    let mut s = Store::default();
+    s.take(past("left", 0, 1, [0, 1]), Some(Duration::from_secs(200)));
+    // A round of another one begins: nothing of the one before is shown for it, though its
+    // replay is still the newest there is.
+    s.pass();
+    s.take(past("left", 0, 1, [0, 1]), Some(Duration::from_secs(201)));
+    s.take(past("left", 0, 1, [0, 1]), None);
+    assert!(s.sheet().is_none());
+    s.take(past("next", 0, 1, [0, 1]), Some(Duration::ZERO));
+    assert_eq!(s.id(), Some("next"));
+    // Or the player came back to the same match: then a round of it is over after that.
+    s.pass();
+    std::thread::sleep(Duration::from_millis(2));
+    s.take(past("next", 1, 1, [0, 2]), Some(Duration::ZERO));
+    assert_eq!((s.id(), s.rounds.len()), (Some("next"), 1));
+    s.take(past("next", 0, 1, [0, 1]), None);
+    assert_eq!(s.rounds.len(), 2);
+}
+
+#[test]
 fn a_match_is_news_once_when_it_is_found_and_once_when_it_is_over() {
     let mut s = Store::default();
     // One that was played this morning is no news.
@@ -443,6 +464,38 @@ fn the_highest_rank_is_of_any_ranked_and_wears_the_badge_of_its_own() {
 }
 
 #[test]
+fn the_rank_of_the_season_is_that_of_the_playlist_being_played() {
+    use crate::siege::cfg::{Cfg, Col};
+    use known::{Career, Held};
+    let held = |slug: &str, points: u32| Held { slug: slug.into(), points, ..Default::default() };
+    let of = |flex: &Held, solo: &Held, kind: &str| {
+        let mut c = Career { flex: flex.clone(), solo: solo.clone(), max: held("v7-champion-v", 4500), ..Default::default() };
+        c.stands(known::playlist_of(kind));
+        (c.now, c.current().slug.clone())
+    };
+    let (gold, silver, none) = (held("v7-gold-ii", 2720), held("v7-silver-i", 2390), Held::default());
+    // In a ranked match the one of its playlist, be it the lower one.
+    assert_eq!(of(&gold, &silver, "RANKED SOLO/DUO"), (1, "v7-silver-i".into()));
+    assert_eq!(of(&silver, &gold, "RANKED FLEX"), (0, "v7-silver-i".into()));
+    // Elsewhere, or with none in it, the higher one.
+    assert_eq!(of(&silver, &gold, "QUICK MATCH"), (1, "v7-gold-ii".into()));
+    assert_eq!(of(&gold, &silver, ""), (0, "v7-gold-ii".into()));
+    assert_eq!(of(&gold, &none, "RANKED SOLO/DUO"), (0, "v7-gold-ii".into()));
+    // The highest they ever had is never taken for it.
+    assert_eq!(of(&none, &none, "RANKED FLEX"), (0, String::new()));
+    let row = Row { career: Some(Career { max: held("v7-champion-v", 4500), ..Default::default() }), ..Default::default() };
+    let (cfg, mut hidden) = (Cfg::default(), Cfg::default());
+    assert_eq!(columns::figure(&cfg, Col::Rank, &row), columns::Figure::Unranked("v7-unranked"));
+    assert_eq!(columns::value(Col::Rank, &row), None);
+    assert_eq!(columns::figure(&cfg, Col::Rank, &Row::default()), columns::Figure::Unknown);
+    let row = Row { career: Some(Career { flex: gold.clone(), ..Default::default() }), ..Default::default() };
+    assert_eq!(columns::figure(&cfg, Col::Rank, &row), columns::Figure::Rank(&gold));
+    // Kept to oneself along with every other rank.
+    (hidden.hide.streamer, hidden.hide.ranks) = (true, true);
+    assert_eq!(columns::figure(&hidden, Col::Rank, &row), columns::Figure::Unknown);
+}
+
+#[test]
 fn operators_are_counted_once_a_round_and_never_guessed() {
     let mut s = Store::default();
     let round = |n: u32, attack: usize, operator: &str| {
@@ -573,7 +626,7 @@ fn columns_fill_the_board_and_never_overlap() {
     };
     use Col::*;
     assert_eq!(fits(&cfg, true, 1076.0), [Name, Flex, Solo, Level, Matches, Wr, Kd, Kpm, Hs, Atk, Def, Max2, Max3]);
-    assert_eq!(fits(&cfg, false, 1076.0), [Name, Score, Kda, Entries, Kpr, Dpr, Srv, Clutch, Max, Ping]);
+    assert_eq!(fits(&cfg, false, 1076.0), [Name, Score, Kda, Entries, Kpr, Dpr, Srv, Clutch, Rank, Max, Ping]);
     // Each on its own instead of three in one, and everything there is at once.
     (cfg.columns.kda_one, cfg.columns.entries_one) = (false, false);
     let apart = fits(&cfg, false, 1076.0);
@@ -640,4 +693,64 @@ fn nobody_is_crossed_out_before_the_first_round_or_into_the_next() {
     assert_eq!(dead(&mut u), ["Birch"]);
     phase(&mut u, "intro");
     assert!(dead(&mut u).is_empty());
+}
+
+#[test]
+fn a_match_is_settled_by_the_round_that_decides_it() {
+    use crate::matches::Outcome;
+    let mut s = Store::default();
+    for n in 0..3 {
+        s.take(past("a", n, 1, [0, n + 1]), Some(Duration::ZERO));
+    }
+    assert_eq!(s.sheet().unwrap().result, None);
+    // Heard of as it happens, the last round has no score yet: that is worked out. The match
+    // itself isn't over for the game, so the scoreboard goes on.
+    let seat = |n: u64, team: usize| Seat { id: id(n), name: format!("P{n}"), team, you: n == 1, ..Default::default() };
+    let now = |stage: Stage| Now { id: "a".into(), rounds: [6, 3], round: 3, stage, seats: vec![seat(1, 1), seat(3, 0)], ..Default::default() };
+    s.live(now(Stage::Between), Duration::ZERO);
+    s.take(Past { live: true, score: None, ..past("a", 3, 1, [0, 4]) }, Some(Duration::ZERO));
+    let b = s.sheet().unwrap();
+    assert_eq!((b.result, b.over, b.teams[0].score, b.teams[1].score), (Some(Outcome::Win), false, 4, 0));
+    // The replay says the same, in the game's own word.
+    s.take(Past { end: Some(End::Won(1)), ..past("a", 3, 1, [0, 4]) }, Some(Duration::ZERO));
+    let b = s.sheet().unwrap();
+    assert_eq!((b.result, b.over), (Some(Outcome::Win), true));
+
+    // The others gave up after two rounds. That is a match won, whatever the score is.
+    let given_up = |end: End| of(vec![past("b", 0, 1, [0, 1]), Past { end: Some(end), ..past("b", 1, 1, [0, 2]) }]).unwrap();
+    assert_eq!((given_up(End::Won(1)).result, given_up(End::Won(0)).result, given_up(End::Level).result), (Some(Outcome::Win), Some(Outcome::Loss), Some(Outcome::Over)));
+    assert!(given_up(End::Level).over);
+    // Left in the middle, nothing is settled.
+    s.live(Now { id: "c".into(), round: 0, ..now(Stage::Over) }, Duration::ZERO);
+    let b = s.sheet().unwrap();
+    assert_eq!((b.id.as_str(), b.over, b.result), ("c", true, None));
+}
+
+/// When each match in this PC's own logs is settled, against when the game says that it is over,
+/// and what its card has: `the_real_matches --ignored --nocapture`, with PADLOOM_LOGS the folder.
+#[test]
+#[ignore = "reads this PC's own matches"]
+fn the_real_matches_are_settled_by_their_last_round() {
+    let folder = std::env::var("PADLOOM_LOGS").unwrap();
+    let mut s = Store::default();
+    let (mut settled, mut last) = (String::new(), String::new());
+    crate::hitlog::each(std::path::Path::new(&folder), |line, now, ended| {
+        let news = now.is_some() || !ended.is_empty();
+        for p in ended {
+            s.take(p, Some(Duration::ZERO));
+        }
+        now.into_iter().for_each(|n| s.live(n, Duration::ZERO));
+        let when = line.get(1..20).unwrap_or("").to_string();
+        if line.contains(r#"{"type":"round_ended""#) {
+            last = when.clone();
+        }
+        if line.contains(r#"{"type":"match_ended""#) {
+            let t = s.sheet();
+            println!("{when} over      {}", t.map_or(String::new(), |t| format!("{} {} {:?}", t.id.get(..8).unwrap_or(""), t.kind, t.result)));
+        }
+        if news && let Some(t) = s.sheet().filter(|t| t.result.is_some() && t.id != settled) {
+            println!("{when} settled   {} last round {last} {:?}", t.id.get(..8).unwrap_or(""), crate::siege::after::card(&t).map(|c| c.words()));
+            settled = t.id;
+        }
+    });
 }

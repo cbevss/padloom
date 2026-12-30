@@ -5,6 +5,7 @@
 
 #[macro_use]
 pub mod cfg;
+pub mod after;
 pub mod app;
 pub mod body;
 pub mod defuser;
@@ -18,6 +19,7 @@ pub mod keys;
 pub mod kit;
 pub mod names;
 pub mod notes;
+pub mod pace;
 pub mod presence;
 pub mod preview;
 pub mod samples;

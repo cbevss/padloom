@@ -21,6 +21,7 @@ mod tips;
 mod window;
 
 use crate::fights::Why;
+use crate::matches::{Outcome, by_score};
 use crate::siege::notes::About;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -97,6 +98,15 @@ pub struct Ban {
     pub by: Option<usize>,
 }
 
+/// How a match ended, in the game's own word.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum End {
+    /// That team won it, whether by its rounds or because the others gave up.
+    Won(usize),
+    /// Neither did: it was called off, say.
+    Level,
+}
+
 /// A round that is over.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Past {
@@ -122,6 +132,8 @@ pub struct Past {
     pub bans: Vec<Ban>,
     /// Whether it was followed as it was played, rather than read off the replay.
     pub live: bool,
+    /// What became of the match, where this round ended it. Only its replay has that.
+    pub end: Option<End>,
 }
 
 /// Somebody in the match being played.
@@ -314,6 +326,9 @@ pub struct Sheet {
     pub same_side: bool,
     pub live: bool,
     pub over: bool,
+    /// How the match went for you, from the moment that is settled: the round that decides it is
+    /// won a good while before the match is `over`.
+    pub result: Option<Outcome>,
     /// How far the round is, where the match is followed live.
     pub stage: Option<Stage>,
     /// The round being played when it is followed live, or else the last one played, from 1.
@@ -329,7 +344,8 @@ struct Store {
     heard: Option<Instant>,
     /// When anything at all was last heard of it, its replays too.
     fresh: Option<Instant>,
-    passed: Vec<String>,
+    /// With when they made way, and the last round there was of each.
+    passed: Vec<(String, Instant, Option<u32>)>,
     /// Goes up with every change, so that the window knows to draw again.
     turn: u64,
     /// The match there was news of last, and whether that was that it is over.
@@ -372,16 +388,39 @@ pub fn wanted() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// Whether matches are followed at all: for the board, or for the card that comes after them.
+pub fn followed() -> bool {
+    wanted() || crate::tracker::card_wanted()
+}
+
 /// A round that is over: the last there is, with how long ago it ended, or an earlier one of the
 /// match being played.
 pub fn round(p: Past, ended: Option<Duration>) {
-    if wanted() {
+    if followed() {
         let seen = with(|s| s.take(p, ended).then(|| s.rounds.clone()));
         if let Some(rounds) = seen {
-            known::remember(&rounds, ended);
+            if wanted() {
+                known::remember(&rounds, ended);
+            }
             say(with(Store::news));
         }
     }
+}
+
+/// The match that was just played, once it is settled how it went. None of one that ended before
+/// Padloom was there to see it.
+pub fn settled() -> Option<Sheet> {
+    const NEWS: Duration = Duration::from_secs(3 * 60);
+    with(|s| s.sheet().filter(|t| t.result.is_some() && s.posed.is_none() && s.fresh.is_some_and(|f| f.elapsed() < NEWS)))
+}
+
+/// A match by its rounds alone, whatever else is being played.
+pub fn of(rounds: Vec<Past>) -> Option<Sheet> {
+    let mut s = Store::default();
+    for r in rounds {
+        s.take(r, Some(Duration::ZERO));
+    }
+    s.sheet()
 }
 
 /// Another match has begun, and there is nothing of it yet.
@@ -396,7 +435,7 @@ pub fn another() {
 
 /// How the match stood so long ago.
 pub fn stands(now: Now, ago: Duration) {
-    if wanted() {
+    if followed() {
         say(with(|s| {
             s.live(now, ago);
             s.news()
@@ -405,7 +444,7 @@ pub fn stands(now: Now, ago: Duration) {
 }
 
 fn say(news: Option<(About, String, String)>) {
-    if let Some((about, title, says)) = news {
+    if let Some((about, title, says)) = news.filter(|_| wanted()) {
         crate::siege::notes::tell(about, title, says);
     }
 }
@@ -433,12 +472,12 @@ impl Store {
 
     /// Makes way for another match.
     fn pass(&mut self) {
-        self.passed.extend(self.id().map(String::from));
+        self.passed.extend(self.id().map(|id| (id.to_string(), Instant::now(), self.rounds.last().map(|r| r.number))));
         (self.rounds, self.now, self.heard) = (Vec::new(), None, None);
     }
 
     fn live(&mut self, now: Now, ago: Duration) {
-        if now.id.is_empty() || self.passed.contains(&now.id) {
+        if now.id.is_empty() || self.passed.iter().any(|p| p.0 == now.id) {
             return;
         }
         self.heard = Instant::now().checked_sub(ago);
@@ -468,6 +507,10 @@ impl Store {
         let place = [t.map.as_str(), crate::lang::tr(&t.kind)].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(", ");
         if t.over {
             self.ended = Some((self.fresh.unwrap_or_else(Instant::now), t.teams.iter().flat_map(|t| &t.rows).map(|r| r.id.clone()).filter(|id| !id.is_empty()).collect()));
+            // The card has said so already, and a good deal more.
+            if t.result.is_some() && crate::tracker::card_wanted() {
+                return None;
+            }
             let [a, b] = [t.teams[0].score, t.teams[1].score];
             let title = if a > b { crate::tf!("Victory, {} to {}", a, b) } else if a < b { crate::tf!("Defeat, {} to {}", a, b) } else { crate::lang::tr("The match is over").to_string() };
             return Some((About::Done, title, place));
@@ -478,8 +521,18 @@ impl Store {
     /// Takes a round in. Says whether it changed anything.
     fn take(&mut self, p: Past, ended: Option<Duration>) -> bool {
         // Where the match had begun before it was followed, only the replays can say which it is.
-        if p.id.is_empty() || self.passed.contains(&p.id) {
+        if p.id.is_empty() {
             return false;
+        }
+        if let Some(n) = self.passed.iter().position(|m| m.0 == p.id) {
+            // Its last round is still offered for some minutes. One more that ended after it had
+            // made way is another thing: the player came back to it.
+            let (_, passed, last) = &self.passed[n];
+            let later = ended.and_then(|e| Instant::now().checked_sub(e)).is_some_and(|t| t > *passed);
+            if !later || last.is_some_and(|l| p.number <= l) {
+                return false;
+            }
+            self.passed.remove(n);
         }
         if self.id().is_some_and(|id| id != p.id) {
             // Another match's: a new one, or an old one the replays still have. It is new when it
@@ -572,8 +625,7 @@ impl Store {
             .or_else(|| self.rounds.iter().rev().find_map(|r| r.lines.iter().find(|l| l.you).map(|l| l.team)))?;
 
         // The rounds: who attacked and who won, from wherever it is known.
-        let score = |upto: Option<&Past>| upto.and_then(|p| p.score);
-        let done = last.and_then(|l| Some(crate::replay::over(score(Some(l))?, limits))).unwrap_or(false);
+        let done = last.is_some_and(|l| l.end.is_some() || l.score.is_some_and(|s| crate::replay::over(s, limits)));
         let over = now.map_or(done, |n| n.stage == Stage::Over || done);
         let next = last.map_or(0, |l| l.number + 1);
         let current = now.map_or(if over { next.saturating_sub(1) } else { next }, |n| n.round);
@@ -594,6 +646,14 @@ impl Store {
                 points[t] += 1;
             }
         }
+
+        let by_rounds = [points[team.min(1)], points[1 - team.min(1)]];
+        let result = match last.and_then(|l| l.end) {
+            Some(End::Won(t)) => Some(if t == team { Outcome::Win } else { Outcome::Loss }),
+            _ if crate::replay::over(points, limits) => Some(by_score(by_rounds)),
+            Some(End::Level) => Some(Outcome::Over),
+            None => None,
+        };
 
         // The bans: said outright, or those of the last round and what follows from it.
         let attacking = attack_in(current);
@@ -651,6 +711,7 @@ impl Store {
             same_side,
             live: now.is_some() && !over,
             over,
+            result,
             stage: now.map(|n| n.stage).filter(|_| !over),
             round: if now.is_some() && !over { current + 1 } else { next.max(1) },
         })

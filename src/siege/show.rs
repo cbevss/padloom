@@ -52,6 +52,8 @@ struct Report {
     open: Option<Open>,
     /// The round it was closed for by hand: nothing but the player opens it for that one again.
     shut: Option<Round>,
+    /// Until when the card of the match is up: the report comes after it, never beside it.
+    card: Option<Instant>,
     held: bool,
     pinned: bool,
 }
@@ -101,7 +103,6 @@ pub enum Ask {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum About {
     Profile,
-    Matches,
     Encounters,
 }
 
@@ -211,6 +212,11 @@ impl Show {
         }
     }
 
+    /// Another round of the match has begun, as far as the files say: it goes on.
+    pub fn goes_on(&mut self, now: Instant) {
+        self.since = Some(now);
+    }
+
     /// The match is gone from under the scoreboard: it only stays while its key is held.
     pub fn board_over(&mut self) {
         (self.board.open, self.board.until, self.board.pinned, self.board.touched) = (false, None, false, false);
@@ -236,9 +242,23 @@ impl Show {
     }
 
     fn open_report(&mut self, c: &Cfg, now: Instant, by_hand: bool) {
-        let from = if by_hand { now } else { now + Duration::from_secs_f32(c.report.delay) };
+        // Asked for by hand it is wanted now, and the card makes way.
+        if by_hand && self.report.card.take().is_some_and(|t| t > now) {
+            crate::toast::drop_card();
+        }
+        let from = if by_hand { now } else { self.report.card.map_or(now, |t| t.max(now)) + Duration::from_secs_f32(c.report.delay) };
         let until = (c.report.timer && !by_hand).then(|| from + Duration::from_secs_f32(c.report.stay));
         self.report.open = Some(Open { from, until });
+    }
+
+    /// The card of a match that is decided comes up until then. A report that is there already
+    /// waits for it.
+    pub fn card(&mut self, until: Instant) {
+        self.report.card = Some(until);
+        if let Some(o) = &mut self.report.open {
+            let late = until.saturating_duration_since(o.from);
+            (o.from, o.until) = (o.from + late, o.until.map(|u| u + late));
+        }
     }
 
     fn board_for_a_while(&mut self, c: &Cfg, wanted: bool, now: Instant) {
@@ -520,12 +540,16 @@ pub fn set_phase(phase: Phase) {
 /// How long a match's last screens stay once its last round was saved.
 const END_SCREENS: Duration = Duration::from_secs(20);
 /// Longer than any round takes, with all that comes before it.
-const LONGEST: Duration = Duration::from_secs(10 * 60);
+pub const LONGEST: Duration = Duration::from_secs(10 * 60);
 
 /// Whether a match is on right now.
 pub fn playing() -> bool {
     let (c, live) = (super::now(), crate::hitlog::live());
     with(|s| s.playing(&c, live, Instant::now()))
+}
+
+pub fn goes_on() {
+    with(|s| s.goes_on(Instant::now()));
 }
 
 pub fn board_over() {
@@ -553,6 +577,11 @@ pub fn game_over() {
 pub fn round_over(id: &str, number: u32) -> bool {
     let c = super::now();
     with(|s| s.round_over(&c, (id.to_string(), number), Instant::now()))
+}
+
+/// The card after a match comes up, for so long.
+pub fn card(stay: Duration) {
+    with(|s| s.card(Instant::now() + stay));
 }
 
 pub fn close_report() {
@@ -1113,6 +1142,54 @@ mod tests {
         assert!(!g.up().report);
         g.phase(Phase::Action);
         assert!(g.ends(4) && g.up().report);
+    }
+
+    #[test]
+    fn a_match_goes_on_for_as_long_as_rounds_begin() {
+        let mut g = Game::new();
+        g.phase(Phase::Prep);
+        g.later(599.0);
+        assert!(g.s.playing(&g.c, false, g.now));
+        g.later(2.0);
+        assert!(!g.s.playing(&g.c, false, g.now), "the player has left");
+        // Told the same again nothing changes. Another round does it.
+        g.phase(Phase::Prep);
+        assert!(!g.s.playing(&g.c, false, g.now));
+        g.s.goes_on(g.now);
+        assert!(g.s.playing(&g.c, false, g.now));
+        assert_eq!(g.s.phase, Phase::Prep);
+    }
+
+    #[test]
+    fn the_last_rounds_report_waits_for_the_card_of_the_match() {
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        // The round that decides the match: its card first, and the report once that has gone.
+        g.s.card(g.now + Duration::from_secs(15));
+        assert!(g.ends(6) && !g.up().report);
+        g.later(14.9);
+        g.phase(Phase::Over);
+        assert!(!g.up().report);
+        g.later(0.2);
+        assert!(g.up().report);
+        // One that was up already waits too, and has all of its own time after that.
+        (g.c.report.timer, g.c.report.stay) = (true, 10.0);
+        g.phase(Phase::Action);
+        g.ends(7);
+        g.later(1.0);
+        assert!(g.up().report);
+        g.s.card(g.now + Duration::from_secs(15));
+        assert!(!g.up().report);
+        g.later(15.1);
+        assert!(g.up().report);
+        g.later(9.0);
+        assert!(g.up().report);
+        g.later(1.0);
+        assert!(!g.up().report);
+        // Asked for by its key it comes at once.
+        g.s.card(g.now + Duration::from_secs(15));
+        g.alt_n();
+        assert!(g.up().report);
     }
 
     #[test]

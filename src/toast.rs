@@ -81,9 +81,9 @@ pub struct Card {
 
 impl Card {
     /// Everything the card says, to tell one card from the next.
-    fn words(&self) -> String {
-        let figures: Vec<&str> = self.figures.iter().map(|f| f.1.as_str()).collect();
-        format!("{} {} {} {} {} {} {}", self.outcome, self.score, self.map, self.rank, self.points, self.change, figures.join(" "))
+    pub fn words(&self) -> String {
+        let all: Vec<&str> = self.figures.iter().map(|f| f.1.as_str()).chain(self.tags.iter().map(|t| t.0.as_str())).collect();
+        format!("{} {} {} {} {} {} {}", self.outcome, self.score, self.map, self.rank, self.points, self.change, all.join(" "))
     }
 }
 
@@ -136,6 +136,22 @@ pub fn card(card: Card, stay: Duration) {
     let now = Instant::now();
     *lock() = Some(Note { text: card.words(), card: Some(std::sync::Arc::new(card)), since: now, until: now + stay });
     start();
+}
+
+/// The card that is up, with its figures brought up to date in place. It stays no longer for
+/// it, and one that has gone stays gone.
+pub fn renew(card: Card) {
+    if let Some(n) = lock().as_mut().filter(|n| n.until > Instant::now() && n.card.as_ref().is_some_and(|c| !c.strip)) {
+        (n.text, n.card) = (card.words(), Some(std::sync::Arc::new(card)));
+    }
+}
+
+/// Takes the card away before its time.
+pub fn drop_card() {
+    let mut note = lock();
+    if note.as_ref().is_some_and(|n| n.card.as_ref().is_some_and(|c| !c.strip)) {
+        *note = None;
+    }
 }
 
 /// Shows a match's figures so far as a strip, its numbers renewed in place. A note or a card

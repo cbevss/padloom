@@ -1,17 +1,18 @@
 //! Says to padloom.app that Padloom is in use in this match, and hears who else in it uses it
-//! (worker/presence.js says what becomes of that). Only somebody signed in can ask, only the
-//! owner of a claimed profile can be shown, and only when they said they want to be.
+//! (worker/presence.js says what becomes of that). Everybody who uses it over Siege is shown to
+//! the others, signed in or not. Only a player somebody has claimed is shown by nobody but the
+//! owner.
 //!
 //! It goes on for as long as Padloom could show something over the game, whether or not anything
-//! is up right now, and ends with the match, with Siege, with Padloom, or when it is turned off.
+//! is up right now, and ends with the match, with Siege, with Padloom, or when all of the panels
+//! are turned off.
 
-use super::cfg::{Cfg, Share};
+use super::cfg::Cfg;
 use super::here;
 use crate::account;
-use crate::lang::tr;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// How often to say so, unless padloom.app says otherwise, and how long what it said holds.
@@ -20,34 +21,28 @@ const LASTS: Duration = Duration::from_secs(45);
 /// The longest wait after it couldn't be reached again and again.
 const SLOWEST: Duration = Duration::from_secs(60);
 
-/// A match as it is told: its id, one's own profile, and everybody's.
+/// A match as it is told: its id, one's own profile, and everybody's. `account` is who is signed
+/// in, if anybody is.
 #[derive(Clone, PartialEq, Debug)]
 struct Room {
     id: String,
-    own: Option<String>,
+    own: String,
     all: Vec<String>,
-    share: bool,
+    account: Option<String>,
 }
 
-/// What is to be told now. Nothing while there is no match, nobody is signed in, every overlay
-/// is off, or neither seeing others nor being seen is wanted.
-fn room(c: &Cfg, signed_in: bool, playing: bool, lobby: impl FnOnce() -> Option<(String, Option<String>, Vec<String>)>) -> Option<Room> {
-    if !wants(c) || !signed_in || !playing {
-        return None;
-    }
-    let (id, own, mut all) = lobby()?;
-    all.truncate(10);
-    let share = shares(c) && own.as_ref().is_some_and(|o| all.contains(o));
-    (c.presence.on || share).then_some(Room { id, own, all, share })
-}
-
-/// Whether the players of a match have to be known for this, whichever of the panels is on.
+/// Whether the players of a match have to be known for this: with any of the panels on.
 pub fn wants(c: &Cfg) -> bool {
-    c.general.on && (c.report.on || c.board.on || c.app.on) && (c.presence.on || shares(c))
+    c.general.on && (c.report.on || c.board.on || c.app.on)
 }
 
-fn shares(c: &Cfg) -> bool {
-    c.presence.share == Share::Yes && !(c.hide.streamer && c.presence.streamer_stop)
+/// What is to be told now. Nothing while there is no match, or it isn't known who of its players
+/// one is.
+fn room(account: Option<String>, lobby: Option<(String, Option<String>, Vec<String>)>) -> Option<Room> {
+    let (id, own, mut all) = lobby?;
+    all.truncate(10);
+    let own = own.filter(|o| all.contains(o))?;
+    Some(Room { id, own, all, account })
 }
 
 #[derive(PartialEq, Debug)]
@@ -78,8 +73,8 @@ impl Told {
                 Next::Leave(id)
             }
             (was, Some(want)) => {
-                // Being shown or not, and as whom, counts at once. Someone who joined can wait.
-                let turned = was.as_ref().is_none_or(|w| w.share != want.share || w.own != want.own);
+                // As whom one is shown counts at once. Someone who joined can wait.
+                let turned = was.as_ref().is_none_or(|w| w.own != want.own || w.account != want.account);
                 let go = turned || self.due.is_none_or(|d| d <= now);
                 if !go {
                     return Next::Rest;
@@ -104,43 +99,34 @@ impl Told {
     }
 }
 
-/// How being shown to others goes, for the settings page: 0 while nothing is told.
-static STANDS: AtomicU8 = AtomicU8::new(0);
-const SHOWN: u8 = 1;
-const UNCLAIMED: u8 = 2;
-const STALE: u8 = 3;
+/// Whether one isn't shown since somebody has claimed the player and this isn't them.
+static TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// How being shown to others goes, in words, while there is something to say about it.
-pub fn says() -> Option<(&'static str, bool)> {
-    match STANDS.load(Ordering::Relaxed) {
-        SHOWN => Some((tr("Players in your match who use Padloom see its logo beside your name now."), false)),
-        UNCLAIMED => Some((tr("You aren't shown: the profile you play with isn't one you have claimed."), true)),
-        STALE => Some((tr("You aren't shown: your profile has to be verified again."), true)),
-        _ => None,
-    }
+pub fn taken() -> bool {
+    TAKEN.load(Ordering::Relaxed)
 }
 
-/// What somebody still has to do before anyone can see that they use Padloom. `claimed` is None
-/// while that isn't known.
-pub fn lacks(share: Share, signed_in: bool, claimed: Option<bool>) -> Option<&'static str> {
-    match (share, signed_in, claimed) {
-        (Share::No, ..) => None,
-        (_, false, _) => Some(tr("You aren't shown: sign in to Padloom and claim the profile you play with.")),
-        (_, _, Some(false)) => Some(tr("You aren't shown: claim the profile you play with first.")),
-        (Share::Ask, _, Some(true)) => Some(tr("You aren't shown until you pick Yes.")),
-        _ => None,
-    }
-}
-
-fn read(v: &Value) -> (Vec<String>, Duration, u8) {
+fn read(v: &Value) -> (Vec<String>, Duration, bool) {
     let here = v["here"].as_array().into_iter().flatten().filter_map(|i| i.as_str()).map(str::to_lowercase).collect();
-    let stands = match (v["sharing"].as_bool() == Some(true), v["why"].as_str()) {
-        (true, _) => SHOWN,
-        (_, Some("unclaimed")) => UNCLAIMED,
-        (_, Some("stale")) => STALE,
-        _ => 0,
-    };
-    (here, Duration::from_secs_f64(v["every"].as_f64().unwrap_or(15.0).clamp(10.0, 60.0)), stands)
+    (here, Duration::from_secs_f64(v["every"].as_f64().unwrap_or(15.0).clamp(10.0, 60.0)), v["why"].as_str() == Some("unclaimed"))
+}
+
+/// What this Padloom goes by without an account: another text each time it starts.
+static RUN: LazyLock<Option<String>> = LazyLock::new(account::secret);
+
+/// Tells padloom.app something, as whoever is signed in or else as nobody.
+fn tell(path: &str, account: bool, mut what: Value) -> Result<Value, account::Failed> {
+    if account {
+        return account::call(path, Some(what));
+    }
+    let run = RUN.as_ref().ok_or((0, String::new()))?;
+    what["run"] = json!(run);
+    account::call_openly(path, what)
+}
+
+/// Says that Padloom is in use there, and gives back who else is said to use it.
+fn say(r: &Room) -> Result<(Vec<String>, Duration, bool), account::Failed> {
+    tell("/api/presence", r.account.is_some(), json!({ "match": r.id, "profile": r.own, "ids": r.all, "share": true })).map(|v| read(&v))
 }
 
 pub fn start() {
@@ -150,20 +136,21 @@ pub fn start() {
     });
 }
 
-/// The match that was told of last, for when Padloom closes.
-static IN: Mutex<Option<String>> = Mutex::new(None);
+/// The match that was told of last, and whether that was as somebody signed in, for when Padloom
+/// closes.
+static IN: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
-fn set_in(id: Option<String>) {
-    *IN.lock().unwrap_or_else(|e| e.into_inner()) = id;
+fn set_in(what: Option<(String, bool)>) -> Option<(String, bool)> {
+    std::mem::replace(&mut *IN.lock().unwrap_or_else(|e| e.into_inner()), what)
 }
 
 /// Padloom is closing. It waits for no longer than anyone would notice: left untold, it runs out
 /// by itself in less than a minute.
 pub fn close() {
-    let Some(id) = IN.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some((id, account)) = set_in(None) else { return };
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("padloom-presence".into()).spawn(move || {
-        let _ = account::call("/api/presence/leave", Some(json!({ "match": id })));
+        let _ = tell("/api/presence/leave", account, json!({ "match": id }));
         let _ = tx.send(());
     });
     let _ = rx.recv_timeout(Duration::from_millis(900));
@@ -171,47 +158,44 @@ pub fn close() {
 
 fn run() {
     let mut told = Told::default();
-    // Somebody whose session was refused isn't asked about again until they sign in anew.
+    // Somebody whose session was refused goes without an account until they sign in anew.
     let mut refused: Option<String> = None;
     loop {
-        let c = super::now();
         let who = account::look().account.map(|a| a.id);
         if who != refused {
             refused = None;
         }
-        let signed_in = who.is_some() && refused.is_none();
-        let playing = || signed_in && crate::platform::running_games().iter().any(|g| crate::replay::is_siege(&g.0) || crate::replay::is_siege(&g.1));
-        let want = room(&c, signed_in, playing(), crate::board::lobby);
+        let playing = wants(&super::now()) && crate::replay::running().is_some();
+        let want = if playing { room(who.filter(|_| refused.is_none()), crate::board::lobby()) } else { None };
         match told.next(want, Instant::now()) {
             Next::Rest => {}
             Next::Leave(id) => {
                 here::set(vec![]);
-                STANDS.store(0, Ordering::Relaxed);
-                set_in(None);
-                let _ = account::call("/api/presence/leave", Some(json!({ "match": id })));
+                TAKEN.store(false, Ordering::Relaxed);
+                let account = set_in(None).is_some_and(|i| i.1);
+                let _ = tell("/api/presence/leave", account, json!({ "match": id }));
             }
             Next::Say(r) => {
-                set_in(Some(r.id.clone()));
-                match account::call("/api/presence", Some(json!({ "match": r.id, "profile": r.own, "ids": r.all, "share": r.share }))) {
-                    Ok(v) => {
-                        let (ids, every, stands) = read(&v);
+                set_in(Some((r.id.clone(), r.account.is_some())));
+                match say(&r) {
+                    Ok((ids, every, taken)) => {
                         told.answered(every, Instant::now());
-                        here::set(if c.presence.on { ids } else { vec![] });
-                        STANDS.store(if r.share { stands } else { 0 }, Ordering::Relaxed);
+                        here::set(ids);
+                        TAKEN.store(taken, Ordering::Relaxed);
                     }
                     Err((status, _)) => {
                         if told.silent(Instant::now()) {
                             here::set(vec![]);
-                            STANDS.store(0, Ordering::Relaxed);
+                            TAKEN.store(false, Ordering::Relaxed);
                         }
                         if status == 401 {
-                            refused = who;
+                            refused = r.account;
                         }
                     }
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(if signed_in { 1 } else { 3 }));
+        std::thread::sleep(Duration::from_secs(if playing { 1 } else { 3 }));
     }
 }
 
@@ -223,98 +207,47 @@ mod tests {
         Some(("m1".into(), Some("p1".into()), (1..=10).map(|n| format!("p{n}")).collect()))
     }
 
-    fn shared() -> Cfg {
-        let mut c = Cfg::default();
-        c.presence.share = Share::Yes;
-        c
-    }
-
     #[test]
-    fn nothing_is_told_without_a_reason() {
-        let c = shared();
-        assert!(room(&c, true, true, lobby).unwrap().share);
-        assert_eq!((room(&c, false, true, lobby), room(&c, true, false, lobby), room(&c, true, true, || None)), (None, None, None));
-        // Until it was said that it may, nobody is shown. They still see the others.
-        assert!(!room(&Cfg::default(), true, true, lobby).unwrap().share);
-        // With every overlay off, Padloom isn't in use over the game.
-        let mut off = shared();
-        (off.report.on, off.board.on) = (false, false);
-        assert!(room(&off, true, true, lobby).is_some(), "the application overlay is still there");
-        off.app.on = false;
-        assert_eq!(room(&off, true, true, lobby), None);
-        let mut off = shared();
-        off.general.on = false;
-        assert_eq!(room(&off, true, true, lobby), None);
-        // Neither seeing nor being seen.
-        let mut off = Cfg::default();
-        off.presence.on = false;
-        assert_eq!(room(&off, true, true, lobby), None);
-        off.presence.share = Share::Yes;
-        assert!(room(&off, true, true, lobby).unwrap().share);
-    }
-
-    #[test]
-    fn any_one_panel_is_enough_to_know_the_match_for() {
+    fn everybody_with_a_panel_on_is_shown() {
         for (report, board, app) in [(true, false, false), (false, true, false), (false, false, true)] {
             let mut c = Cfg::default();
             (c.report.on, c.board.on, c.app.on) = (report, board, app);
             assert!(wants(&c));
-            c.presence.on = false;
-            assert!(!wants(&c), "nobody is shown, and one isn't either");
-            c.presence.share = Share::Yes;
+            // Streamer mode is about one's own screen.
+            c.hide.streamer = true;
             assert!(wants(&c));
+            c.general.on = false;
+            assert!(!wants(&c));
         }
-        let mut c = shared();
+        let mut c = Cfg::default();
         (c.report.on, c.board.on, c.app.on) = (false, false, false);
-        assert!(!wants(&c));
+        assert!(!wants(&c), "then Padloom isn't in use over the game");
     }
 
     #[test]
-    fn it_says_what_is_missing_before_one_is_shown() {
-        crate::lang::set(crate::lang::Lang::English);
-        let says = |share, signed_in, claimed| lacks(share, signed_in, claimed).unwrap_or_default();
-        for share in [Share::Ask, Share::Yes] {
-            assert!(says(share, false, None).contains("sign in to Padloom"));
-            assert!(says(share, true, Some(false)).contains("claim the profile"));
-            assert_eq!(says(share, true, None), "", "it isn't known yet");
-        }
-        assert!(says(Share::Ask, true, Some(true)).contains("pick Yes"));
-        assert_eq!(says(Share::Yes, true, Some(true)), "");
-        // Who doesn't want to be shown has nothing to do.
-        assert_eq!((says(Share::No, false, None), says(Share::No, true, Some(false))), ("", ""));
-    }
-
-    #[test]
-    fn streamer_mode_ends_being_shown() {
-        let mut c = shared();
-        c.hide.streamer = true;
-        assert!(!room(&c, true, true, lobby).unwrap().share);
-        c.presence.streamer_stop = false;
-        assert!(room(&c, true, true, lobby).unwrap().share);
-    }
-
-    #[test]
-    fn only_somebody_in_the_match_is_shown_in_it() {
-        assert!(!room(&shared(), true, true, || Some(("m1".into(), Some("p9".into()), vec!["p1".into()]))).unwrap().share);
-        assert!(!room(&shared(), true, true, || Some(("m1".into(), None, vec!["p1".into()]))).unwrap().share);
+    fn it_takes_no_account_but_a_place_in_the_match() {
+        assert_eq!(room(None, lobby()).unwrap().account, None);
+        assert_eq!(room(Some("a".into()), lobby()).unwrap().account.as_deref(), Some("a"));
+        assert_eq!(room(None, None), None);
+        assert_eq!(room(None, Some(("m1".into(), Some("p9".into()), vec!["p1".into()]))), None);
+        assert_eq!(room(None, Some(("m1".into(), None, vec!["p1".into()]))), None);
     }
 
     #[test]
     fn it_is_told_every_fifteen_seconds_and_at_once_when_it_matters() {
         let (mut t, now) = (Told::default(), Instant::now());
         let at = |s: u64| now + Duration::from_secs(s);
-        let want = room(&shared(), true, true, lobby);
+        let want = room(Some("a".into()), lobby());
         assert!(matches!(t.next(want.clone(), now), Next::Say(_)));
         t.answered(EVERY, now);
         assert_eq!(t.next(want.clone(), at(14)), Next::Rest);
         assert!(matches!(t.next(want.clone(), at(15)), Next::Say(_)));
-        // Turned off in the middle: that doesn't wait.
-        let quiet = room(&Cfg::default(), true, true, lobby);
-        assert!(matches!(t.next(quiet, at(16)), Next::Say(r) if !r.share));
-        // Another account's profile in the same match.
-        let mut other = want.clone().unwrap();
-        other.own = Some("p2".into());
-        assert!(matches!(t.next(Some(other), at(17)), Next::Say(r) if r.own.as_deref() == Some("p2")));
+        // Signed out in the middle, or no longer let in: that doesn't wait.
+        assert!(matches!(t.next(room(None, lobby()), at(16)), Next::Say(r) if r.account.is_none()));
+        // Another profile in the same match.
+        let mut other = want.unwrap();
+        other.own = "p2".into();
+        assert!(matches!(t.next(Some(other), at(17)), Next::Say(r) if r.own == "p2"));
         // The match ends, or Siege does.
         assert_eq!(t.next(None, at(18)), Next::Leave("m1".into()));
         assert_eq!(t.next(None, at(19)), Next::Rest);
@@ -323,7 +256,7 @@ mod tests {
     #[test]
     fn a_new_match_leaves_the_one_before() {
         let (mut t, now) = (Told::default(), Instant::now());
-        let first = room(&shared(), true, true, lobby);
+        let first = room(None, lobby());
         t.next(first.clone(), now);
         let mut second = first.unwrap();
         second.id = "m2".into();
@@ -335,7 +268,7 @@ mod tests {
     fn what_was_heard_runs_out_when_nobody_answers() {
         let (mut t, now) = (Told::default(), Instant::now());
         let at = |s: u64| now + Duration::from_secs(s);
-        let want = room(&shared(), true, true, lobby);
+        let want = room(None, lobby());
         t.next(want.clone(), now);
         t.answered(EVERY, now);
         // One answer that didn't come doesn't make the signs flicker.
@@ -348,11 +281,41 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_says_who_is_here_and_how_oneself_stands() {
-        let (ids, every, stands) = read(&json!({ "ok": true, "here": ["P2", "p7"], "every": 15, "lasts": 45, "sharing": true }));
-        assert_eq!((ids, every, stands), (vec!["p2".to_string(), "p7".into()], EVERY, SHOWN));
-        assert_eq!(read(&json!({ "here": [], "every": 0, "sharing": false, "why": "stale" })), (vec![], Duration::from_secs(10), STALE));
-        assert_eq!(read(&json!({ "sharing": false, "why": "unclaimed" })).2, UNCLAIMED);
-        assert_eq!(read(&json!({})), (vec![], EVERY, 0));
+    fn the_answer_says_who_is_here_and_whether_the_player_is_somebody_elses() {
+        let (ids, every, taken) = read(&json!({ "ok": true, "here": ["P2", "p7"], "every": 15, "lasts": 45, "sharing": true }));
+        assert_eq!((ids, every, taken), (vec!["p2".to_string(), "p7".into()], EVERY, false));
+        assert_eq!(read(&json!({ "here": [], "every": 0, "sharing": false, "why": "unclaimed" })), (vec![], Duration::from_secs(10), true));
+        assert_eq!(read(&json!({})), (vec![], EVERY, false));
+    }
+
+    #[test]
+    fn without_an_account_it_goes_by_a_text_padloom_app_takes() {
+        let run = RUN.as_ref().unwrap();
+        assert!(run.len() == 43 && run.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)), "{run}");
+    }
+
+    /// Two copies of Padloom at once, both signed out, in the same match of a server on this PC:
+    /// node worker/tests/serve.mjs 8813, then for N of 3 and 4 at the same time
+    /// PADLOOM_ACCOUNT_SITE=http://127.0.0.1:8813 PADLOOM_TRY_AS=N padloom two_signed_out -- --ignored
+    #[test]
+    #[ignore]
+    fn two_signed_out_see_each_other_for_real() {
+        assert!(std::env::var("PADLOOM_ACCOUNT_SITE").unwrap().starts_with("http://127.0.0.1:"));
+        let id = |n: u32| format!("{n:08}-0000-4000-8000-{n:012}");
+        let me: u32 = std::env::var("PADLOOM_TRY_AS").unwrap().parse().unwrap();
+        let mine = room(None, Some((id(900), Some(id(me)), (1..=10).map(id).collect()))).unwrap();
+        let since = Instant::now();
+        loop {
+            let (here, _, taken) = say(&mine).unwrap();
+            assert!(!taken && here.contains(&id(me)), "{here:?}");
+            if here == [id(3), id(4)] {
+                break;
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "still alone: {here:?}");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // Long enough for the other one to have seen it as well.
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(tell("/api/presence/leave", false, json!({ "match": id(900) })).is_ok());
     }
 }

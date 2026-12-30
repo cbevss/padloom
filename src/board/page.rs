@@ -20,9 +20,6 @@ use crate::siege::names::{self, Kin};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
     Copy,
-    Profile,
-    Matches,
-    Encounters,
     Damage,
     Fights,
 }
@@ -95,12 +92,20 @@ pub struct View<'a> {
     pub within: bool,
     /// Whether a match is on, which there may be nothing of yet.
     pub playing: bool,
+    /// Siege is running and keeps nothing a match could be seen by.
+    pub without: bool,
     /// How much of a page it is to fill, in its own measure.
     pub room: Option<[f32; 2]>,
     /// How round the page's lower corners are.
     pub round: f32,
     /// The round whose damage report is being looked at.
     pub looked: Option<u32>,
+}
+
+/// Whether a click on a player leads to their profile: it does where there is a page for it, this
+/// one or the application overlay. Without that a card with their details opens beside them.
+pub fn leads(cfg: &Cfg, within: bool) -> bool {
+    within || cfg.app.on
 }
 
 impl View<'_> {
@@ -116,11 +121,14 @@ impl View<'_> {
         names::said(self.cfg, &r.name, &r.operator, Kin::of(r.you, team == 0))
     }
 
-    pub fn signed(&self, r: &Row, team: usize) -> bool {
-        let p = &self.cfg.presence;
-        let whose = if r.you { p.own } else if team == 0 { p.mates } else { p.foes };
-        let page = if self.within { p.live } else if self.career { p.career } else { p.play };
-        p.on && page && whose && !(self.cfg.hide.streamer && p.streamer_hide) && !r.id.is_empty() && self.here.iter().any(|h| h.eq_ignore_ascii_case(&r.id))
+    /// Whether a click on a player leads to their profile, see `leads`.
+    pub fn leads(&self) -> bool {
+        leads(self.cfg, self.within)
+    }
+
+    /// Whether a player is using Padloom right now.
+    pub fn signed(&self, r: &Row) -> bool {
+        !r.id.is_empty() && self.here.iter().any(|h| h.eq_ignore_ascii_case(&r.id))
     }
 
     /// Whether something that is kept from those watching is.
@@ -406,16 +414,23 @@ pub fn draw(v: &View, scale: f32) -> Drawn<Hot> {
     Drawn::of(c, [0.0, 0.0, p.wide, p.high], hots)
 }
 
+/// The most room there is for what is said in place of a match.
+const SAYS: f32 = 560.0;
+
 fn empty(v: &View, scale: f32) -> Drawn<Hot> {
     let edge = v.pal.edge();
-    let (t, says) = (Tone::of(v.cfg, v.pal), if v.playing { tr("Waiting for the first round") } else { tr("Game not detected") });
+    let (t, says) = (Tone::of(v.cfg, v.pal), match (v.playing, v.without) {
+        (true, _) => tr("Waiting for the first round"),
+        (_, true) => tr("Turn on Match Replay in Siege's options"),
+        _ => tr("Game not detected"),
+    });
     let how = set(Face::Strong, 16.0, t.text);
-    let wide = v.pal.ink(1.0, 1.0, scale).wide(how, says).min(400.0);
+    let wide = v.pal.ink(1.0, 1.0, scale).wide(how, says).min(SAYS);
     let at = [0.0, 0.0, wide + 82.0, 64.0];
     let mut c = paper(v.pal, at[2], at[3], edge, scale);
     v.pal.ground(&mut c, at, v.pal.back.max(0.9));
     kit::logo(&mut c, 18.0, 16.0, 32.0);
-    c.words(how, says, 62.0, 37.5, At::Left, 400.0);
+    c.words(how, says, 62.0, 37.5, At::Left, SAYS);
     Drawn::of(c, at, vec![])
 }
 
@@ -661,7 +676,7 @@ impl Hand<'_, '_> {
         if !r.note.is_empty() && !r.gone && !r.you {
             under = if under.is_empty() { r.note.clone() } else { format!("{under}, {}", r.note) };
         }
-        let signed = v.signed(r, team);
+        let signed = v.signed(r);
         let how = if r.you { set(Face::Strong, 16.0, self.t.text) } else { set(Face::Plain, 16.0, mix(self.t.text, self.t.quiet, 0.22)) };
         let how = if r.dead && !r.gone && cfg.board.fallen { Set { colour: kit::FALLEN, ..how } } else { how };
         let middle = y + (high - 1.0) / 2.0 - if under.is_empty() { 0.0 } else { 8.0 * (high / 50.0).min(1.0) };
@@ -844,7 +859,7 @@ impl Hand<'_, '_> {
             // What the mouse does here, or how it gets here.
             let word = match () {
                 _ if v.taken && !v.touch.is_empty() => crate::tf!("{} to go back to the game", v.touch),
-                _ if (v.reach || v.within) && cfg.board.details => tr("Select a player for details").to_string(),
+                _ if (v.reach || v.within) && cfg.board.details => if v.leads() { tr("Select a player to open their profile") } else { tr("Select a player for details") }.to_string(),
                 _ if v.reach || v.within || cfg.touch.reach == Reach::Never => String::new(),
                 _ if !v.touch.is_empty() => crate::tf!("{} for the mouse", v.touch),
                 _ if cfg.touch.reach == Reach::Free => tr("The mouse works here while the game shows its pointer").to_string(),

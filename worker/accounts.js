@@ -192,6 +192,10 @@ export class Accounts extends DurableObject {
     return all;
   }
 
+  claimed(profile) {
+    return this.owned.claimed(profile);
+  }
+
   seen(ids) {
     return this.owned.seen(ids);
   }
