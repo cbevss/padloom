@@ -12,11 +12,13 @@ use crate::battery::{self, DockData, Shown};
 use crate::model::Config;
 use crate::storage;
 use eframe::egui::{self, Color32, Rounding, Stroke, ViewportCommand, vec2};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime};
-use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TITLE: &str = "Padloom Battery";
@@ -510,7 +512,6 @@ struct DockApp {
     items_mtime: Option<SystemTime>,
     last_poll: Option<Instant>,
     place: Place,
-    hwnd: isize,
     /// Whether clicks go through the window, as last told to it.
     passthrough: Option<bool>,
     /// When the pointer came onto, or left, the dock.
@@ -587,15 +588,6 @@ impl DockApp {
             let b = &self.config.battery;
             if !b.enabled || !b.dock || self.parent.is_some_and(|p| !crate::platform::process_alive(p)) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-        }
-        if self.hwnd == 0 {
-            // Found by its title: clicking the dock must never take the keyboard from a game.
-            let title = crate::platform::wide(TITLE);
-            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-            if !hwnd.is_null() {
-                unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize) };
-                self.hwnd = hwnd as isize;
             }
         }
         let (_, whole) = screen(self.place.anchor);
@@ -799,6 +791,35 @@ impl eframe::App for DockApp {
     }
 }
 
+/// The styles of a window that has no button on the taskbar and no place in Alt+Tab.
+fn unlisted(style: u32) -> u32 {
+    style & !WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
+}
+
+/// Keeps a window off the taskbar for good. What draws the dock writes the window's styles anew
+/// each time clicks start or stop passing through it, the one that asks for a button on the taskbar
+/// among them, so setting them once doesn't last: they are put right as they are written.
+fn unlist(hwnd: HWND) {
+    unsafe {
+        SetWindowSubclass(hwnd, Some(keep_unlisted), 1, 0);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, unlisted(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32) as isize);
+    }
+}
+
+unsafe extern "system" fn keep_unlisted(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _: usize) -> LRESULT {
+    unsafe {
+        let done = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+            if let Some(styles) = (lparam as *mut STYLESTRUCT).as_mut() {
+                styles.styleNew = unlisted(styles.styleNew);
+            }
+        } else if msg == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(keep_unlisted), id);
+        }
+        done
+    }
+}
+
 /// Entry point for `Padloom.exe --battery-dock`.
 pub fn run(parent: Option<u32>) -> eframe::Result<()> {
     let config = storage::load_config();
@@ -824,9 +845,13 @@ pub fn run(parent: Option<u32>) -> eframe::Result<()> {
         TITLE,
         options,
         Box::new(move |cc| {
+            // Before it is first shown, so that the taskbar never hears of it.
+            if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
+                unlist(h.hwnd.get() as HWND);
+            }
             apply(&cc.egui_ctx);
             sync(&cc.egui_ctx, config.theme, config.accent, config.input_glow);
-            Ok(Box::new(DockApp { parent, config, config_mtime: None, data: DockData::default(), items_mtime: None, last_poll: None, place, hwnd: 0, passthrough: None, over_since: None, away_since: None, open: false, dragging: false, fullscreen: false, sized: None, panel: std::env::var_os("PADLOOM_DOCK_PANEL").is_some(), show_others: true, opening: Motion::default(), paneling: Motion::default(), revealed: false, revealing: Motion::default(), rings: HashMap::new() }))
+            Ok(Box::new(DockApp { parent, config, config_mtime: None, data: DockData::default(), items_mtime: None, last_poll: None, place, passthrough: None, over_since: None, away_since: None, open: false, dragging: false, fullscreen: false, sized: None, panel: std::env::var_os("PADLOOM_DOCK_PANEL").is_some(), show_others: true, opening: Motion::default(), paneling: Motion::default(), revealed: false, revealing: Motion::default(), rings: HashMap::new() }))
         }),
     )
 }
@@ -886,6 +911,27 @@ mod tests {
         assert_eq!(corner(&right, &left_screen, [250, 100]), [-250, 713]);
         // Taller than the screen: it starts at the top.
         assert_eq!(corner(&right, &WORK, [250, 2000])[1], 0);
+    }
+
+    #[test]
+    fn the_dock_stays_off_the_taskbar_whatever_is_written_over_it() {
+        unsafe {
+            // A window nobody sees, with the styles the dock's is made with.
+            let class = crate::platform::wide("STATIC");
+            let hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            assert!(!hwnd.is_null());
+            let listed = || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_APPWINDOW | WS_EX_TOOLWINDOW);
+            assert_eq!(listed(), WS_EX_APPWINDOW);
+            unlist(hwnd);
+            assert_eq!(listed(), WS_EX_TOOLWINDOW);
+            // Clicks pass through it and then don't, over and over, and the rest is as it was written.
+            for through in [WS_EX_TRANSPARENT, 0, WS_EX_TRANSPARENT] {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, (WS_EX_APPWINDOW | WS_EX_LAYERED | through) as i32);
+                assert_eq!(listed(), WS_EX_TOOLWINDOW);
+                assert_eq!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TRANSPARENT | WS_EX_LAYERED), through | WS_EX_LAYERED);
+            }
+            DestroyWindow(hwnd);
+        }
     }
 
     #[test]

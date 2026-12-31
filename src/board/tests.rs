@@ -541,6 +541,61 @@ fn everybody_who_came_together_is_marked_on_both_teams() {
 }
 
 #[test]
+fn whom_the_list_leaves_out_is_with_those_they_keep_playing_with() {
+    // Five on the other side, by their ids from `base` on, and the group the list has each in.
+    let sheet = |base: u64, kind: &str, came: [usize; 5]| {
+        let row = |n: usize, came| Row { id: id(base + n as u64), name: format!("P{n}"), party: Some(false), came: Some(came), ..Default::default() };
+        let mut s = Sheet { id: "now".into(), kind: kind.into(), ..Default::default() };
+        s.teams[0].rows = vec![Row { you: true, party: Some(false), came: Some(0), id: id(base + 90), ..Default::default() }, Row { party: Some(true), came: Some(0), id: id(base + 91), ..Default::default() }, row(92, 0)];
+        s.teams[1].rows = came.into_iter().enumerate().map(|(n, c)| row(n, c)).collect();
+        s
+    };
+    let marked = |s: &mut Sheet| {
+        known::fill(s, None);
+        s.teams[1].rows.iter().map(|r| r.squad).collect::<Vec<_>>()
+    };
+    let met = |all: &[(u64, u32)]| Value::Array(all.iter().map(|(n, count)| json!({"count": count, "profile": {"id": id(*n)}})).collect());
+    let (a, b) = (Some(1), Some(2));
+
+    // Four of them, and one the list has alone. Only that one is asked about: in your own party is
+    // whoever the game says is, and beside it there is no other group to belong to.
+    let mut s = sheet(2000, "Ranked", [1, 1, 0, 1, 1]);
+    assert_eq!(known::left_out(&s), [id(2002)]);
+    assert_eq!(marked(&mut s), [a, a, None, a, a]);
+    // They keep playing with two of the four: five of them.
+    known::plays_with(&id(2002), &met(&[(2000, 4), (2003, 3), (7777, 3)]));
+    assert_eq!(marked(&mut s), [a; 5]);
+    // Whoever hides their name is neither asked about nor told by whom they play with.
+    s.teams[1].rows[2].hidden = true;
+    assert!(known::left_out(&s).is_empty());
+    assert_eq!(marked(&mut s), [a, a, None, a, a]);
+
+    // Others play with people who aren't here, or too seldom, and stay alone.
+    let mut s = sheet(2100, "Ranked", [3, 0, 3, 0, 0]);
+    assert_eq!(known::left_out(&s), [id(2101), id(2103), id(2104)]);
+    known::plays_with(&id(2101), &met(&[(7777, 50)]));
+    known::plays_with(&id(2103), &met(&[(2100, 2)]));
+    assert_eq!(marked(&mut s), [a, None, a, None, None]);
+    // Two who only know each other are a group of their own, and one brings the other along.
+    known::plays_with(&id(2104), &met(&[(2103, 9)]));
+    assert_eq!(marked(&mut s), [a, None, a, b, b]);
+    known::plays_with(&id(2103), &met(&[(2100, 3), (2104, 9)]));
+    assert_eq!(marked(&mut s), [a, None, a, a, a]);
+
+    // Where nobody came together nobody is asked about, nor where parties are of two at most.
+    assert!(known::left_out(&sheet(2200, "Ranked", [0; 5])).is_empty());
+    assert!(known::left_out(&sheet(2200, "Ranked Solo/Duo", [1, 1, 0, 0, 0])).is_empty());
+
+    // Who meets the same few all the time has strangers in a full list: only who stands out counts.
+    let full = |mate: u32| met(&(0..39).map(|n| (8000 + n, 3 + n as u32 % 4)).chain([(2300, mate)]).collect::<Vec<_>>());
+    let mut s = sheet(2300, "Ranked", [1, 1, 0, 1, 1]);
+    known::plays_with(&id(2302), &full(5));
+    assert_eq!(marked(&mut s), [a, a, None, a, a]);
+    known::plays_with(&id(2302), &full(6));
+    assert_eq!(marked(&mut s), [a; 5]);
+}
+
+#[test]
 fn the_log_says_who_came_together() {
     let mut t = table();
     let came = |t: &mut Table| t.news().map(|n| [1, 2, 3, 4].map(|k| n.seats.iter().find(|s| s.id == id(k)).unwrap().came));

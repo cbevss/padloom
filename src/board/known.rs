@@ -264,6 +264,10 @@ struct Looked {
     own: Option<(String, Arc<Value>)>,
     /// When each was asked for: those with no profile there aren't asked for again and again.
     asked: HashMap<String, Instant>,
+    /// Of those the list of who came together leaves out: whom they keep playing with, and how
+    /// often over the last months. And when each of them was asked about.
+    mates: HashMap<String, HashMap<String, u32>>,
+    asked_mates: HashMap<String, Instant>,
     problem: Option<String>,
     busy: bool,
     turn: u64,
@@ -284,6 +288,7 @@ const AT_ONCE: usize = 10;
 /// while the board is open; costs nothing once they are known. `stands` is how long an answer
 /// does before it is looked up again.
 pub fn look_up(sheet: &Sheet, stands: Option<Duration>) {
+    look_closer(sheet);
     let rows = || sheet.teams.iter().flat_map(|t| &t.rows).filter(|r| open(r));
     let ids = looked(|l| {
         let due = |id: &str| l.asked.get(id).is_none_or(|t| if l.profiles.contains_key(id) { stands.is_some_and(|s| t.elapsed() > s) } else { t.elapsed() > AGAIN });
@@ -333,6 +338,61 @@ pub fn look_up(sheet: &Sheet, stands: Option<Duration>) {
                 l.turn += 1;
             });
         }
+    });
+}
+
+/// How many of the people somebody plays with are asked for, those they play with most.
+const FRIENDS: usize = 40;
+/// How long it stands whom somebody plays with, and how long until it is asked again after no answer.
+const STANDS: Duration = Duration::from_secs(6 * 3600);
+const LATER: Duration = Duration::from_secs(600);
+
+/// Looks up whom those play with whom the list of who came together leaves out. It misses some who
+/// haven't been in many matches with the others yet.
+fn look_closer(sheet: &Sheet) {
+    let ids = looked(|l| {
+        let due = |id: &String| l.asked_mates.get(id).is_none_or(|t| t.elapsed() > if l.mates.contains_key(id) { STANDS } else { LATER });
+        let ids: Vec<String> = left_out(sheet).into_iter().filter(due).collect();
+        l.asked_mates.extend(ids.iter().map(|id| (id.clone(), Instant::now())));
+        ids
+    });
+    if ids.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("padloom-mates".into()).spawn(move || {
+        for id in ids {
+            if let Ok(list) = tracker::ask_again(&format!("/profile/{id}/encounters?limit={FRIENDS}&type=team")) {
+                plays_with(&id, &list);
+            }
+        }
+    });
+}
+
+/// Who is said to have come alone though others of their team came together: only they can be
+/// missing from a group. Not where nobody can be: a party of Ranked Solo/Duo is two at most, and
+/// who is in yours the game itself says.
+pub fn left_out(sheet: &Sheet) -> Vec<String> {
+    if playlist_of(&sheet.kind).is_some_and(|p| PLAYLISTS[p] == "ranked-solo") {
+        return Vec::new();
+    }
+    let of = |(side, team): (usize, &super::Team)| {
+        let groups = came_as(&team.rows, side == 0);
+        let several = groups.iter().flatten().any(|n| *n > 0 && groups.iter().filter(|g| **g == Some(*n)).count() > 1);
+        let alone = move |(r, g): (&super::Row, Option<usize>)| (several && g.is_none() && r.came == Some(0) && open(r)).then(|| r.id.to_lowercase()).filter(|id| crate::avatars::is_id(id));
+        team.rows.iter().zip(groups).filter_map(alone).collect::<Vec<_>>()
+    };
+    sheet.teams.iter().enumerate().flat_map(of).collect()
+}
+
+/// Notes whom somebody plays with, from stats.cc's list of them: those who were on their side in
+/// three matches or more over the last months. Strangers are next to never in it, but for who
+/// plays so much, among so few, that the list is full: there only those count who stand out.
+pub fn plays_with(id: &str, list: &Value) {
+    let all: Vec<(String, u32)> = list.as_array().into_iter().flatten().filter_map(|e| Some((e["profile"]["id"].as_str()?.to_lowercase(), n(&e["count"]) as u32))).collect();
+    let least = if all.len() >= FRIENDS { all.iter().map(|m| m.1).min().unwrap_or(0) * 2 } else { 0 }.max(MATES);
+    looked(|l| {
+        l.mates.insert(id.to_lowercase(), all.into_iter().filter(|m| m.1 >= least).collect());
+        l.turn += 1;
     });
 }
 
@@ -566,24 +626,44 @@ pub fn squads(all: &[Met], but: &str, ids: &[&str], yours: bool, first: usize) -
         .collect()
 }
 
-/// The same where it is known who came together, or None where nothing says so. In your own party
-/// is whoever the game says is, and whoever came with you: each knows of some the other misses.
-fn parties(rows: &[super::Row], yours: bool, first: usize) -> Option<Vec<Option<usize>>> {
+/// The number of the group each came in, by the list of who came together and by the game: 0 for
+/// your own party, none for who came alone. In your party is whoever the game says is, and whoever
+/// came with you: each knows of some the other misses.
+fn came_as(rows: &[super::Row], yours: bool) -> Vec<Option<usize>> {
+    let with = rows.iter().find(|r| yours && r.you).and_then(|r| r.came).filter(|n| *n > 0);
+    let own = |r: &super::Row| yours && (r.you || r.party == Some(true) || with.is_some() && r.came == with);
+    rows.iter().map(|r| if own(r) { Some(0) } else { r.came.filter(|n| *n > 0) }).collect()
+}
+
+/// The same groups as `squads` where it is known who came together, or None where nothing says so.
+/// `often` is how many matches two of the rows played together, of those that were looked up
+/// because the list has them alone.
+fn parties(rows: &[super::Row], yours: bool, first: usize, often: &dyn Fn(usize, usize) -> u32) -> Option<Vec<Option<usize>>> {
     let you = rows.iter().find(|r| yours && r.you);
     if you.is_none_or(|r| r.party.is_none()) && rows.iter().all(|r| r.came.is_none()) {
         return None;
     }
-    let with = you.and_then(|r| r.came).filter(|n| *n > 0);
-    let of = |r: &super::Row| {
-        let own = yours && (r.you || r.party == Some(true) || with.is_some() && r.came == with);
-        if own { Some(0) } else { r.came.filter(|n| *n > 0) }
-    };
+    let mut of = came_as(rows, yours);
+    // Whoever is said to be alone goes to those they keep playing with, and may bring along
+    // somebody else who only knows them. Your own party is as the game has it.
+    let mut alone: Vec<usize> = (0..rows.len()).filter(|r| of[*r].is_none() && rows[*r].came == Some(0)).collect();
+    alone.sort_by(|a, b| rows[*a].id.cmp(&rows[*b].id));
+    let mut next = of.iter().flatten().max().map_or(1, |n| n + 1);
+    loop {
+        let known = |a: usize, b: usize| a != b && of[b] != Some(0) && (of[b].is_some() || alone.contains(&b)) && often(a, b) > 0;
+        let pairs = alone.iter().flat_map(|a| (0..rows.len()).map(move |b| (*a, b))).filter(|(a, b)| known(*a, *b));
+        let Some((a, b)) = pairs.max_by_key(|(a, b)| (of[*b].is_some(), often(*a, *b))) else { break };
+        let n = of[b].unwrap_or(next);
+        next = next.max(n + 1);
+        (of[a], of[b]) = (Some(n), Some(n));
+        alone.retain(|r| *r != a && *r != b);
+    }
     // By their own numbers and not by where they stand, so that a party keeps its colour as the
     // rows change places.
-    let mut all: Vec<usize> = rows.iter().filter_map(of).collect();
+    let mut all: Vec<usize> = of.iter().flatten().copied().collect();
     all.sort_unstable();
     let several: Vec<usize> = all.chunk_by(|a, b| a == b).filter(|g| g.len() > 1).map(|g| g[0]).collect();
-    Some(rows.iter().map(|r| of(r).and_then(|n| several.iter().position(|s| *s == n)).map(|n| first + n)).collect())
+    Some(of.iter().map(|g| g.and_then(|n| several.iter().position(|s| *s == n)).map(|n| first + n)).collect())
 }
 
 /// A note about somebody, with the name they had when it was written.
@@ -707,11 +787,13 @@ pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
     let played = playlist_of(&sheet.kind);
     for (side, team) in sheet.teams.iter_mut().enumerate() {
         let ids: Vec<String> = team.rows.iter().map(|r| if open(r) { r.id.to_lowercase() } else { String::new() }).collect();
+        let mates: Vec<HashMap<String, u32>> = looked(|l| ids.iter().map(|id| l.mates.get(id).cloned().unwrap_or_default()).collect());
+        let often = |a: usize, b: usize| [(a, b), (b, a)].iter().filter_map(|(a, b)| mates[*a].get(&ids[*b])).max().copied().unwrap_or(0);
         kept(|k| {
             // Where it is said who came together nobody has to be guessed, however often or seldom
             // they played with each other before.
             let guessed = || squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), side == 0, first);
-            let groups = parties(&team.rows, side == 0, first).unwrap_or_else(guessed);
+            let groups = parties(&team.rows, side == 0, first, &often).unwrap_or_else(guessed);
             for ((row, id), squad) in team.rows.iter_mut().zip(&ids).zip(groups) {
                 first = first.max(squad.map_or(0, |s| s + 1));
                 row.squad = squad;
