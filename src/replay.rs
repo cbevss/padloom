@@ -119,9 +119,9 @@ pub(crate) struct Seat {
     /// Where the round has them dying last.
     pub(crate) died: Option<usize>,
     /// What the round knows them by where it says whether they have the penalty, and what it
-    /// said of that last.
+    /// said of that first and last.
     switch: Option<[u8; 8]>,
-    reversed: Option<bool>,
+    reversed: Option<[bool; 2]>,
     /// Kills, deaths, assists and score as the round began, and as it ended.
     before: [Option<u32>; 4],
     after: [u32; 4],
@@ -413,12 +413,12 @@ fn said_of(b: &[u8], at: usize) -> Option<[u8; 8]> {
     if b[from] == 0x23 { b[from + 1..at].try_into().ok() } else { None }
 }
 
-/// Who has the penalty for hurting their own team as the round ends.
+/// Who has the penalty for hurting their own team, as the round begins and as it ends.
 fn follow_penalties(b: &[u8], seats: &mut [Seat]) {
     for at in memchr::memmem::find_iter(b, &PENALTY) {
         let (Some(who), Some(&on @ (0 | 1))) = (said_of(b, at), b.get(at + PENALTY.len())) else { continue };
         if let Some(seat) = seats.iter_mut().find(|s| s.switch == Some(who)) {
-            seat.reversed = Some(on == 1);
+            seat.reversed = Some([seat.reversed.map_or(on == 1, |r| r[0]), on == 1]);
         }
     }
 }
@@ -731,6 +731,32 @@ pub fn line_ups(folder: &Path) -> Vec<crate::board::known::Met> {
         Some(crate::board::known::Met { id: fact("id")?.to_string(), sides: [side(true), side(false)], map, when: written.map_or(0, |d| d.as_secs()), won, you: playing.to_lowercase(), ..Default::default() })
     };
     matches(folder).into_iter().rev().filter_map(one).collect()
+}
+
+/// Of the matches that ended lately, the last ones first: which match, and who had the penalty for
+/// hurting their own team in its first round and in its last. That is read only when asked for,
+/// for it takes unpacking them. Not of a match that was already going on when you came in.
+pub fn penalties(folder: &Path, lately: Duration) -> impl Iterator<Item = (String, impl Fn() -> Vec<Past>)> {
+    let of = |file: &PathBuf| {
+        let b = std::fs::read(file).ok()?;
+        let facts = facts(&b);
+        let number = facts.iter().find(|f| f.0 == "roundnumber")?.1.parse().ok()?;
+        let mut seats = seats_in(&facts)?;
+        let body = unpack(&b);
+        seat_all(&body, &mut seats);
+        follow_penalties(&body, &mut seats);
+        Some(Past { number, lines: seats.iter().map(|s| Line { id: s.id.to_lowercase(), reversed: s.reversed, ..Default::default() }).collect(), ..Default::default() })
+    };
+    let one = move |dir: PathBuf| {
+        let mut rounds = rounds_in(&dir);
+        age(rounds.last()?).filter(|a| *a < lately)?;
+        let facts = facts_of(rounds.first()?);
+        let fact = |name: &str| facts.iter().find(|f| f.0 == name).map(|f| f.1.clone());
+        let id = fact("id").filter(|_| fact("roundnumber").as_deref() == Some("0"))?;
+        rounds.drain(1..rounds.len().max(2) - 1);
+        Some((id, move || rounds.iter().filter_map(of).collect()))
+    };
+    matches(folder).into_iter().filter_map(one)
 }
 
 /// How the match being played stands, yours first, going by the last round Siege saved. None
@@ -1189,19 +1215,25 @@ mod tests {
         let of = |r: &Made| read(&r.file(), &who("Nordwind", "")).unwrap().past.lines.iter().map(|l| l.reversed).collect::<Vec<_>>();
         // Nothing is said of one of them, which isn't the same as not having it.
         let mut r = a_round();
-        assert_eq!(of(&r), [Some(false), Some(false), None, Some(false)]);
+        let (no, yes, came) = (Some([false; 2]), Some([true; 2]), Some([false, true]));
+        assert_eq!(of(&r), [no, no, None, no]);
         r.penalty(1, 1);
         r.penalty(3, 1);
-        assert_eq!(of(&r), [Some(false), Some(true), None, Some(true)]);
+        assert_eq!(of(&r), [no, came, None, came]);
         // Forgiven for it before the round is over; a value that isn't one changes nothing.
         r.penalty(3, 0);
         r.penalty(1, 7);
-        assert_eq!(of(&r), [Some(false), Some(true), None, Some(false)]);
+        assert_eq!(of(&r), [no, came, None, no]);
         // The same bytes that aren't said of anybody.
         r.body.extend([0; 9]);
         r.body.extend(PENALTY);
         r.body.push(1);
-        assert_eq!(of(&r), [Some(false), Some(true), None, Some(false)]);
+        assert_eq!(of(&r), [no, came, None, no]);
+        // Who comes into the round with it has it from the first word there is of them.
+        let mut r = a_round();
+        let first = memchr::memmem::rfind(&r.body, &PENALTY).unwrap() + PENALTY.len();
+        r.body[first] = 1;
+        assert_eq!(of(&r), [no, no, None, yes]);
     }
 
     #[test]

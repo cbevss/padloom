@@ -567,6 +567,7 @@ fn follow_replays() {
             // Who you have played with, from the matches still there.
             met = true;
             crate::board::known::remember_all(crate::replay::line_ups(&folder));
+            crate::board::known::catch_up(folder.clone());
         }
         if let Some((round, ago)) = &reader.just_played(&folder, &who) {
             // Again and again: only a round there was nothing of yet changes anything.

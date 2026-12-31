@@ -1096,7 +1096,7 @@ mod tests {
         with(|s| {
             let mut next = s.rounds[2].clone();
             (next.number, next.score) = (3, Some([4, 0]));
-            next.lines.iter_mut().for_each(|l| l.reversed = Some(["Birch", "Rook1"].contains(&l.name.as_str())));
+            next.lines.iter_mut().for_each(|l| l.reversed = Some([["Birch", "Rook1"].contains(&l.name.as_str()); 2]));
             // A name that would fill the column by itself.
             next.lines.iter_mut().filter(|l| l.name == "Rook1").for_each(|l| l.name = "W".repeat(40));
             s.take(next, Some(Duration::ZERO));

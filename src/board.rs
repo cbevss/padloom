@@ -64,8 +64,28 @@ pub struct Line {
     /// Won the round from being the last one of their team.
     pub clutch: bool,
     /// Reverse friendly fire: what they do to their own team comes back to them. How it stood as
-    /// the round ended, by its replay; nothing else says.
-    pub reversed: Option<bool>,
+    /// the round began and as it ended, by its replay; nothing else says.
+    pub reversed: Option<[bool; 2]>,
+}
+
+/// Whether somebody has reverse friendly fire, as far as anything says.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Reversed {
+    /// There was no word of it in this match yet.
+    #[default]
+    Unsaid,
+    Off,
+    /// By the last round there is word of it from.
+    On,
+    /// They came into their last match with it, before there is word of it in this one: it is a
+    /// punishment that goes on from match to match.
+    GoesOn,
+}
+
+impl Reversed {
+    pub fn shows(self) -> bool {
+        matches!(self, Reversed::On | Reversed::GoesOn)
+    }
 }
 
 impl Past {
@@ -262,8 +282,7 @@ pub struct Row {
     pub opened: u32,
     pub fell: u32,
     pub clutches: u32,
-    /// They have reverse friendly fire, by the last round there is word of it from.
-    pub reversed: bool,
+    pub reversed: Reversed,
     /// Those who came together have the same number: by the word of the game and of the log, and
     /// where neither says by who keeps playing together.
     pub squad: Option<usize>,
@@ -789,7 +808,7 @@ impl Store {
                 row.opened += l.opened as u32;
                 row.fell += l.fell as u32;
                 row.clutches += l.clutch as u32;
-                row.reversed = l.reversed.unwrap_or(row.reversed);
+                row.reversed = l.reversed.map_or(row.reversed, |r| if r[1] { Reversed::On } else { Reversed::Off });
             }
         }
         // The round being played counts for whoever's operator the game has shown.

@@ -701,14 +701,14 @@ impl Hand<'_, '_> {
         let middle = y + (high - 1.0) / 2.0 - if under.is_empty() { 0.0 } else { 8.0 * (high / 50.0).min(1.0) };
         let name = v.name(r, team);
         let rings = if signed { sign::wide(&cfg.presence, how.size) } else { 0.0 };
-        let extra = rings + if r.reversed { REVERSED * how.size } else { 0.0 };
+        let extra = rings + if r.reversed.shows() { REVERSED * how.size } else { 0.0 };
         let wide = self.say(how, &name, x, middle, At::Left, room - extra);
         self.hot([x - 2.0, y + 2.0, wide + 4.0, if under.is_empty() { high - 4.0 } else { high * 0.52 }], Hot::Name(key));
         if signed {
             let [l, t, w, h] = sign::draw(&mut self.c, &cfg.presence, how.size, [x + wide, middle]);
             self.hot([l - 2.0, t - 3.0, w + 4.0, h + 6.0], Hot::Sign(key));
         }
-        if r.reversed {
+        if r.reversed.shows() {
             self.reversed(key, how.size, [x + wide + rings, middle]);
         }
         if !under.is_empty() {

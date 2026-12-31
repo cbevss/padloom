@@ -457,6 +457,9 @@ pub struct Met {
     pub kind: String,
     pub rounds: u32,
     pub dealt: u32,
+    /// The profiles that came into it with reverse friendly fire and kept it: see `punished`.
+    /// None where nothing says.
+    pub punished: Option<Vec<String>>,
 }
 
 /// The matches somebody was in with you before the one being played.
@@ -518,6 +521,9 @@ pub fn note_match(all: &mut Vec<Met>, m: Met) -> bool {
         if old.is_empty() && !new.is_empty() {
             (*old, news) = (new, true);
         }
+    }
+    if m.punished.is_some() && m.punished != was.punished {
+        (was.punished, news) = (m.punished, true);
     }
     for (id, d) in m.duels {
         let o = was.duels.entry(id).or_default();
@@ -587,6 +593,37 @@ pub fn dealt_in(all: &[Met], id: &str, [since, until]: [i64; 2], playlist: Optio
     let of = |m: &&Met| m.you == id && (since..until).contains(&(m.when as i64)) && playlist.is_none_or(|p| playlist_of(&m.kind).and_then(|n| PLAYLISTS.get(n)) == Some(&p));
     let sum = all.iter().filter(of).fold([0, 0], |s, m| [s[0] + m.dealt, s[1] + m.rounds]);
     (sum[1] > 0).then_some(sum)
+}
+
+/// Who came into a match with reverse friendly fire and kept it. That is a punishment for so many
+/// matches, and goes on into the next one; what somebody only earns during a match ends with it.
+/// None where it isn't said how they came in: the first round is missing, or its replay is.
+pub fn punished(rounds: &[Past]) -> Option<Vec<String>> {
+    let told = |number: u32| rounds.iter().find(|r| r.number == number && r.lines.iter().any(|l| l.reversed.is_some()));
+    told(0)?;
+    let mut all: Vec<(u32, String, [bool; 2])> = rounds.iter().flat_map(|r| r.lines.iter().filter(|l| !l.id.is_empty()).filter_map(|l| Some((r.number, l.id.to_lowercase(), l.reversed?)))).collect();
+    all.sort();
+    let mut ids: Vec<String> = all.iter().map(|a| a.1.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    ids.retain(|id| {
+        let mut of = all.iter().filter(|a| a.1 == *id);
+        let Some(first) = of.next() else { return false };
+        // Who comes later has it from outside as well, if the round before was without them.
+        let came = first.0.checked_sub(1).is_none_or(|before| told(before).is_some());
+        came && first.2[0] && of.next_back().unwrap_or(first).2[1]
+    });
+    Some(ids)
+}
+
+/// How long such a punishment is taken to go on without word of it. It is counted in matches
+/// played, and nobody can see how many of them somebody has played since.
+const GOES_ON: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Whether somebody still has it as a match begins, by the last one they were in that says.
+pub fn goes_on(all: &[Met], but: &str, id: &str, now: u64) -> bool {
+    let lately = all.iter().filter(|m| m.id != but && now.saturating_sub(m.when) < GOES_ON.as_secs() && m.sides.iter().flatten().any(|p| p == id));
+    lately.filter_map(|m| Some((m.when, m.punished.as_ref()?))).max_by_key(|m| m.0).is_some_and(|m| m.1.iter().any(|p| p == id))
 }
 
 /// How many other matches two of them were on the same side in.
@@ -704,6 +741,40 @@ fn kept<T>(f: impl FnOnce(&mut Kept) -> T) -> T {
     f(lock(&KEPT_HERE).get_or_insert_with(|| Kept { met: read("siege_met.json"), notes: read("siege_notes.json") }))
 }
 
+/// Seconds since 1970.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Looks up who came punished into the matches of the last days, where that isn't known: they were
+/// played without Padloom, or before it took note of that. Behind everything else, a match at a time.
+pub fn catch_up(folder: PathBuf) {
+    let _ = std::thread::Builder::new().name("padloom-before".into()).spawn(move || {
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        }
+        catch_up_now(&folder);
+    });
+}
+
+pub fn catch_up_now(folder: &std::path::Path) {
+    for (id, rounds) in crate::replay::penalties(folder, GOES_ON) {
+        let of = |k: &mut Kept| k.met.iter().position(|m| m.id == id && m.punished.is_none());
+        if kept(|k| of(k)).is_none() {
+            continue;
+        }
+        let Some(who) = punished(&rounds()) else { continue };
+        kept(|k| {
+            if let Some(n) = of(k) {
+                k.met[n].punished = Some(who);
+                write("siege_met.json", &k.met);
+            }
+        });
+        looked(|l| l.turn += 1);
+    }
+}
+
 /// Remembers who was in a match, from its rounds so far and how long ago the last one ended. Told
 /// of the same ones over and over.
 pub fn remember(rounds: &[Past], ended: Option<Duration>) {
@@ -723,8 +794,8 @@ pub fn remember(rounds: &[Past], ended: Option<Duration>) {
             (0..4).for_each(|k| d[k] += l.duel[k]);
         }
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    m.when = ended.map_or(0, |e| now.saturating_sub(e.as_secs()));
+    m.punished = punished(rounds);
+    m.when = ended.map_or(0, |e| now().saturating_sub(e.as_secs()));
     // The score is only said by the replays; followed live it is counted, if nothing is missing.
     let whole = rounds.iter().enumerate().all(|(n, r)| r.number as usize == n && r.won.is_some());
     let score = last.score.or_else(|| whole.then(|| [0, 1].map(|t| rounds.iter().filter(|r| r.won == Some(t)).count() as u32)));
@@ -797,6 +868,10 @@ pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
             for ((row, id), squad) in team.rows.iter_mut().zip(&ids).zip(groups) {
                 first = first.max(squad.map_or(0, |s| s + 1));
                 row.squad = squad;
+                // Until a round of this match has said so itself.
+                if sheet.live && row.reversed == super::Reversed::Unsaid && goes_on(&k.met, &sheet.id, id, now()) {
+                    row.reversed = super::Reversed::GoesOn;
+                }
                 row.met = if row.you || row.hidden { Before::default() } else { before(&k.met, &sheet.id, id) };
                 row.note = k.notes.get(id).map(|n| n.text.clone()).unwrap_or_default();
             }

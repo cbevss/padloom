@@ -236,11 +236,11 @@ fn reverse_friendly_fire_stays_until_a_replay_says_otherwise() {
     // Who has it after a round: 1 on this PC, 3 on the other team.
     let with = |number: u32, who: &[u64]| {
         let mut p = past("a", number, 1, [0, number + 1]);
-        p.lines.iter_mut().for_each(|l| l.reversed = Some(who.iter().any(|n| l.id == id(*n))));
+        p.lines.iter_mut().for_each(|l| l.reversed = Some([who.iter().any(|n| l.id == id(*n)); 2]));
         p
     };
     let of = |s: &Store| {
-        let mut all: Vec<String> = s.sheet().unwrap().teams.iter().flat_map(|t| t.rows.iter().filter(|r| r.reversed).map(|r| r.name.clone())).collect();
+        let mut all: Vec<String> = s.sheet().unwrap().teams.iter().flat_map(|t| t.rows.iter().filter(|r| r.reversed.shows()).map(|r| r.name.clone())).collect();
         all.sort();
         all
     };
@@ -257,6 +257,89 @@ fn reverse_friendly_fire_stays_until_a_replay_says_otherwise() {
     assert_eq!(of(&s), ["P3"]);
     s.take(log(), Some(Duration::ZERO));
     assert_eq!(of(&s), ["P3"]);
+}
+
+#[test]
+fn a_punishment_goes_on_from_one_match_to_the_next() {
+    // A round by who has reverse friendly fire as it begins and as it ends.
+    let round = |number: u32, who: &[(u64, [u8; 2])]| Past { number, lines: who.iter().map(|(n, [a, b])| Line { id: id(*n), reversed: Some([*a == 1, *b == 1]), ..Default::default() }).collect(), ..Default::default() };
+    let names = |n: &[u64]| Some(n.iter().map(|n| id(*n)).collect::<Vec<_>>());
+    // 1 came with it; 2 earned it in the first round, 3 in the second; 4 came with it and it ended.
+    let first = round(0, &[(1, [1, 1]), (2, [0, 1]), (3, [0, 0]), (4, [1, 1])]);
+    assert_eq!(known::punished(std::slice::from_ref(&first)), names(&[1, 4]));
+    let second = round(1, &[(1, [1, 1]), (2, [1, 1]), (3, [0, 1]), (4, [1, 0])]);
+    assert_eq!(known::punished(&[first.clone(), second.clone()]), names(&[1]));
+    // 5 comes later, and has it too: from outside if the round before was without them.
+    let third = round(2, &[(1, [1, 1]), (5, [1, 1])]);
+    assert_eq!(known::punished(&[first.clone(), second, third.clone()]), names(&[1, 5]));
+    assert_eq!(known::punished(&[first, third.clone()]), names(&[1, 4]));
+    // How they came in is said by the first round alone, and only by its replay.
+    assert_eq!(known::punished(&[third]), None);
+    assert_eq!(known::punished(&[Past { lines: vec![Line { id: id(1), ..Default::default() }], ..Default::default() }]), None);
+
+    // It is the last match of theirs that counts, of those that say anything, and not for ever.
+    const DAY: u64 = 86400;
+    let met = |name: &str, when: u64, who: &[u64], has: Option<&[u64]>| Met { id: name.into(), when, sides: [who.iter().map(|n| id(*n)).collect(), Vec::new()], punished: has.and_then(names), ..Default::default() };
+    let now = 100 * DAY;
+    let mut all = vec![met("a", now - 2 * DAY, &[1, 2], Some(&[1]))];
+    let has = |all: &[Met], n: u64| known::goes_on(all, "now", &id(n), now);
+    assert_eq!([1, 2, 3].map(|n| has(&all, n)), [true, false, false]);
+    assert!(!known::goes_on(&all, "a", &id(1), now) && !known::goes_on(&all, "now", &id(1), now + 6 * DAY));
+    // A match without them, and one that says nothing, change nothing; one without it does.
+    all.push(met("b", now - DAY, &[2], Some(&[])));
+    all.push(met("c", now - DAY, &[1], None));
+    assert!(has(&all, 1));
+    all.push(met("d", now - DAY / 2, &[1], Some(&[])));
+    assert!(!has(&all, 1));
+}
+
+#[test]
+fn who_is_punished_has_the_sign_from_the_moment_they_join() {
+    // Of the last match, just now: 3101 came into it with reverse friendly fire, 3102 earned it.
+    let line = |n: u64, r: Option<[bool; 2]>| Line { id: id(n), name: format!("P{n}"), team: (n > 3104) as usize, you: n == 3100, reversed: r, ..Default::default() };
+    let last = |m: &str, r: [bool; 2]| Past { id: m.into(), lines: vec![line(3100, Some([false; 2])), line(3101, Some(r)), line(3102, Some([false, true])), line(3105, Some(r))], ..Default::default() };
+    known::remember(&[last("p1", [true; 2])], Some(Duration::from_secs(60)));
+    let of = |live: bool, hidden: bool, said: Reversed| {
+        let row = |n: u64| Row { id: id(n), name: format!("P{n}"), you: n == 3100, hidden: hidden && n == 3105, reversed: said, ..Default::default() };
+        let mut s = Sheet { id: "p2".into(), live, ..Default::default() };
+        (s.teams[0].rows, s.teams[1].rows) = (vec![row(3100), row(3101), row(3102)], vec![row(3105)]);
+        known::fill(&mut s, None);
+        s.teams.iter().flat_map(|t| &t.rows).map(|r| r.reversed).collect::<Vec<_>>()
+    };
+    use Reversed::*;
+    // On both teams, but not told of who hides their name.
+    assert_eq!(of(true, false, Unsaid), [Unsaid, GoesOn, Unsaid, GoesOn]);
+    assert_eq!(of(true, true, Unsaid), [Unsaid, GoesOn, Unsaid, Unsaid]);
+    // What this match says itself goes first, and a match looked back on has only that.
+    assert_eq!((of(true, false, Off), of(true, false, On), of(false, false, Unsaid)), (vec![Off; 4], vec![On; 4], vec![Unsaid; 4]));
+    // Another match without it, and it is over.
+    known::remember(&[last("p3", [false; 2])], Some(Duration::from_secs(30)));
+    assert_eq!(of(true, false, Unsaid), [Unsaid; 4]);
+}
+
+/// Dev aid: who came into the real matches of a folder of replays punished, by PADLOOM_REPLAYS; and
+/// with PADLOOM_LOGS, _MATCH and _PICTURE, a match of the log as its first round is being played.
+#[test]
+#[ignore = "reads real replays"]
+fn who_was_punished_in_the_real_matches() {
+    let of = |name: &str| std::env::var(name).unwrap_or_default();
+    let folder = std::path::PathBuf::from(of("PADLOOM_REPLAYS"));
+    for (id, rounds) in crate::replay::penalties(&folder, Duration::from_secs(60 * 86400)) {
+        let began = Instant::now();
+        let who = known::punished(&rounds());
+        println!("{} {who:?} {} ms", &id[..8], began.elapsed().as_millis());
+    }
+    if of("PADLOOM_MATCH").is_empty() {
+        return;
+    }
+    // As if that match wasn't there yet.
+    known::remember_all(crate::replay::line_ups(&folder).into_iter().filter(|m| !m.id.starts_with(&of("PADLOOM_MATCH"))).collect());
+    known::catch_up_now(&folder);
+    ON.store(true, Ordering::Relaxed);
+    for (now, _) in crate::hitlog::stages(std::path::Path::new(&of("PADLOOM_LOGS")), &of("PADLOOM_MATCH"), 0, true) {
+        with(|s| s.live(now, Duration::ZERO));
+    }
+    println!("{}", state::save("", 1080.0, std::path::Path::new(&of("PADLOOM_PICTURE"))));
 }
 
 fn ban(attacker: bool, operator: &str) -> Ban {
