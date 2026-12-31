@@ -88,6 +88,8 @@ pub struct State {
     main: Option<Drawn<Hot>>,
     main_of: Option<String>,
     pub main_at: [i32; 2],
+    /// What `main` was drawn for while nobody looked.
+    drawn_for: Option<String>,
     pop: Option<Drawn<Hot>>,
     pop_of: Option<String>,
     pop_at: [i32; 2],
@@ -153,6 +155,7 @@ impl State {
             main: None,
             main_of: None,
             main_at: [0; 2],
+            drawn_for: None,
             pop: None,
             pop_of: None,
             pop_at: [0; 2],
@@ -185,8 +188,32 @@ impl State {
         self.sort = [true, false].map(|career| kept.filter(|k| columns::places(cfg, career, 1076.0, false).iter().any(|p| p.what == k.0)));
         self.list = false;
         self.close();
-        (self.main_of, self.over, self.tip, self.tip_of) = (None, None, None, None);
+        (self.over, self.tip, self.tip_of) = (None, None, None);
+        (self.pop, self.pop_of, self.pop_seen) = (None, None, 0.0);
+        (self.card, self.card_of, self.card_seen) = (None, None, 0.0);
+        if self.within {
+            self.main_of = None;
+        }
         self.calm = show::calm();
+    }
+
+    /// Everything a picture drawn beforehand has to agree on to be the right one to begin with.
+    fn stands_for(&self, cfg: &Arc<Cfg>, w: &Where) -> String {
+        let id = with(|s| s.id().map(str::to_string));
+        format!("{:p} {} {} {id:?} {:?} {} {:?}", Arc::as_ptr(cfg), self.career, self.on, w.area, w.unit, crate::lang::now())
+    }
+
+    /// Draws the match while the board isn't up, if anything about it changed, so that it is there
+    /// the moment its key is pressed. Nobody is looked up for it.
+    pub fn ready(&mut self, cfg: &Arc<Cfg>, w: &Where, reach: bool, now: Instant) {
+        self.take(cfg);
+        self.draw(cfg, w, reach, 0.0, now, false);
+        self.drawn_for = Some(self.stands_for(cfg, w));
+    }
+
+    /// Whether what was drawn like that can be shown as it is.
+    pub fn is_ready(&self, cfg: &Arc<Cfg>, w: &Where) -> bool {
+        self.main.is_some() && self.drawn_for.as_ref() == Some(&self.stands_for(cfg, w))
     }
 
     /// Over the game there is only the match that is on. Says whether it was, and is no more.
@@ -234,6 +261,16 @@ impl State {
 
     /// Takes the match as it stands, if anything about it changed.
     pub fn gather(&mut self, cfg: &Arc<Cfg>, now: Instant) {
+        self.take(cfg);
+        if self.asked.is_none_or(|t| now.duration_since(t) > Duration::from_secs(1)) {
+            self.asked = Some(now);
+            if let Some(s) = self.sheet.as_ref().filter(|_| !self.sample) {
+                known::look_up(s, cfg.board.refresh.then(|| Duration::from_secs_f32(cfg.speed.players_min * 60.0)));
+            }
+        }
+    }
+
+    fn take(&mut self, cfg: &Arc<Cfg>) {
         if !self.pal.as_ref().is_some_and(|p| Arc::ptr_eq(&p.0, cfg)) {
             self.pal = Some((cfg.clone(), Pal::of(cfg, Which::Board)));
         }
@@ -255,12 +292,6 @@ impl State {
             (self.sheet, self.of) = (sheet, Some((turns, playlist)));
         }
         self.arrange(cfg);
-        if self.asked.is_none_or(|t| now.duration_since(t) > Duration::from_secs(1)) {
-            self.asked = Some(now);
-            if let Some(s) = self.sheet.as_ref().filter(|_| !self.sample) {
-                known::look_up(s, cfg.board.refresh.then(|| Duration::from_secs_f32(cfg.speed.players_min * 60.0)));
-            }
-        }
     }
 
     /// Puts the rows in order. While the pointer is on them they stay where they are.
@@ -572,6 +603,7 @@ impl State {
         let same = format!("{common} {} {:?} {:?} {:?} {reach} {} {key} {touch} {problem:?} {}", self.list, view.sort, view.over, self.open, view.taken, view.waiting);
         if self.main_of.as_ref() != Some(&same) {
             (self.main, self.main_of, done.new) = (Some(page::draw(&view, scale)), Some(same), true);
+            self.drawn_for = None;
         }
         let Some(m) = &self.main else { return done };
         let panel = m.panel;
@@ -742,8 +774,9 @@ impl State {
 /// "m" the open list of playlists, "h3" the operators of the third player pointed at (the other
 /// team's from 5 on), "d3" the details of that one, "s4" sorted by the fourth heading (twice for
 /// the other way), "r2" that round pointed at, "a1" an average, "b0" a ban, "t0" a cell of the
-/// first row, "compact", "contrast", "streamer", "ot" and "w1280x720" a screen. "none" is with no match on, "off" with nothing to see
-/// one by.
+/// first row, "compact", "contrast", "streamer", "ot" and "w1280x720" a screen. "none" is with no
+/// match on, "off" with nothing to see one by. "speed" tells how long the rest takes once the
+/// first is drawn: all of it anew, with another row pointed at, and what the window is handed.
 pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
     let words: Vec<&str> = look.split([',', ' ']).collect();
     let after = |c: &str| words.iter().find_map(|w| w.strip_prefix(c)?.parse::<usize>().ok());
@@ -767,7 +800,8 @@ pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
         s.match_is(false);
         crate::siege::pace::set_without(words.contains(&"off"));
     }
-    s.gather(&cfg, now);
+    // Without looking anybody up: that is for "w", see `board::try_out`.
+    s.take(&cfg);
     if words.contains(&"signs") {
         here::set(s.sheet.iter().flat_map(|s| &s.teams).flat_map(|t| &t.rows).step_by(3).map(|r| r.id.clone()).collect());
     }
@@ -778,7 +812,30 @@ pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
     }
     let began = Instant::now();
     s.draw(&cfg, &w, true, 1.0, now, false);
-    let took = began.elapsed();
+    let mut took = format!("{:.0?}", began.elapsed());
+    if words.contains(&"speed") {
+        let rows: Vec<Hot> = s.main.iter().flat_map(|m| &m.hots).map(|h| h.1).filter(|h| matches!(h, Hot::Row(_))).collect();
+        let mut best = |what: &str, act: &mut dyn FnMut(&mut State, usize)| {
+            let fastest = (0..7).map(|n| {
+                let began = Instant::now();
+                act(&mut s, n);
+                began.elapsed()
+            });
+            took += &format!(", {what} {:.1?}", fastest.min().unwrap_or_default());
+        };
+        best("again", &mut |s, _| {
+            s.main_of = None;
+            s.draw(&cfg, &w, true, 0.0, now, false);
+        });
+        best("pointed", &mut |s, n| {
+            s.over = rows.get(n % rows.len().max(1)).map(|h| (On::Main, *h));
+            s.draw(&cfg, &w, true, 0.0, now, false);
+        });
+        best("handed over", &mut |s, _| {
+            std::hint::black_box(s.picture());
+        });
+        s.over = None;
+    }
     for n in words.iter().filter_map(|w| w.strip_prefix('s')?.parse::<usize>().ok()) {
         if let Some(p) = columns::places(&cfg, s.career, 1076.0, false).get(n) {
             s.sort_by(&cfg, p.what);
@@ -815,7 +872,7 @@ pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
         }
         d[3] = 255;
     });
-    image::save_buffer(to, &dots, p.size[0] as u32, p.size[1] as u32, image::ColorType::Rgba8).map_or_else(|e| e.to_string(), |_| format!("{:?} at {:?}, {took:.0?}", p.size, p.at))
+    image::save_buffer(to, &dots, p.size[0] as u32, p.size[1] as u32, image::ColorType::Rgba8).map_or_else(|e| e.to_string(), |_| format!("{:?} at {:?}, {took}", p.size, p.at))
 }
 
 #[cfg(test)]
@@ -933,6 +990,61 @@ mod tests {
         t.look(16, false);
         t.look(16, false);
         assert_eq!(t.names(0)[0], "Talon");
+    }
+
+    #[test]
+    fn it_is_drawn_before_anybody_asks_for_it() {
+        let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Try::new("ready", |_| {});
+        let ready = |t: &mut Try| {
+            let (cfg, now) = (t.cfg.clone(), t.now);
+            t.state.ready(&cfg, &t.w, true, now);
+        };
+        let comes = |t: &mut Try| {
+            t.state.begin(&t.cfg);
+            t.state.is_ready(&t.cfg, &t.w)
+        };
+        // It has been up, and something on it was pointed at: that is no picture to begin with.
+        t.to(|h| matches!(h, Hot::Row(_))).look(16, false);
+        t.mouse = [5, 5];
+        assert!(!comes(&mut t));
+        ready(&mut t);
+        assert!(comes(&mut t));
+        let before = t.state.picture().unwrap().dots;
+        // As its key is pressed that is what is there, and nothing has to be drawn for it.
+        assert!(!t.look(16, false).new);
+        assert_eq!(t.state.picture().unwrap().dots, before);
+        // The match goes on: until it was drawn again the picture is a round behind, and still the
+        // one to begin with. The next look has it.
+        play("ready", 4, |n| 2000 - 10 * n);
+        assert!(comes(&mut t));
+        assert!(t.look(16, false).new && t.state.sheet().unwrap().teams[0].score == 4);
+        ready(&mut t);
+        assert!(comes(&mut t) && !t.look(16, false).new);
+        // Nobody was looked up for any of it.
+        t.state.asked = None;
+        ready(&mut t);
+        assert!(t.state.asked.is_none());
+        // Of another match, on another screen, on the other page or with no match on it is none.
+        t.w.area = [0, 0, 961, 540];
+        assert!(!comes(&mut t));
+        t.w.area = [0, 0, 960, 540];
+        assert!(comes(&mut t));
+        t.state.match_is(false);
+        assert!(!comes(&mut t));
+        t.state.match_is(true);
+        t.state.turn(!t.state.career);
+        assert!(!t.state.is_ready(&t.cfg, &t.w));
+        t.state.turn(!t.state.career);
+        assert!(t.state.is_ready(&t.cfg, &t.w));
+        t.set(|c| c.board.compact = true);
+        assert!(!comes(&mut t));
+        with(|s| *s = Default::default());
+        play("another", 1, |n| n);
+        ready(&mut t);
+        with(|s| *s = Default::default());
+        play("ready", 1, |n| n);
+        assert!(!comes(&mut t));
     }
 
     #[test]

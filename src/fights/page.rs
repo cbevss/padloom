@@ -548,12 +548,13 @@ impl Page<'_> {
         if !one {
             let mut at = from;
             if d.gun_icons
-                && let Some(kind) = kit::gun(&with)
+                && let Some(wide) = kit::draw_gun(&mut self.c, &with, at, mid + 10.0, p.guns, p.text)
             {
-                at += kit::draw_gun(&mut self.c, kind, at, mid + 9.5, 0.82 * p.guns, p.text) + 5.0;
+                at += wide + 6.0;
             }
             if d.gun_names {
-                self.c.words(set(Face::Plain, 10.5, p.soft), &with, at, mid + 13.0, At::Left, end - at);
+                let how = self.c.snug(set(Face::Plain, 10.5, p.soft), &with, end - at);
+                self.c.words(how, &with, at, mid + 13.5, At::Left, end - at);
             }
         }
         let _ = whose;

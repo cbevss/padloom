@@ -37,6 +37,7 @@ mod avatars;
 mod backup;
 mod gallery;
 mod games;
+mod gun_art;
 mod clips;
 mod motion;
 mod ranks;
@@ -156,8 +157,9 @@ fn main() -> eframe::Result<()> {
             }
         }
         let p = if let Some(file) = args.get(i + 3).filter(|a| !a.starts_with("--")) {
-            let xml = std::fs::read_to_string(file).expect("read amgp");
-            amgp::import(&xml, &amgp::profile_name_from_path(std::path::Path::new(file))).expect("import amgp").profile
+            let text = std::fs::read_to_string(file).expect("read profile");
+            // An AntiMicroX profile, or one of Padloom's own as it is saved.
+            if file.ends_with(".json") { serde_json::from_str(&text).expect("read json") } else { amgp::import(&text, &amgp::profile_name_from_path(std::path::Path::new(file))).expect("import amgp").profile }
         } else {
             model::Profile::desktop_preset()
         };

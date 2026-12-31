@@ -4,6 +4,8 @@
 use crate::model::*;
 use std::collections::HashMap;
 
+mod steps;
+
 pub trait Sink {
     fn key(&mut self, vk: u16, down: bool);
     fn wheel(&mut self, dir: WheelDir, notches: i32);
@@ -14,6 +16,8 @@ pub trait Sink {
     fn run(&mut self, command: &str);
     fn run_macro(&mut self, steps: &[MacroStep]);
     fn run_macro_ref(&mut self, name: &str);
+    /// Changes to the profile of that name.
+    fn load_profile(&mut self, _name: &str) {}
     /// Opens or shuts the on-screen keyboard.
     fn keyboard(&mut self) {}
     /// The input that started a saved macro was released (ends hold-to-repeat sections).
@@ -26,6 +30,12 @@ pub struct Mux<S: Sink> {
     keys: HashMap<u16, u32>,
     wheels: [u32; 4],
     wheel_t: [f32; 4],
+    /// Mouse movement held by steps, in pixels a second, and what is left of a whole pixel.
+    drift: [f32; 2],
+    drift_left: [f32; 2],
+    /// How fast the mouse goes now, and as the steps being held have it so far this time round.
+    speed: f32,
+    speed_next: f32,
 }
 
 fn wheel_idx(d: WheelDir) -> usize {
@@ -41,7 +51,7 @@ const WHEEL_DIRS: [WheelDir; 4] = [WheelDir::Up, WheelDir::Down, WheelDir::Left,
 
 impl<S: Sink> Mux<S> {
     pub fn new(sink: S) -> Self {
-        Self { sink, keys: HashMap::new(), wheels: [0; 4], wheel_t: [0.0; 4] }
+        Self { sink, keys: HashMap::new(), wheels: [0; 4], wheel_t: [0.0; 4], drift: [0.0; 2], drift_left: [0.0; 2], speed: 1.0, speed_next: 1.0 }
     }
 
     pub fn press(&mut self, vk: u16) {
@@ -93,6 +103,21 @@ impl<S: Sink> Mux<S> {
         }
     }
 
+    /// Moves the mouse as the steps being held have it. Once every time round, after the rebinds.
+    pub fn tick_mouse(&mut self, dt: f32) {
+        self.speed = std::mem::replace(&mut self.speed_next, 1.0);
+        let by = std::mem::take(&mut self.drift);
+        let mut whole = [0; 2];
+        for i in 0..2 {
+            let to = if by[i] == 0.0 { 0.0 } else { self.drift_left[i] + by[i] * self.speed * dt };
+            whole[i] = to.trunc() as i32;
+            self.drift_left[i] = to - to.trunc();
+        }
+        if whole != [0; 2] {
+            self.sink.mouse_move(whole[0], whole[1]);
+        }
+    }
+
     pub fn release_all(&mut self) {
         let held: Vec<u16> = self.keys.keys().copied().collect();
         for vk in held {
@@ -100,6 +125,7 @@ impl<S: Sink> Mux<S> {
         }
         self.keys.clear();
         self.wheels = [0; 4];
+        (self.drift, self.drift_left, self.speed, self.speed_next) = ([0.0; 2], [0.0; 2], 1.0, 1.0);
     }
 
     #[cfg(test)]
@@ -119,6 +145,8 @@ pub enum SetEffect {
 struct Ctx<'a, S: Sink> {
     mux: &'a mut Mux<S>,
     fx: &'a mut Vec<SetEffect>,
+    /// The set in use.
+    set: u8,
 }
 
 fn fire_once<S: Sink>(a: &Action, ctx: &mut Ctx<S>) {
@@ -201,6 +229,12 @@ pub struct VInput {
     tap_release_at: Option<f64>,
     tap_actions: Vec<Action>,
     double_until: f64,
+    /// An advanced rebind's steps, while it is one of those that is pressed.
+    steps: Option<Box<steps::Run>>,
+    stepping: bool,
+    reach: f32,
+    /// The set a step of it went to, to come back from with the next press.
+    way_back: Option<u8>,
 }
 
 const TAP_LENGTH: f64 = 0.04;
@@ -208,6 +242,12 @@ const TAP_LENGTH: f64 = 0.04;
 impl VInput {
     pub fn is_pressed(&self) -> bool {
         self.pressed
+    }
+
+    /// The same input in another profile: still down if it is, and doing nothing until it has
+    /// been let go of.
+    fn kept(&self) -> VInput {
+        VInput { pressed: self.pressed, ..Default::default() }
     }
 
     fn engaged_actions(&self) -> &[Action] {
@@ -247,7 +287,87 @@ impl VInput {
         self.turbo_down = false;
     }
 
-    fn update<S: Sink>(&mut self, pressed: bool, binding: Option<&Binding>, now: f64, ctx: &mut Ctx<S>) {
+    /// Whether turbo has it down. How long for and how often can go with how far it is pushed.
+    fn repeats(&mut self, b: &Binding, now: f64) -> bool {
+        let start = if b.turbo_start { b.turbo_start_ms.min(60_000) as f64 / 1000.0 } else { 0.0 };
+        if now - self.turbo_since < start {
+            return self.turbo_down;
+        }
+        let gap = if b.turbo_gap { b.turbo_gap_ms.clamp(2, 60_000) as f64 / 1000.0 } else { 0.0 };
+        let reach = self.reach.clamp(0.05, 1.0) as f64;
+        let (down, up) = match b.adv.pace {
+            Pace::Steady => (gap / 2.0, gap / 2.0),
+            Pace::Longer => (gap * reach, gap * (1.0 - reach)),
+            Pace::Faster => (gap / 2.0, gap / 2.0 / reach),
+        };
+        // Pushed all the way there is no letting go in between.
+        let stays = b.adv.pace == Pace::Longer && reach > 0.99 && self.turbo_down;
+        let done = b.turbo_limit && self.turbo_clicks >= b.turbo_count.max(1) && !self.turbo_down;
+        if !stays && !done && now > self.turbo_t && now - self.turbo_t >= if self.turbo_down { down } else { up } {
+            self.turbo_t = now;
+            self.turbo_down = !self.turbo_down;
+            self.turbo_clicks += self.turbo_down as u32;
+        }
+        self.turbo_down
+    }
+
+    /// An advanced rebind: the list is played, with toggle and turbo deciding when it is pressed.
+    fn play<S: Sink>(&mut self, pressed: bool, reach: f32, now: f64, ctx: &mut Ctx<S>) {
+        let Some(b) = self.bound.take() else { return };
+        let was = if b.toggle { self.toggled } else { self.pressed };
+        if pressed && !self.pressed {
+            self.toggled = b.toggle && !self.toggled;
+            self.reach = reach;
+        } else if pressed {
+            // One that stays on keeps the farthest it was pushed.
+            self.reach = if b.toggle { self.reach.max(reach) } else { reach };
+        }
+        self.pressed = pressed;
+        let on = if b.toggle { self.toggled } else { pressed };
+        if on && !was {
+            (self.turbo_down, self.turbo_t, self.turbo_since, self.turbo_clicks) = (true, now, now, 1);
+        }
+        let held = on && (!b.turbo || self.repeats(&b, now));
+        let run = self.steps.get_or_insert_default();
+        run.look(&b.adv, held, self.reach, self.turbo_clicks <= 1, now, ctx);
+        if let Some(set) = run.went.take() {
+            self.way_back = Some(set);
+        }
+        self.bound = Some(b);
+    }
+
+    /// `reach` is how far the input is pushed past where it counts as pressed; 1 for a button.
+    fn update<S: Sink>(&mut self, pressed: bool, reach: f32, binding: Option<&Binding>, now: f64, ctx: &mut Ctx<S>) {
+        if pressed && !self.pressed && !self.toggled {
+            // Pressed again in the set it went to, where nothing else is on it: back again.
+            if binding.is_none() && self.way_back.take() == Some(ctx.set) {
+                if let Some(run) = &mut self.steps {
+                    run.stop(ctx);
+                }
+                // This press was for that alone, so there it isn't one more of the steps.
+                (self.pressed, self.stepping, self.bound) = (true, false, None);
+                ctx.fx.push(SetEffect::Toggle(ctx.set));
+                return;
+            }
+            let steps = binding.filter(|b| b.adv.on && !b.adv.steps.is_empty());
+            if self.stepping && steps.is_none() {
+                if let Some(run) = &mut self.steps {
+                    run.stop(ctx);
+                }
+                self.bound = None;
+            }
+            if let (false, Some(_)) = (self.stepping, steps) {
+                self.flush_tap(ctx);
+                self.phase = Phase::Idle;
+            }
+            self.stepping = steps.is_some();
+            if let Some(b) = steps {
+                self.bound = Some(b.clone());
+            }
+        }
+        if self.stepping {
+            return self.play(pressed, reach, now, ctx);
+        }
         if let Some(t) = self.tap_release_at {
             if now >= t {
                 self.flush_tap(ctx);
@@ -278,6 +398,11 @@ impl VInput {
                 self.toggled = false;
                 self.bound = None;
             } else if let Some(b) = binding {
+                let mut b = b.clone();
+                if b.adv.on {
+                    // No steps yet: what it did before isn't what it does now.
+                    (b.actions, b.hold_actions, b.double_actions) = Default::default();
+                }
                 self.bound = Some(b.clone());
                 if b.toggle {
                     self.activate(false, now, ctx);
@@ -340,6 +465,9 @@ impl VInput {
         self.flush_tap(ctx);
         if matches!(self.phase, Phase::Active { .. } | Phase::ActiveDouble) {
             self.deactivate(ctx);
+        }
+        if let Some(run) = &mut self.steps {
+            run.stop(ctx);
         }
         *self = VInput::default();
     }
@@ -549,7 +677,23 @@ impl KbmRuntime {
     /// Keys bound in the current set (to tell the hooks what to hide).
     pub fn bound(&self, profile: &Profile) -> Vec<u16> {
         let set = profile.sets.get(self.sets.current().min(profile.sets.len().saturating_sub(1)));
-        set.map(|s| s.keys.iter().filter(|(k, b)| (!b.is_empty() || b.turbo) && !s.key_pad.contains_key(k)).map(|(k, _)| *k).chain(s.key_pad.keys().copied()).collect()).unwrap_or_default()
+        set.map(|s| s.keys.iter().filter(|(k, b)| (!b.is_empty() || b.turbo) && !s.key_pad.contains_key(k)).map(|(k, _)| *k).chain(s.key_pad.keys().copied()).chain(self.still_ours().copied()).collect()).unwrap_or_default()
+    }
+
+    /// The keys that bring back the set they went from, and those that are down since before.
+    fn still_ours(&self) -> impl Iterator<Item = &u16> {
+        let set = self.sets.current() as u8;
+        self.keys.iter().filter(move |(_, v)| v.pressed || v.way_back == Some(set)).map(|(k, _)| k)
+    }
+
+    #[cfg(test)]
+    fn is_down(&self, vk: u16) -> bool {
+        self.keys.get(&vk).is_some_and(|v| v.pressed)
+    }
+
+    /// For another profile: the keys that are down do nothing there until they are let go of.
+    pub fn kept(&self) -> Self {
+        KbmRuntime { keys: self.keys.iter().filter(|(_, v)| v.pressed).map(|(k, v)| (*k, v.kept())).collect(), ..Default::default() }
     }
 
     /// Does the current set have any key that presses a controller input?
@@ -577,25 +721,31 @@ impl KbmRuntime {
         let Some(set) = profile.sets.get(set_idx) else { return };
         let mut fx = std::mem::take(&mut self.fx);
         {
-            let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
+            let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx, set: set_idx as u8 };
             for (vk, b) in &set.keys {
                 // A key that stands in for a controller input is handled as that input instead.
                 if (b.is_empty() && !b.turbo) || set.key_pad.contains_key(vk) {
                     continue;
                 }
                 let own;
-                let bind = if b.actions.is_empty() && b.hold_actions.is_empty() {
+                let bind = if b.adv.on && b.adv.steps.is_empty() {
+                    own = Binding { adv: Advanced { steps: vec![Step::Do { actions: vec![Action::Key { vk: *vk }] }], ..b.adv.clone() }, ..b.clone() };
+                    &own
+                } else if !b.adv.on && b.actions.is_empty() && b.hold_actions.is_empty() {
                     own = Binding { actions: vec![Action::Key { vk: *vk }], ..b.clone() };
                     &own
                 } else {
                     b
                 };
-                self.keys.entry(*vk).or_default().update(pressed(*vk), Some(bind), now, &mut ctx);
+                self.keys.entry(*vk).or_default().update(pressed(*vk), 1.0, Some(bind), now, &mut ctx);
             }
-            // Keys that stopped being bound (set switch, edit) let go cleanly.
+            // Keys with nothing on them in this set. One that went down in another goes on with
+            // what it does there until it is let go of, like a controller's button: the one that
+            // switches to this set for as long as it is held is such a key.
             for (vk, v) in self.keys.iter_mut() {
                 if !set.keys.get(vk).is_some_and(|b| !b.is_empty() || b.turbo) || set.key_pad.contains_key(vk) {
-                    v.update(false, None, now, &mut ctx);
+                    let goes_on = (v.pressed || v.way_back == Some(ctx.set)) && !set.key_pad.contains_key(vk);
+                    v.update(goes_on && pressed(*vk), 1.0, None, now, &mut ctx);
                 }
             }
         }
@@ -607,7 +757,7 @@ impl KbmRuntime {
 
     pub fn release_all<S: Sink>(&mut self, mux: &mut Mux<S>) {
         let mut fx = Vec::new();
-        let mut ctx = Ctx { mux, fx: &mut fx };
+        let mut ctx = Ctx { mux, fx: &mut fx, set: 0 };
         for v in self.keys.values_mut() {
             v.force_release(&mut ctx);
         }
@@ -668,6 +818,17 @@ impl PadRuntime {
         self.sets.current()
     }
 
+    /// For another profile: what is down does nothing there until it is let go of.
+    pub fn kept(&self) -> Self {
+        PadRuntime {
+            buttons: std::array::from_fn(|i| self.buttons[i].kept()),
+            triggers: std::array::from_fn(|s| std::array::from_fn(|i| self.triggers[s][i].kept())),
+            dirs: std::array::from_fn(|s| std::array::from_fn(|i| self.dirs[s][i].kept())),
+            rings: std::array::from_fn(|s| self.rings[s].kept()),
+            ..Default::default()
+        }
+    }
+
     fn stick_cfg(&self, c: &StickCfg) -> StickCfg {
         let mut c = c.clone();
         if self.raw_sticks || c.adv.enabled {
@@ -710,7 +871,7 @@ impl PadRuntime {
         // Each button as pressed on its own: not while a chord has it.
         let mut alone = snap.buttons;
         {
-            let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx };
+            let mut ctx = Ctx { mux: &mut *mux, fx: &mut fx, set: set_idx as u8 };
 
             // Chords first: a button a chord has taken, or that is still waiting to see whether
             // its partner follows, isn't pressed on its own.
@@ -753,7 +914,7 @@ impl PadRuntime {
                     }
                 }
                 self.chord_on[n] = on;
-                self.chords[n].update(on, Some(&c.binding), now, &mut ctx);
+                self.chords[n].update(on, 1.0, Some(&c.binding), now, &mut ctx);
             }
             for i in 0..BTN_COUNT {
                 alone[i] = (snap.buttons[i] && !self.chord_taken[i] && self.chord_wait[i].is_none()) || std::mem::take(&mut self.chord_owed[i]);
@@ -762,13 +923,13 @@ impl PadRuntime {
             for (i, b) in Btn::ALL.into_iter().enumerate() {
                 // An unbound button with turbo still runs, so it can pulse the virtual controller.
                 let bind = set.buttons.get(&b).filter(|x| !x.is_empty() || x.turbo);
-                self.buttons[i].update(alone[i], bind, now, &mut ctx);
+                self.buttons[i].update(alone[i], 1.0, bind, now, &mut ctx);
             }
 
             for side in 0..2 {
                 let a = &set.sticks[side].adv;
                 let b = Some(&a.ring).filter(|b| a.enabled && !b.is_empty());
-                self.rings[side].update(ring_on[side] && b.is_some(), b, now, &mut ctx);
+                self.rings[side].update(ring_on[side] && b.is_some(), 1.0, b, now, &mut ctx);
             }
 
             for side in 0..2 {
@@ -779,7 +940,7 @@ impl PadRuntime {
                     let vi = &mut self.triggers[side][stage];
                     let pressed = if vi.is_pressed() { v >= th - TRIGGER_HYSTERESIS } else { v >= th };
                     let b = Some(bind).filter(|b| !b.is_empty());
-                    vi.update(pressed, b, now, &mut ctx);
+                    vi.update(pressed, rescale(v, th, 1.0), b, now, &mut ctx);
                 }
             }
 
@@ -787,10 +948,11 @@ impl PadRuntime {
                 let cfg = &self.stick_cfg(&set.sticks[side]);
                 let [x, y] = snap.sticks[side];
                 let dirs = if cfg.mode == StickMode::Keys { stick_dirs(x, y, cfg) } else { [false; 4] };
+                let far = radial(x, y, cfg.deadzone, cfg.outer).2;
                 let binds = [&cfg.up, &cfg.down, &cfg.left, &cfg.right];
                 for d in 0..4 {
                     let b = Some(binds[d]).filter(|b| !b.is_empty());
-                    self.dirs[side][d].update(dirs[d], b, now, &mut ctx);
+                    self.dirs[side][d].update(dirs[d], far, b, now, &mut ctx);
                 }
                 // Radial: pushing the stick out picks the slot it points at; letting it spring
                 // back fires that slot, as one short press.
@@ -810,7 +972,7 @@ impl PadRuntime {
                     self.radial_fire[side] = None;
                 }
                 let bind = firing.map(|f| &cfg.radial[f.0]).filter(|b| !b.is_empty());
-                self.radials[side].update(bind.is_some(), bind, now, &mut ctx);
+                self.radials[side].update(bind.is_some(), 1.0, bind, now, &mut ctx);
             }
         }
         self.radial_shown = (0..2).find_map(|side| self.radial_at[side].map(|slot| (side, slot)));
@@ -927,8 +1089,8 @@ impl PadRuntime {
                 move_y += -up * k * g.vertical.clamp(0.0, 3.0) * if g.invert_y { -1.0 } else { 1.0 };
             }
         }
-        self.mouse_acc[0] += move_x;
-        self.mouse_acc[1] += move_y;
+        self.mouse_acc[0] += move_x * mux.speed;
+        self.mouse_acc[1] += move_y * mux.speed;
         let mx = self.mouse_acc[0].trunc() as i32;
         let my = self.mouse_acc[1].trunc() as i32;
         self.mouse_acc[0] -= mx as f32;
@@ -973,7 +1135,7 @@ impl PadRuntime {
 
     pub fn release_all<S: Sink>(&mut self, mux: &mut Mux<S>) {
         let mut fx = Vec::new();
-        let mut ctx = Ctx { mux, fx: &mut fx };
+        let mut ctx = Ctx { mux, fx: &mut fx, set: 0 };
         for v in self.buttons.iter_mut() {
             v.force_release(&mut ctx);
         }
@@ -987,7 +1149,7 @@ impl PadRuntime {
                 v.force_release(&mut ctx);
             }
         }
-        for v in self.radials.iter_mut() {
+        for v in self.radials.iter_mut().chain(&mut self.rings) {
             v.force_release(&mut ctx);
         }
         for v in self.chords.iter_mut() {

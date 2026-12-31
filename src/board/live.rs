@@ -51,6 +51,8 @@ pub struct Table {
     fought: bool,
     /// The rounds that ended since they were last asked for.
     ended: Vec<Past>,
+    /// Who came to this match together, by their profiles, once that is known.
+    came: Option<Vec<Vec<String>>>,
     news: bool,
 }
 
@@ -91,10 +93,22 @@ impl Table {
         self.ended.iter_mut().for_each(|p| p.tell(r));
     }
 
+    /// Told who came to this match together: everybody who didn't come alone, in groups.
+    pub fn groups(&mut self, came: Vec<Vec<String>>) {
+        if self.came.as_ref() != Some(&came) {
+            (self.came, self.news) = (Some(came), true);
+        }
+    }
+
+    /// The number of the group somebody came in, and 0 for alone.
+    fn with(&self, id: &str) -> Option<usize> {
+        self.came.as_ref().map(|all| all.iter().position(|g| g.iter().any(|p| p == id)).map_or(0, |n| n + 1))
+    }
+
     fn standing(&self) -> Now {
         // Whoever died stays dead while the round's end is shown, until the next one is planned.
         let playing = self.fought && matches!(self.now.stage, Stage::Playing | Stage::Between);
-        let seats = self.there.iter().map(|p| Seat { dead: p.seat.dead && playing, ..p.seat.clone() }).collect();
+        let seats = self.there.iter().map(|p| Seat { dead: p.seat.dead && playing, came: self.with(&p.seat.id), ..p.seat.clone() }).collect();
         Now { seats, bans: self.bans.iter().map(|b| b.1.clone()).collect(), ..self.now.clone() }
     }
 
@@ -238,6 +252,7 @@ impl Table {
                     name: p.seat.name.clone(),
                     hidden: p.seat.hidden,
                     party: p.seat.party,
+                    came: self.with(&p.seat.id),
                     team: p.seat.team,
                     you: p.seat.you,
                     // Once the round is over the game shows everybody who was who.

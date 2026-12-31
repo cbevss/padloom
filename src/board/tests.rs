@@ -143,6 +143,22 @@ fn banned(s: &Sheet) -> [Vec<&str>; 2] {
 }
 
 #[test]
+fn a_rounds_site_comes_from_its_replay_whichever_was_there_first() {
+    let site = "2F Gym, 2F Bedroom";
+    let log = |n| Past { live: true, score: None, long: Some(150), ..past("a", n, 1, [0, 0]) };
+    let replay = |n| Past { site: site.into(), ..past("a", n, 1, [0, n + 1]) };
+    let mut s = Store::default();
+    s.take(log(0), Some(Duration::ZERO));
+    s.take(replay(0), Some(Duration::ZERO));
+    s.take(replay(1), Some(Duration::ZERO));
+    s.take(log(1), Some(Duration::ZERO));
+    s.take(log(2), Some(Duration::ZERO));
+    let sheet = s.sheet().unwrap();
+    let said: Vec<_> = sheet.slots.iter().take(3).map(|s| (s.site.as_str(), s.long)).collect();
+    assert_eq!(said, [(site, Some(150)), (site, Some(150)), ("", Some(150))]);
+}
+
+#[test]
 fn replays_alone_tell_the_match_up_to_the_last_round() {
     let mut s = Store::default();
     assert!(s.sheet().is_none());
@@ -350,6 +366,56 @@ fn your_party_is_who_the_game_says_it_is() {
     assert_eq!(marked(Some(&[])), [false, false, false]);
     // By the replays alone it is told from who keeps coming along.
     assert_eq!(marked(None), [true, true, false]);
+}
+
+#[test]
+fn everybody_who_came_together_is_marked_on_both_teams() {
+    // By the order of the rows: who the game says is in your party, and the group each came in.
+    let marked = |ours: [(Option<bool>, Option<usize>); 5], theirs: [Option<usize>; 5]| {
+        let row = |n: usize, party, came| Row { id: id(940 + n as u64), name: format!("P{n}"), you: n == 0, party, came, ..Default::default() };
+        let mut s = Sheet { id: "now".into(), ..Default::default() };
+        s.teams[0].rows = ours.into_iter().enumerate().map(|(n, (party, came))| row(n, party, came)).collect();
+        s.teams[1].rows = theirs.into_iter().enumerate().map(|(n, came)| row(n + 5, Some(false), came)).collect();
+        known::fill(&mut s, None);
+        s.teams.map(|t| t.rows.iter().map(|r| r.squad).collect::<Vec<_>>())
+    };
+    let (yes, no) = (Some(true), Some(false));
+    let (a, b, c, d) = (Some(0), Some(1), Some(2), Some(3));
+    // Three with you, the other two together; three of theirs, and two.
+    let [ours, theirs] = marked([(yes, Some(1)), (no, Some(2)), (yes, Some(1)), (no, Some(2)), (yes, Some(1))], [Some(4), Some(3), Some(4), Some(3), Some(3)]);
+    assert_eq!((ours, theirs), (vec![a, b, a, b, a], vec![d, c, d, c, c]));
+    // The game knows of one more of yours, or of one fewer: they are all your party.
+    let [ours, theirs] = marked([(yes, Some(1)), (yes, Some(1)), (yes, Some(0)), (no, Some(0)), (no, Some(0))], [Some(0); 5]);
+    assert_eq!((ours, theirs), (vec![a, a, a, None, None], vec![None; 5]));
+    let [ours, _] = marked([(no, Some(1)), (no, Some(0)), (no, Some(1)), (no, Some(2)), (no, Some(2))], [Some(0); 5]);
+    assert_eq!(ours, [a, None, a, b, b]);
+    // Alone, with two others who aren't; and one whose friend is gone is alone as well.
+    let [ours, theirs] = marked([(no, Some(0)), (no, Some(2)), (no, Some(2)), (no, Some(0)), (no, Some(0))], [Some(1), Some(0), Some(0), Some(0), Some(0)]);
+    assert_eq!((ours, theirs), (vec![None, a, a, None, None], vec![None; 5]));
+    // Only the game's own word: that is about nobody but your party.
+    let [ours, theirs] = marked([(yes, None), (no, None), (yes, None), (no, None), (no, None)], [None; 5]);
+    assert_eq!((ours, theirs), (vec![a, None, a, None, None], vec![None; 5]));
+}
+
+#[test]
+fn the_log_says_who_came_together() {
+    let mut t = table();
+    let came = |t: &mut Table| t.news().map(|n| [1, 2, 3, 4].map(|k| n.seats.iter().find(|s| s.id == id(k)).unwrap().came));
+    assert_eq!(came(&mut t), Some([None; 4]));
+    let groups = vec![vec![id(3), id(4)], vec![id(1), id(77)]];
+    t.groups(groups.clone());
+    assert_eq!(came(&mut t), Some([Some(2), Some(0), Some(1), Some(1)]));
+    // Said again it is no news. Who comes later or comes back is in their group as well.
+    t.groups(groups);
+    assert!(t.news().is_none());
+    joins(&mut t, 9, 77, "Marlow", 1);
+    assert_eq!(t.news().unwrap().seats.iter().find(|s| s.id == id(77)).unwrap().came, Some(2));
+    // It is in the rounds that ended, for when the match is over, and stays with that match.
+    ends(&mut t, 0, 0, 0, &[]);
+    assert_eq!(t.ended()[0].lines.iter().filter(|l| l.came == Some(1)).count(), 2);
+    t.take("match_started", &json!({"matchId": "another", "rounds": []}));
+    joins(&mut t, 1, 3, "Rook1", 0);
+    assert_eq!(t.news().unwrap().seats[0].came, None);
 }
 
 #[test]

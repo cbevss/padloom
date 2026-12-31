@@ -23,7 +23,7 @@ macro_rules! group {
 macro_rules! choice {
     ($(#[$m:meta])* $name:ident { $first:ident = $said:expr, $($more:ident = $text:expr,)* }) => {
         $(#[$m])*
-        #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+        #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
         pub enum $name { #[default] $first, $($more,)* }
         impl $name {
             pub const ALL: &'static [$name] = &[$name::$first, $($name::$more,)*];
@@ -99,6 +99,7 @@ group!(
         at_end: bool = true,
         after_death: bool = false,
         after_match: bool = true,
+        make_way: bool = true,
         hides: Hides = Hides::Prep,
         timer: bool = false,
         stay: f32 = 20.0,

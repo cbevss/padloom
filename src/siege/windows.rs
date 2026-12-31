@@ -3,12 +3,41 @@
 
 use super::cfg::Which;
 use crate::toast::{put_picture, put_picture_in};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// Wakes the thread of a panel the moment there is something for it to do. Looked for every so
+/// often instead, a key or the mouse always waited for the next look.
+pub struct Bell(OnceLock<isize>);
+
+/// The scoreboard's.
+pub static BOARD: Bell = Bell(OnceLock::new());
+
+impl Bell {
+    pub fn ring(&self) {
+        if let Some(event) = self.0.get().filter(|e| **e != 0) {
+            unsafe { SetEvent(*event as HANDLE) };
+        }
+    }
+
+    /// Waits until it is rung or the mouse does something on a window of this thread, but no
+    /// longer than that. Says whether there was anything.
+    pub fn wait(&self, long: Duration) -> bool {
+        let event = *self.0.get_or_init(|| unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) } as isize);
+        if event == 0 {
+            std::thread::sleep(long);
+            return false;
+        }
+        // Only what came since the window was looked after: what nobody takes doesn't keep it up.
+        unsafe { MsgWaitForMultipleObjectsEx(1, &(event as HANDLE), long.as_millis().clamp(1, 60_000) as u32, QS_ALLINPUT, 0) != WAIT_TIMEOUT }
+    }
+}
 
 /// What the mouse did since the last look: where it is on the window, where it pressed, whether
 /// it let go, and how far the wheel went.

@@ -156,3 +156,19 @@ pub fn name(vk: u16) -> String {
 pub fn is_mouse(vk: u16) -> bool {
     matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
 }
+
+/// A program and what it is started with, of one line as Windows takes it.
+pub fn split_command(command: &str) -> (String, String) {
+    let (program, rest) = match command.strip_prefix('"') {
+        Some(c) => c.split_once('"').unwrap_or((c, "")),
+        None => command.split_once(' ').map_or((command, ""), |(p, a)| (p, a)),
+    };
+    let rest = if command.starts_with('"') { rest.strip_prefix(' ').unwrap_or(rest) } else { rest };
+    (program.to_string(), rest.to_string())
+}
+
+pub fn join_command(program: &str, with: &str) -> String {
+    let program = program.replace('"', "");
+    let program = if program.contains(' ') || program.is_empty() && !with.is_empty() { format!("\"{program}\"") } else { program };
+    if with.is_empty() { program } else { format!("{program} {with}") }
+}

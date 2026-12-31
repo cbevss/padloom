@@ -204,8 +204,8 @@ static KNOWN: [AtomicBool; N] = [const { AtomicBool::new(false) }; N];
 /// for as long as one of its windows is in front. A key let go of there would count as held
 /// until it is pressed again: the scoreboard stayed up after its key.
 ///
-/// The engine looks at every pass. `own` says that such a window is in front, `away` that it is
-/// one the game's keys are of no use in, so that nothing kept from the game is still held.
+/// The engine looks at every pass. `own` says that such a window is in front, or just was, `away`
+/// that it is one the game's keys are of no use in, so that nothing kept from the game is still held.
 pub fn catch_up(own: bool, away: bool, down: impl Fn(u16) -> bool) {
     for (vk, held) in PRESSED.iter().enumerate() {
         if !held.load(Ordering::Relaxed) {

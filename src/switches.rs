@@ -64,6 +64,7 @@ fn switched(b: &mut Binding, on: bool, turbo: bool) {
     if !on {
         b.actions.clear();
         b.hold_actions.clear();
+        b.adv.steps.clear();
         b.turbo = false;
     }
 }

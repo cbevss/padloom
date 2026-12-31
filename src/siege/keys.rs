@@ -272,6 +272,25 @@ mod tests {
         assert!(up(&c).board);
         engine(true, false);
         assert!(!up(&c).board && !show::hand());
+        // From the scoreboard a click on a name opened the application overlay, with the key still
+        // down. That is let go of there, where the hook doesn't hear of it either: once the overlay
+        // is closed the scoreboard is gone, and its key brings it up again as ever.
+        show::with(|s| s.set_front(&c, Front::Game, false));
+        engine(false, false);
+        crate::kbm::hold_down(0xED);
+        engine(false, true);
+        assert!(up(&c).board);
+        show::with(|s| s.set_app(&c, true, Instant::now()));
+        engine(true, true);
+        assert!(up(&c).app && !up(&c).board);
+        engine(true, false);
+        show::with(|s| s.set_app(&c, false, Instant::now()));
+        engine(false, false);
+        assert_eq!(up(&c), Default::default());
+        crate::kbm::hold_down(0xED);
+        engine(false, true);
+        assert!(up(&c).board);
+        engine(true, false);
         c.keys.board = Some(Hotkey { mods: vec![], input: HotInput::Key(0x55) });
         // A key for a page opens what the page is of.
         c.keys.live = Some(Hotkey { mods: vec![], input: HotInput::Key(0x70) });

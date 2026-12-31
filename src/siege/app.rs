@@ -38,6 +38,11 @@ pub fn shown() -> bool {
     SHOWN.load(Ordering::Relaxed)
 }
 
+/// Whether it is in front, with the keyboard.
+pub fn in_front() -> bool {
+    shown() && unsafe { GetForegroundWindow() } as isize == WINDOW.load(Ordering::Relaxed)
+}
+
 /// Whether there is anything to have it for: Siege on this PC.
 pub fn wanted() -> bool {
     static SIEGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

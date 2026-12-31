@@ -36,8 +36,9 @@ pub struct Line {
     pub name: String,
     /// They play under a name that isn't theirs.
     pub hidden: bool,
-    /// In your party, as for a `Seat`. A replay doesn't say.
+    /// In your party, and who they came with, as for a `Seat`. A replay says neither.
     pub party: Option<bool>,
+    pub came: Option<usize>,
     pub team: usize,
     pub you: bool,
     pub operator: String,
@@ -127,6 +128,8 @@ pub struct Past {
     pub long: Option<i64>,
     /// The team that attacked.
     pub attack: Option<usize>,
+    /// What the other defended, by the game's own names for it. Only the replay has that.
+    pub site: String,
     pub lines: Vec<Line>,
     /// The bans that held in this round, in the order they were made.
     pub bans: Vec<Ban>,
@@ -145,6 +148,9 @@ pub struct Seat {
     /// Whether they are in your party, as the game itself says: in one you are too, and alone
     /// nobody is. None where it says nothing of that.
     pub party: Option<bool>,
+    /// Who came to the match together, of both teams: they have the same number, and who came
+    /// alone has 0. None as long as nothing says so.
+    pub came: Option<usize>,
     pub team: usize,
     pub you: bool,
     /// Empty until the game says who they are.
@@ -225,6 +231,7 @@ pub struct Row {
     pub name: String,
     pub hidden: bool,
     pub party: Option<bool>,
+    pub came: Option<usize>,
     pub you: bool,
     pub operator: String,
     pub dead: bool,
@@ -247,8 +254,8 @@ pub struct Row {
     pub opened: u32,
     pub fell: u32,
     pub clutches: u32,
-    /// Those who came together have the same number: your party by the word of the game, and
-    /// anybody else by who keeps playing together.
+    /// Those who came together have the same number: by the word of the game and of the log, and
+    /// where neither says by who keeps playing together.
     pub squad: Option<usize>,
     /// The operators they played in this match, in the order they first did.
     pub played: Vec<Played>,
@@ -274,12 +281,14 @@ impl Row {
 }
 
 /// One of the rounds: whether your team attacks and whether it won, where that is known.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Slot {
     pub attack: Option<bool>,
     pub won: Option<bool>,
     pub why: Option<Why>,
     pub long: Option<i64>,
+    /// The site that was defended.
+    pub site: String,
     pub now: bool,
 }
 
@@ -568,7 +577,7 @@ impl Store {
 fn joined(mut replay: Past, live: &Past) -> Past {
     for l in &mut replay.lines {
         if let Some(same) = live.lines.iter().find(|o| o.id == l.id) {
-            l.party = same.party.or(l.party);
+            (l.party, l.came) = (same.party.or(l.party), same.came.or(l.came));
             (l.dealt, l.taken, l.hits, l.heads, l.headshots, l.trades, l.duel) = (same.dealt, same.taken, same.hits, same.heads, same.headshots, same.trades, same.duel);
         }
     }
@@ -636,7 +645,7 @@ impl Store {
         let attack_in = |n: u32| of(n).and_then(|r| r.attack).or(plan(n).and_then(|p| p.0)).or_else(|| sides(&self.rounds, limits, n));
         let won_in = |n: u32| of(n).and_then(|r| r.won).or(plan(n).and_then(|p| p.1));
         let slots: Vec<Slot> = (0..many)
-            .map(|n| Slot { attack: attack_in(n).map(|t| t == team), won: won_in(n).map(|t| t == team), why: of(n).and_then(|r| r.why), long: of(n).and_then(|r| r.long), now: !over && n == current })
+            .map(|n| Slot { attack: attack_in(n).map(|t| t == team), won: won_in(n).map(|t| t == team), why: of(n).and_then(|r| r.why), long: of(n).and_then(|r| r.long), site: of(n).map(|r| r.site.clone()).unwrap_or_default(), now: !over && n == current })
             .collect();
         // The score as the last replay had it, with the rounds won since.
         let known = self.rounds.iter().rfind(|r| r.score.is_some());
@@ -724,9 +733,9 @@ impl Store {
                 .seats
                 .iter()
                 .filter(|s| s.team == team)
-                .map(|s| Row { id: s.id.clone(), name: s.name.clone(), hidden: s.hidden, party: s.party, you: s.you, operator: s.operator.clone(), dead: s.dead, gone: s.gone, mark: s.mark, ping: s.ping, sums: s.sums, ..Default::default() })
+                .map(|s| Row { id: s.id.clone(), name: s.name.clone(), hidden: s.hidden, party: s.party, came: s.came, you: s.you, operator: s.operator.clone(), dead: s.dead, gone: s.gone, mark: s.mark, ping: s.ping, sums: s.sums, ..Default::default() })
                 .collect(),
-            None => self.rounds.last().map_or(Vec::new(), |r| r.lines.iter().filter(|l| l.team == team).map(|l| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() }).collect()),
+            None => self.rounds.last().map_or(Vec::new(), |r| r.lines.iter().filter(|l| l.team == team).map(|l| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, came: l.came, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() }).collect()),
         };
         // Someone who left for good has made room for someone else.
         while rows.len() > 5 && rows.iter().any(|r| r.gone) {
@@ -802,7 +811,7 @@ pub fn list(folder: &std::path::Path) {
 /// (a match's own) or of the logs `hitlog` reads. The round is one of the match, from 1, or for a
 /// log "MATCH:ROUND" with the start of the match's id; "MATCH:ROUND+" is the round after it, being
 /// played. With PADLOOM_BOARD_BARE nothing is read of the player's own notes and matches, and with
-/// "w" in `look` it waits for the ranks first. PADLOOM_NOTE_SHOW shows it for real as well.
+/// "w" among the words of `look` everybody is looked up first, which counts as a look-up. PADLOOM_NOTE_SHOW shows it for real as well.
 pub fn try_out(folder: &std::path::Path, round: &str, look: &str, high: f32, to: &std::path::Path) -> String {
     ON.store(true, Ordering::Relaxed);
     let (id, number) = round.split_once(':').unwrap_or(("", round));
@@ -821,7 +830,7 @@ pub fn try_out(folder: &std::path::Path, round: &str, look: &str, high: f32, to:
             });
         }
     }
-    if look.contains('w') {
+    if look.split([',', ' ']).any(|word| word == "w") {
         if let Some(s) = with(|s| s.sheet()) {
             known::look_up(&s, None);
         }

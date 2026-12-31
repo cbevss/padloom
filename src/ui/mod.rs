@@ -1,6 +1,7 @@
 mod controller;
 mod designer;
 mod editor;
+mod steps_editor;
 mod guide;
 mod host;
 mod intro;
@@ -1260,7 +1261,7 @@ impl App {
                     Element::Button(b) => {
                         let mut bind = set.buttons.get(&b).cloned().unwrap_or_default();
                         if editor::binding_editor(ui, &mut self.cap, &mut bind, id) {
-                            if bind.is_empty() && !bind.toggle && !bind.turbo {
+                            if bind.is_blank() {
                                 set.buttons.remove(&b);
                             } else {
                                 set.buttons.insert(b, bind);
@@ -1277,7 +1278,7 @@ impl App {
                         section_title(ui, &tf!("Press the stick in ({})", self.kind.label(b)));
                         let mut bind = set.buttons.get(&b).cloned().unwrap_or_default();
                         if editor::binding_editor(ui, &mut self.cap, &mut bind, id.with("click")) {
-                            if bind.is_empty() && !bind.toggle && !bind.turbo {
+                            if bind.is_blank() {
                                 set.buttons.remove(&b);
                             } else {
                                 set.buttons.insert(b, bind);
@@ -1606,6 +1607,28 @@ impl App {
         self.shared.put_profile(p.clone());
         for r in cfg.rules.iter_mut().filter(|r| r.profile == old) {
             r.profile = new.to_string();
+        }
+        // Steps of other profiles that change to this one go on doing so.
+        let others: Vec<Profile> = self.shared.profiles.lock().map(|m| m.values().map(|p| (**p).clone()).collect()).unwrap_or_default();
+        for mut other in others {
+            let mut hit = false;
+            for s in crate::bundle::bindings_mut(&mut other).into_iter().flat_map(|b| &mut b.adv.steps) {
+                if let Step::Profile { name } = s {
+                    if name == old {
+                        *name = new.to_string();
+                        hit = true;
+                    }
+                }
+            }
+            if hit {
+                let _ = storage::save_profile(&other);
+                if other.name == p.name {
+                    p = other.clone();
+                } else if other.name == self.edit.name {
+                    self.edit = other.clone();
+                }
+                self.shared.put_profile(other);
+            }
         }
         if cfg.active_profile == old {
             cfg.active_profile = new.to_string();
@@ -2037,6 +2060,7 @@ impl eframe::App for App {
         }
 
         self.cap.poll();
+        self.cap.profile_names = self.profile_names().into_iter().filter(|n| *n != self.edit.name).collect();
         self.cap.macro_names = self.shared.macros.lock().map(|m| m.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
         self.macros_tick();
         let status = self.shared.status();

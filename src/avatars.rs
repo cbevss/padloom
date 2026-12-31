@@ -119,15 +119,28 @@ fn sized(ctx: &egui::Context, id: String, size: f32) -> Option<TextureHandle> {
 
 /// A player's picture as dots of so many a side, for a panel that isn't drawn by egui. `came` is
 /// called when it wasn't there yet and is in.
-pub fn art(id: &str, side: u32, came: fn()) -> Option<crate::toast::Art> {
+pub fn art(id: &str, side: u32, came: fn()) -> Option<Arc<crate::toast::Art>> {
+    /// Those brought down to a size: a panel is drawn again whenever anything on it changes.
+    static FITTED: Mutex<Option<HashMap<(String, u32), Arc<crate::toast::Art>>>> = Mutex::new(None);
     if !is_id(id) {
         return None;
     }
-    let picture = picture_for(&id.to_ascii_lowercase(), came)?;
+    let key = (id.to_ascii_lowercase(), side);
+    if let Some(made) = FITTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|f| f.get(&key)) {
+        return Some(made.clone());
+    }
+    let picture = picture_for(&key.0, came)?;
     let fitted = image::imageops::resize(&*picture, side, side, image::imageops::FilterType::Triangle);
     let mut dots = fitted.into_raw();
     dots.chunks_exact_mut(4).for_each(|d| (0..3).for_each(|k| d[k] = (d[k] as u32 * d[3] as u32 / 255) as u8));
-    Some(crate::toast::Art { side, dots })
+    let made = Arc::new(crate::toast::Art { side, dots });
+    let mut guard = FITTED.lock().unwrap_or_else(|e| e.into_inner());
+    let fitted = guard.get_or_insert_with(HashMap::new);
+    if fitted.len() >= KEPT {
+        fitted.clear();
+    }
+    fitted.insert(key, made.clone());
+    Some(made)
 }
 
 fn picture(ctx: &egui::Context, id: &str) -> Option<Arc<image::RgbaImage>> {
@@ -198,6 +211,18 @@ mod tests {
         for (account, picture) in [("", "a"), ("111111111111111111", ""), ("11111x", "a"), ("111111", "../x"), ("111111", "a?b"), ("111111", "a/b")] {
             assert_eq!(of_discord(account, picture), None);
         }
+    }
+
+    #[test]
+    fn a_picture_is_brought_down_to_a_size_once() {
+        let id = "00000001-0000-4000-8000-0000000000aa";
+        let picture = Arc::new(image::RgbaImage::from_pixel(146, 146, image::Rgba([200, 100, 40, 255])));
+        SLOTS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.into(), Slot::Have(picture, Instant::now()));
+        let small = art(id, 34, || {}).unwrap();
+        assert_eq!((small.side, &small.dots[..4], small.dots.len()), (34, &[200, 100, 40, 255][..], 34 * 34 * 4));
+        assert!(Arc::ptr_eq(&small, &art(&id.to_uppercase(), 34, || {}).unwrap()));
+        assert_eq!(art(id, 45, || {}).unwrap().side, 45);
+        assert!(art("nobody", 34, || {}).is_none());
     }
 
     #[test]

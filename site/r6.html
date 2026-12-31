@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://ubisoft-avatars.akamaized.net; connect-src 'self'; base-uri 'none'; form-action 'self'">
+<title>Rainbow Six Siege stats: look up any player</title>
+<meta name="description" content="Look up any Rainbow Six Siege player on PC, PlayStation or Xbox: rank, K/D, win rate, matches, operators, maps, every season and the leaderboards.">
+<meta property="og:title" content="Rainbow Six Siege stats: look up any player">
+<meta property="og:description" content="Rank, K/D, win rate, matches, operators and maps of any Rainbow Six Siege player on PC, PlayStation or Xbox.">
+<meta property="og:site_name" content="Padloom">
+<meta property="og:image" content="https://padloom.app/img/icon.png">
+<meta property="og:url" content="https://padloom.app/r6">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#232528">
+<link rel="icon" href="/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/r6/look.css">
+<script type="module" src="/r6/main.js"></script>
+</head>
+<body>
+
+<a class="skip" href="#view">Skip to the stats</a>
+
+<header class="wrap top">
+  <a class="brand" href="/"><img src="/img/icon.png" alt="" width="34" height="34"><span>Pad<span>loom</span></span></a>
+  <nav aria-label="Site">
+    <a class="hide" href="/">Home</a>
+    <a href="/r6" aria-current="page">R6 stats</a>
+    <a href="/gallery">Shared profiles</a>
+    <a class="hide" href="https://github.com/cbevss/padloom">GitHub</a>
+  </nav>
+</header>
+
+<div class="wrap sub">
+  <nav aria-label="Rainbow Six Siege stats" id="places">
+    <a href="/r6">Players</a>
+    <a href="/r6/leaderboards">Leaderboards</a>
+    <a href="/r6/compare">Compare</a>
+  </nav>
+  <div id="finder"></div>
+</div>
+
+<main class="wrap" id="view" tabindex="-1">
+  <noscript><p class="note">The player lookup needs JavaScript, which is turned off in this browser.</p></noscript>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <p class="powered">Powered by <a href="https://stats.cc" rel="noopener">stats.cc</a></p>
+      <p>Padloom is an independent open-source project, not affiliated with or endorsed by Ubisoft. Rainbow Six Siege, its rank badges and its operator icons belong to Ubisoft.</p>
+    </div>
+    <nav aria-label="Project">
+      <a href="https://github.com/cbevss/padloom">GitHub</a>
+      <a href="/report">Report a problem</a>
+      <a href="/privacy">Privacy</a>
+      <a href="https://github.com/cbevss/padloom/blob/main/LICENSE">Licence</a>
+    </nav>
+  </div>
+</footer>
+
+<div id="tip" role="status" hidden></div>
+</body>
+</html>

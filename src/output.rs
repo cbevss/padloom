@@ -17,6 +17,8 @@ pub type MacroLib = std::sync::Arc<std::sync::Mutex<Vec<crate::model::MacroDef>>
 #[derive(Default)]
 pub struct WinSink {
     pub macros: MacroLib,
+    /// The profile a rebind asked to change to, for the engine to see to.
+    pub profile: Option<String>,
 }
 
 fn send(inputs: &[INPUT]) {
@@ -168,6 +170,10 @@ impl Sink for WinSink {
             .raw_arg(format!("/C start \"\" {command}"))
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
+    }
+
+    fn load_profile(&mut self, name: &str) {
+        self.profile = Some(name.to_string());
     }
 
     fn keyboard(&mut self) {

@@ -46,7 +46,7 @@
   .brand img { width: 2.1rem; border-radius: .55rem; }
   .brand span span { color: var(--violet-soft); }
   .top nav { display: flex; gap: 1.6rem; font-weight: 500; }
-  .top nav a { text-decoration: none; color: var(--mist); }
+  .top nav a { text-decoration: none; color: var(--mist); white-space: nowrap; }
   .top nav a:hover { color: var(--ring); }
 
   /* ---- hero ---- */
@@ -122,6 +122,8 @@
     section { padding-block: 3.2rem; }
     .top nav a.hide { display: none; }
   }
+  @media (max-width: 40rem) { .top nav { gap: 1rem; font-size: .95rem; } }
+  @media (max-width: 22rem) { .top nav { gap: .7rem; font-size: .875rem; } .brand { gap: .4rem; font-size: .95rem; } }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
     * { transition: none !important; }
@@ -137,8 +139,9 @@
     <a class="hide" href="#clips">Clips</a>
     <a class="hide" href="#discord">Discord</a>
     <a class="hide" href="#controllers">Controllers</a>
+    <a href="/r6">R6 stats</a>
     <a href="gallery.html">Shared profiles</a>
-    <a href="https://github.com/cbevss/padloom">GitHub</a>
+    <a class="hide" href="https://github.com/cbevss/padloom">GitHub</a>
   </nav>
 </header>
 

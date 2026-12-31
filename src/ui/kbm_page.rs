@@ -14,6 +14,14 @@ use eframe::egui::{self, Color32, RichText, Rounding, Stroke, vec2};
 /// The mouse buttons Windows can rebind, in the order they are listed.
 const MOUSE_INPUTS: [u16; 5] = [0x01, 0x02, 0x04, 0x05, 0x06];
 
+/// The tabs of what the chosen key does.
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Basic,
+    Pad,
+    Advanced,
+}
+
 /// What a key does in this set, in a few words; `None` when it is left alone.
 fn summary(set: &Set, vk: u16, kind: ControllerKind) -> Option<String> {
     if let Some(t) = set.key_pad.get(&vk) {
@@ -157,7 +165,7 @@ impl App {
                                 drop = Some(i);
                             }
                             g.set = g.set.min(shown as u8 - 1);
-                            ui.menu_button(rt(format!("{}  ▾", set_name(g.set as usize, &self.edit))).color(pal().text), |ui| {
+                            ui.menu_button(rt(format!("{}  ▼", set_name(g.set as usize, &self.edit))).color(pal().text), |ui| {
                                 for s in 0..shown {
                                     if ui.button(tx(set_name(s, &self.edit))).clicked() {
                                         g.set = s as u8;
@@ -297,6 +305,10 @@ impl App {
 
                 let set = &mut self.edit.sets[self.kbm_set];
                 let mut selected: Option<u16> = ui.data(|d| d.get_temp(sel_id));
+                // For pictures of the page: PADLOOM_SNAPSHOT_KEY=41 has that key chosen (hex code).
+                if selected.is_none() && self.snapshot.is_some() {
+                    selected = std::env::var("PADLOOM_SNAPSHOT_KEY").ok().and_then(|k| u16::from_str_radix(&k, 16).ok());
+                }
                 if let Some(vk) = self.cap.take(add_id).filter(|v| *v != 0) {
                     selected = Some(vk);
                 }
@@ -394,14 +406,14 @@ impl App {
                                 };
                                 let col = if on || held { pal().text } else if what.is_some() { pal().muted } else { pal().faint };
                                 let btn = egui::Button::new(rt(text).color(col))
-                                    .min_size(vec2(ui.available_width() - 34.0, 28.0))
+                                    .min_size(vec2(ui.available_width() - 46.0, 28.0))
                                     .fill(if on { pal().accent_dim } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::new(1.0_f32, if held { pal().glow } else if on { pal().accent } else { pal().border }))
                                     .rounding(Rounding::same(7.0));
                                 if ui.add(btn).clicked() {
                                     selected = Some(vk);
                                 }
-                                if what.is_some() && ui.add(egui::Button::new("✕").min_size(vec2(28.0, CTL_H))).on_hover_text(tx("Clear this bind")).clicked() {
+                                if what.is_some() && ui.add(egui::Button::new(rt("×").size(16.0)).min_size(vec2(28.0, CTL_H))).on_hover_text(tx("Clear this bind")).clicked() {
                                     remove = Some(vk);
                                 }
                             });
@@ -431,14 +443,23 @@ impl App {
                         };
                         ui.label(rt(keys::name(vk)).size(20.0).family(super::theme::display()));
                         ui.add_space(4.0);
-                        let mut to_pad = set.key_pad.contains_key(&vk);
-                        ui.horizontal(|ui| {
+                        let mut tab = match set.keys.get(&vk) {
+                            _ if set.key_pad.contains_key(&vk) => Tab::Pad,
+                            Some(b) if b.adv.on => Tab::Advanced,
+                            _ => Tab::Basic,
+                        };
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(rt("Does").color(pal().muted));
-                            if segmented(ui, &mut to_pad, &[(false, "Keys and actions"), (true, "Controller button")]) {
-                                if to_pad {
+                            if segmented(ui, &mut tab, &[(Tab::Basic, "Keys and actions"), (Tab::Pad, "Controller button"), (Tab::Advanced, "Advanced")]) {
+                                if tab == Tab::Pad {
                                     set.key_pad.insert(vk, PadTarget::Button(Btn::A));
                                 } else {
                                     set.key_pad.remove(&vk);
+                                    let bind = set.keys.entry(vk).or_default();
+                                    bind.set_advanced(tab == Tab::Advanced);
+                                    if *bind == Binding::default() {
+                                        set.keys.remove(&vk);
+                                    }
                                 }
                                 changed = true;
                             }
@@ -457,10 +478,13 @@ impl App {
                             ui.add_space(4.0);
                             ui.add(egui::Label::new(rt(tf!("Pressing this key presses {name}. It does whatever {name} is set to do in this set on the Controller page (its actions, hold, toggle and turbo). If {name} has nothing set, it is pressed on the virtual controller, when that is turned on in Settings.")).size(12.0).color(pal().muted)).wrap());
                         } else {
-                            ui.label(rt("With no action and Turbo on, the key repeats itself while held.").size(12.0).color(pal().faint));
-                            ui.add_space(6.0);
                             let mut bind = set.keys.get(&vk).cloned().unwrap_or_default();
-                            if editor::binding_editor(ui, &mut self.cap, &mut bind, egui::Id::new(("kbm-bind", vk))) {
+                            if !bind.adv.on || bind.adv.steps.is_empty() {
+                                ui.label(rt("With no action and Turbo on, the key repeats itself while held.").size(12.0).color(pal().faint));
+                                ui.add_space(6.0);
+                            }
+                            let id = egui::Id::new(("kbm-bind", vk));
+                            if if bind.adv.on { super::steps_editor::steps_editor(ui, &mut self.cap, &mut bind, id.with("steps")) } else { editor::basic_editor(ui, &mut self.cap, &mut bind, id) } {
                                 if bind == Binding::default() {
                                     set.keys.remove(&vk);
                                 } else {

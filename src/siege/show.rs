@@ -54,6 +54,9 @@ struct Report {
     shut: Option<Round>,
     /// Until when the card of the match is up: the report comes after it, never beside it.
     card: Option<Instant>,
+    /// The match that was decided, and when the replay of its last kill is over at the latest.
+    /// None is that it is over.
+    finale: Option<(String, Option<Instant>)>,
     held: bool,
     pinned: bool,
     /// The player is out of the match it is about. Then it comes up for nobody but them.
@@ -169,9 +172,20 @@ pub struct Show {
     wishes: Vec<Wish>,
     typing: bool,
     choosing: bool,
+    /// What the scoreboard's window was last woken for.
+    told: (Up, bool, usize),
 }
 
 impl Show {
+    /// Wakes the scoreboard's window if there is anything new for it: what is up, whether the
+    /// mouse was asked for, and what the keys asked.
+    fn tell(&mut self, c: &Cfg, now: Instant) {
+        let new = (self.up(c, now), self.asked(), self.asks.len());
+        if std::mem::replace(&mut self.told, new) != new {
+            super::windows::BOARD.ring();
+        }
+    }
+
     /// Whether the panels may be there at all.
     fn allowed(&self, c: &Cfg) -> bool {
         let front = match self.front {
@@ -236,9 +250,11 @@ impl Show {
         if self.report.last.as_ref() == Some(&round) {
             return false;
         }
+        // Read again from the replay, once the end screens are on, it is too late for it.
+        let past = self.makes_way(c) && self.report.finale.as_ref().is_some_and(|f| f.0 == round.0 && f.1.is_none());
         self.report.last = Some(round);
         let last = last || self.phase == Phase::Over;
-        if c.report.at_end && c.report.on && !self.report.left && (!last || c.report.after_match) {
+        if c.report.at_end && c.report.on && !self.report.left && !past && (!last || c.report.after_match) {
             self.open_report(c, now, false);
             return true;
         }
@@ -263,6 +279,34 @@ impl Show {
             let late = until.saturating_duration_since(o.from);
             (o.from, o.until) = (o.from + late, o.until.map(|u| u + late));
         }
+    }
+
+    /// Whether the report leaves the end screens of a match to its card.
+    fn makes_way(&self, c: &Cfg) -> bool {
+        let r = &c.report;
+        r.on && r.at_end && r.after_match && r.make_way && r.hides != Hides::Never
+    }
+
+    /// A match is decided. Says whether its card is to wait: for as long as the game shows the
+    /// replay of the last kill the report is up, and with the end screens the card takes its
+    /// place. `saved` says that Siege has written the round down, which it does as the replay
+    /// ends. To be asked until it needn't wait any more.
+    pub fn finale(&mut self, c: &Cfg, id: &str, saved: bool, now: Instant) -> bool {
+        if !self.makes_way(c) {
+            return false;
+        }
+        if self.report.finale.as_ref().is_none_or(|f| f.0 != id) {
+            self.report.finale = Some((id.to_string(), Some(now + REPLAY)));
+        }
+        let Some((_, ends)) = &mut self.report.finale else { return false };
+        if !saved && !self.report.left && ends.is_some_and(|e| e > now) {
+            return true;
+        }
+        // Once: opened by hand after that, it stays.
+        if ends.take().is_some() {
+            (self.report.open, self.report.pinned) = (None, false);
+        }
+        false
     }
 
     /// The player is out of a match that is over: in the menus, or looking for another. Its report
@@ -331,7 +375,7 @@ impl Show {
     pub fn new_match(&mut self) {
         (self.report.last, self.report.shut, self.report.open, self.dead) = (None, None, None, false);
         (self.report.pinned, self.board.pinned, self.dropped) = (false, false, None);
-        self.report.left = false;
+        (self.report.left, self.report.finale) = (false, None);
     }
 
     /// The game is gone.
@@ -551,6 +595,9 @@ pub fn set_phase(phase: Phase) {
     with(|s| s.set_phase(&c, phase, Instant::now()));
 }
 
+/// The replay of the kill that decided a match is over by then, counted from the end of the round.
+/// Only where Siege saves no rounds: when it does, that says it to half a second.
+const REPLAY: Duration = Duration::from_secs(12);
 /// How long a match's last screens stay once its last round was saved.
 const END_SCREENS: Duration = Duration::from_secs(20);
 /// Longer than any round takes, with all that comes before it.
@@ -598,6 +645,12 @@ pub fn round_over(id: &str, number: u32) -> bool {
 pub fn left() {
     let c = super::now();
     with(|s| s.left(&c));
+}
+
+/// A match is decided: whether its card is to wait for the replay of the last kill.
+pub fn finale(id: &str, saved: bool) -> bool {
+    let c = super::now();
+    with(|s| s.finale(&c, id, saved, Instant::now()))
 }
 
 /// The card after a match comes up, for so long.
@@ -750,6 +803,7 @@ pub(super) fn keys(c: &Cfg, now: Instant, quiet: bool, shows: impl Fn() -> bool,
         let hit = |d: Does| !quiet && of(d).now;
         let there = matches!(s.front, Front::Game | Front::Own) || !c.general.only_siege;
         if !there {
+            s.tell(c, now);
             return;
         }
         let app = of(Does::App);
@@ -812,6 +866,7 @@ pub(super) fn keys(c: &Cfg, now: Instant, quiet: bool, shows: impl Fn() -> bool,
             let over = s.asks.len().saturating_sub(16);
             s.asks.drain(..over);
         }
+        s.tell(c, now);
     });
 }
 
@@ -1210,6 +1265,68 @@ mod tests {
         // Asked for by its key it comes at once.
         g.s.card(g.now + Duration::from_secs(15));
         g.alt_n();
+        assert!(g.up().report);
+    }
+
+    #[test]
+    fn the_last_rounds_report_makes_way_for_the_end_screens() {
+        let secs = Duration::from_secs;
+        // The round that decides the match is over: its report is up while the last kill is shown
+        // again, and the card of the match waits.
+        let decided = || {
+            let mut g = Game::new();
+            g.phase(Phase::Action);
+            let waits = g.s.finale(&g.c, "a", false, g.now);
+            assert!(waits && g.ends(6) && g.up().report);
+            g.later(9.0);
+            assert!(g.s.finale(&g.c, "a", false, g.now) && g.up().report);
+            g
+        };
+        // Siege has saved the round, which is when that is over; or it saves none, and time says so.
+        for saved in [true, false] {
+            let mut g = decided();
+            g.later(if saved { 1.0 } else { 3.1 });
+            assert!(!g.s.finale(&g.c, "a", saved, g.now) && !g.up().report);
+            g.s.card(g.now + secs(15));
+            // The same round read once more doesn't bring it back, nor does the card going.
+            assert!(!g.ends(6));
+            g.later(20.0);
+            assert!(!g.s.finale(&g.c, "a", true, g.now) && !g.up().report);
+            // The player still can, for as long as they like.
+            g.alt_n();
+            assert!(!g.s.finale(&g.c, "a", true, g.now) && g.up().report);
+            // Another match has all of it again.
+            g.s.new_match();
+            g.phase(Phase::Action);
+            assert!(g.ends(0) && g.up().report && g.s.finale(&g.c, "b", false, g.now));
+        }
+        // Left while the kill was still being shown: the card needn't wait any longer.
+        let mut g = decided();
+        g.phase(Phase::Over);
+        g.s.left(&g.c);
+        assert!(!g.up().report && !g.s.finale(&g.c, "a", false, g.now));
+        // Where only the saved rounds tell of a match, that is all over when the first is heard.
+        let mut g = Game::new();
+        g.phase(Phase::Action);
+        assert!(!g.s.finale(&g.c, "a", true, g.now));
+        g.s.card(g.now + secs(15));
+        assert!(!g.ends(6));
+        g.later(16.0);
+        assert!(!g.up().report);
+        // Not wanted, or with no report that could be up then, the card comes at once.
+        let ways: [fn(&mut Cfg); 5] = [|c| c.report.make_way = false, |c| c.report.on = false, |c| c.report.at_end = false, |c| c.report.after_match = false, |c| c.report.hides = Hides::Never];
+        for off in ways {
+            let mut g = Game::new();
+            off(&mut g.c);
+            assert!(!g.s.finale(&g.c, "a", false, g.now));
+        }
+        let mut g = Game::new();
+        g.c.report.make_way = false;
+        g.s.finale(&g.c, "a", false, g.now);
+        g.s.card(g.now + secs(15));
+        assert!(g.ends(6) && !g.up().report);
+        g.later(15.1);
+        g.s.finale(&g.c, "a", true, g.now);
         assert!(g.up().report);
     }
 

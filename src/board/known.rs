@@ -566,6 +566,26 @@ pub fn squads(all: &[Met], but: &str, ids: &[&str], yours: bool, first: usize) -
         .collect()
 }
 
+/// The same where it is known who came together, or None where nothing says so. In your own party
+/// is whoever the game says is, and whoever came with you: each knows of some the other misses.
+fn parties(rows: &[super::Row], yours: bool, first: usize) -> Option<Vec<Option<usize>>> {
+    let you = rows.iter().find(|r| yours && r.you);
+    if you.is_none_or(|r| r.party.is_none()) && rows.iter().all(|r| r.came.is_none()) {
+        return None;
+    }
+    let with = you.and_then(|r| r.came).filter(|n| *n > 0);
+    let of = |r: &super::Row| {
+        let own = yours && (r.you || r.party == Some(true) || with.is_some() && r.came == with);
+        if own { Some(0) } else { r.came.filter(|n| *n > 0) }
+    };
+    // By their own numbers and not by where they stand, so that a party keeps its colour as the
+    // rows change places.
+    let mut all: Vec<usize> = rows.iter().filter_map(of).collect();
+    all.sort_unstable();
+    let several: Vec<usize> = all.chunk_by(|a, b| a == b).filter(|g| g.len() > 1).map(|g| g[0]).collect();
+    Some(rows.iter().map(|r| of(r).and_then(|n| several.iter().position(|s| *s == n)).map(|n| first + n)).collect())
+}
+
 /// A note about somebody, with the name they had when it was written.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
@@ -688,15 +708,10 @@ pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
     for (side, team) in sheet.teams.iter_mut().enumerate() {
         let ids: Vec<String> = team.rows.iter().map(|r| if open(r) { r.id.to_lowercase() } else { String::new() }).collect();
         kept(|k| {
-            let party: Vec<bool> = team.rows.iter().map(|r| r.party == Some(true)).collect();
-            // Where the game says who is in your party nobody has to be guessed, however often
-            // or seldom they played with you before.
-            let groups = if side == 0 && team.rows.iter().any(|r| r.you && r.party.is_some()) {
-                let several = party.iter().filter(|p| **p).count() > 1;
-                party.iter().map(|p| (*p && several).then_some(first)).collect()
-            } else {
-                squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), side == 0, first)
-            };
+            // Where it is said who came together nobody has to be guessed, however often or seldom
+            // they played with each other before.
+            let guessed = || squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), side == 0, first);
+            let groups = parties(&team.rows, side == 0, first).unwrap_or_else(guessed);
             for ((row, id), squad) in team.rows.iter_mut().zip(&ids).zip(groups) {
                 first = first.max(squad.map_or(0, |s| s + 1));
                 row.squad = squad;

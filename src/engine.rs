@@ -615,7 +615,7 @@ fn run(shared: Arc<Shared>) {
     let mut raw = shared.config().raw_sticks;
     let Some(mut gilrs) = open_gilrs(&shared, raw) else { return };
 
-    let mut mux = Mux::new(WinSink { macros: shared.macros.clone() });
+    let mut mux = Mux::new(WinSink { macros: shared.macros.clone(), profile: None });
     let mut pads: HashMap<PadId, PadRuntime> = HashMap::new();
     let direct = DirectPads::start();
     crate::mutelight::start();
@@ -630,6 +630,10 @@ fn run(shared: Arc<Shared>) {
     let mut fg_check = Instant::now() - Duration::from_secs(1);
     let mut publish = Instant::now();
     let mut auto_matched: Option<String> = None;
+    // The profile a rebind asked for while an auto-switch rule was in charge, and whether one was
+    // asked for just now: what is held then does nothing in it until it is let go of.
+    let mut picked: Option<(String, Option<String>)> = None;
+    let mut asked = false;
     let mut recent: VecDeque<String> = VecDeque::new();
     let start = Instant::now();
     let mut last = Instant::now();
@@ -648,6 +652,8 @@ fn run(shared: Arc<Shared>) {
     let mut hot_enabled = true;
     let mut fg_padloom = false;
     let mut fg_hand = false;
+    // When one of Padloom's own windows was last in front.
+    let mut fg_ours: Option<Instant> = None;
     let mut fg_game = false;
     let mut virt = Virtual::default();
     let mut kbm = crate::mapping::KbmRuntime::default();
@@ -713,8 +719,15 @@ fn run(shared: Arc<Shared>) {
             crate::output::set_limits(config.macro_max_passes, config.macro_max_secs);
         }
 
-        // A key let go of with one of Padloom's windows in front may not have been heard.
-        crate::kbm::catch_up(fg_padloom, fg_padloom && !fg_hand, platform::key_is_down);
+        // A key let go of with one of Padloom's windows in front may not have been heard: also of the
+        // application overlay, which was opened from the scoreboard with that one's key held down.
+        // Looked at on every pass, and a moment longer than it is in front, for one let go of just
+        // as it goes.
+        if platform::foreground_is_ours() {
+            fg_ours = Some(now_i);
+        }
+        let ours = fg_ours.is_some_and(|t| now_i.duration_since(t) < Duration::from_millis(100));
+        crate::kbm::catch_up(ours || fg_padloom, fg_padloom && !fg_hand || crate::siege::app::in_front(), platform::key_is_down);
         // At once when the mouse is taken or given back, for what waits in between is needed then.
         if now_i.duration_since(fg_check) >= Duration::from_millis(300) || crate::siege::hand::in_front() != fg_hand {
             fg_check = now_i;
@@ -785,10 +798,15 @@ fn run(shared: Arc<Shared>) {
             }
         }
 
+        // One picked in a game stays until the rule is over or another one's turn comes.
+        picked = picked.filter(|p| p.1 == auto_matched);
         let profile: Option<Arc<Profile>> = {
             let map = lock(&shared.profiles);
-            auto_matched
+            picked
                 .as_ref()
+                .map(|p| &p.0)
+                .filter(|n| map.contains_key(*n))
+                .or(auto_matched.as_ref())
                 .and_then(|n| map.get(n))
                 .or_else(|| map.get(&config.active_profile))
                 .or_else(|| map.values().next())
@@ -835,16 +853,22 @@ fn run(shared: Arc<Shared>) {
         let pname = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
 
         if gen_now != last_gen || pname != last_profile || active != last_enabled {
+            // Seen before everything is let go of, which forgets what is down.
+            let mut held = (kbm.kept(), pads.iter().map(|(id, rt)| (id.clone(), rt.kept())).collect::<HashMap<_, _>>());
             for rt in pads.values_mut() {
                 rt.release_all(&mut mux);
             }
             kbm.release_all(&mut mux);
             if pname != last_profile {
-                kbm = crate::mapping::KbmRuntime::default();
-                for rt in pads.values_mut() {
-                    *rt = PadRuntime::default();
+                kbm = if asked { held.0 } else { Default::default() };
+                for (id, rt) in pads.iter_mut() {
+                    *rt = held.1.remove(id).filter(|_| asked).unwrap_or_default();
+                }
+                if asked {
+                    crate::toast::show(&pname);
                 }
             }
+            asked = false;
             mux.release_all();
             last_gen = gen_now;
             last_profile = pname.clone();
@@ -1096,6 +1120,18 @@ fn run(shared: Arc<Shared>) {
                 kbm.tick(|vk| !fg && crate::kbm::pressed(vk), p, now, &mut mux);
             }
             _ => crate::kbm::set_bound(std::iter::empty(), false),
+        }
+        mux.tick_mouse(dt);
+        if let Some(name) = mux.sink.profile.take().filter(|n| *n != pname && lock(&shared.profiles).contains_key(n)) {
+            asked = true;
+            if auto_matched.is_some() {
+                picked = Some((name, auto_matched.clone()));
+            } else {
+                let mut c = shared.config();
+                c.active_profile = name;
+                let _ = crate::storage::save_config(&c);
+                shared.set_config(c);
+            }
         }
 
         // Hide the real controllers from games while their virtual stand-ins are running.

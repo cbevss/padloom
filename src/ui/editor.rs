@@ -16,6 +16,8 @@ pub struct Capture {
     result: Option<(egui::Id, u16)>,
     /// Names in the macro library, offered by "Saved macro" actions.
     pub macro_names: Vec<String>,
+    /// The other profiles, offered by "Load a profile" steps.
+    pub profile_names: Vec<String>,
 }
 
 impl Capture {
@@ -89,12 +91,12 @@ pub fn binding_summary(b: &Binding) -> String {
     if b.is_empty() {
         return "—".into();
     }
-    let mut s = b.actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
-    if !b.hold_actions.is_empty() {
+    let mut s = if b.adv.on { super::steps_editor::summary(&b.adv) } else { b.actions.iter().map(action_label).collect::<Vec<_>>().join(" + ") };
+    if !b.adv.on && !b.hold_actions.is_empty() {
         let h = b.hold_actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
         s = if s.is_empty() { tf!("Hold: {h}") } else { tf!("{s} · hold: {h}") };
     }
-    if !b.double_actions.is_empty() {
+    if !b.adv.on && !b.double_actions.is_empty() {
         let d = b.double_actions.iter().map(action_label).collect::<Vec<_>>().join(" + ");
         s = if s.is_empty() { tf!("Double-tap: {d}") } else { tf!("{s} · double-tap: {d}") };
     }
@@ -133,7 +135,10 @@ pub fn element_summary(set: &Set, e: Element) -> String {
             match c.mode {
                 StickMode::Off => "—".into(),
                 StickMode::Keys => {
-                    let d = |b: &Binding| b.actions.first().map(action_label).unwrap_or_else(|| "·".into());
+                    let d = |b: &Binding| {
+                        let first = b.adv.steps.iter().filter(|_| b.adv.on).find_map(|s| if let Step::Do { actions } = s { actions.first() } else { None });
+                        first.or(b.actions.first().filter(|_| !b.adv.on)).map(action_label).unwrap_or_else(|| "·".into())
+                    };
                     tf!("Keys  {} {} {} {}", d(&c.up), d(&c.left), d(&c.down), d(&c.right))
                 }
                 StickMode::Mouse => tf!("Mouse · {} · {:.0} px/s", c.curve.label(), c.sensitivity),
@@ -184,7 +189,7 @@ pub fn wheel_combo(ui: &mut egui::Ui, dir: &mut WheelDir, id: egui::Id) -> bool 
     changed
 }
 
-fn set_combo(ui: &mut egui::Ui, index: &mut u8, id: egui::Id) -> bool {
+pub(super) fn set_combo(ui: &mut egui::Ui, index: &mut u8, id: egui::Id) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt(id).width(80.0).selected_text(tf!("Set {}", *index + 1)).show_ui(ui, |ui| {
         for i in 0..SET_COUNT as u8 {
@@ -284,7 +289,7 @@ pub fn step_fields(ui: &mut egui::Ui, cap: &mut Capture, step: &mut MacroStep, s
     changed
 }
 
-fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>, id: egui::Id) -> bool {
+pub(super) fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>, id: egui::Id) -> bool {
     let mut changed = false;
     let mut remove = None;
     let mut swap = None;
@@ -330,6 +335,74 @@ fn macro_editor(ui: &mut egui::Ui, cap: &mut Capture, steps: &mut Vec<MacroStep>
     changed
 }
 
+/// The kind of thing an action is, in a word.
+pub(super) fn action_kind(a: &Action) -> &'static str {
+    match a {
+        Action::Key { vk } if keys::is_mouse(*vk) => "Mouse",
+        Action::Key { vk } if (0xAD..=0xB3).contains(vk) => "Media",
+        Action::Key { .. } => "Key",
+        Action::Wheel { .. } => "Wheel",
+        Action::MouseMove { .. } => "Move",
+        Action::Text { .. } => "Text",
+        Action::Run { .. } => "Run",
+        Action::Macro { .. } | Action::MacroRef { .. } => "Macro",
+        Action::Set { .. } => "Set",
+        Action::Discord { .. } => "Discord",
+        Action::Keyboard => "Keyboard",
+    }
+}
+
+/// The keys of the music and media menu.
+pub(super) const MEDIA: [(u16, &str); 6] = [(0xB0, "Skip to next track"), (0xB1, "Previous track"), (0xB3, "Play / Pause"), (0xAF, "Volume up"), (0xAE, "Volume down"), (0xAD, "Mute")];
+
+/// What there is to choose of one action.
+pub(super) fn action_fields(ui: &mut egui::Ui, cap: &mut Capture, a: &mut Action, aid: egui::Id) -> bool {
+    let mut changed = false;
+    match a {
+        Action::MacroRef { name } => {
+            let missing = !cap.macro_names.contains(name);
+            let shown = if name.is_empty() {
+                rt("Choose…").color(pal().muted)
+            } else if missing {
+                rt(format!("{name} (missing)")).color(pal().danger)
+            } else {
+                rt(name.as_str())
+            };
+            egui::ComboBox::from_id_salt(aid.with("mref")).width(170.0).selected_text(tx(shown)).show_ui(ui, |ui| {
+                for n in &cap.macro_names {
+                    if ui.selectable_label(n == name, tx(n)).clicked() {
+                        *name = n.clone();
+                        changed = true;
+                    }
+                }
+                if cap.macro_names.is_empty() {
+                    ui.label(rt("No saved macros yet. Make one in the Macros tab.").color(pal().faint));
+                }
+            });
+        }
+        Action::Key { vk } => changed |= key_field(ui, cap, vk, aid.with("k")),
+        Action::Wheel { dir } => changed |= wheel_combo(ui, dir, aid.with("w")),
+        Action::MouseMove { dx, dy } => {
+            changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
+            changed |= ui.add(egui::DragValue::new(dy).range(-4000..=4000).prefix("y ")).changed();
+        }
+        Action::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).hint_text(tx("Text to type")).desired_width(170.0).margin(egui::Margin::symmetric(8.0, 7.0))).changed(),
+        Action::Run { command } => changed |= ui.add(egui::TextEdit::singleline(command).hint_text(tx("Program, file or URL")).desired_width(170.0)).changed(),
+        Action::Macro { steps } => {
+            ui.label(rt(format!("{} steps", steps.len())).color(pal().muted));
+        }
+        Action::Discord { what } => changed |= segmented(ui, what, &[(DiscordKey::Mute, "Mute"), (DiscordKey::Deafen, "Deafen")]),
+        Action::Keyboard => {
+            ui.label(rt("Opens the on-screen keyboard").color(pal().muted));
+        }
+        Action::Set { index, mode } => {
+            changed |= set_combo(ui, index, aid.with("s"));
+            changed |= segmented(ui, mode, &[(SetMode::Hold, "Hold"), (SetMode::Toggle, "Toggle"), (SetMode::Switch, "Switch")]);
+        }
+    }
+    changed
+}
+
 pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Action>, id: egui::Id) -> bool {
     let mut changed = false;
     let mut remove = None;
@@ -338,73 +411,19 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         let aid = id.with(i);
         egui::Frame::none().fill(pal().card_hi).stroke(Stroke::new(1.0_f32, pal().border)).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let kind = match a {
-                    Action::Key { vk } if keys::is_mouse(*vk) => "Mouse",
-                    Action::Key { vk } if (0xAD..=0xB3).contains(vk) => "Media",
-                    Action::Key { .. } => "Key",
-                    Action::Wheel { .. } => "Wheel",
-                    Action::MouseMove { .. } => "Move",
-                    Action::Text { .. } => "Text",
-                    Action::Run { .. } => "Run",
-                    Action::Macro { .. } => "Macro",
-                    Action::MacroRef { .. } => "Macro",
-                    Action::Set { .. } => "Set",
-                    Action::Discord { .. } => "Discord",
-                    Action::Keyboard => "Keyboard",
-                };
+                let kind = action_kind(a);
                 ui.label(rt(kind).size(11.0).color(pal().accent).family(semibold()));
-                match a {
-                    Action::MacroRef { name } => {
-                        let missing = !cap.macro_names.contains(name);
-                        let shown = if name.is_empty() {
-                            rt("Choose…").color(pal().muted)
-                        } else if missing {
-                            rt(format!("{name} (missing)")).color(pal().danger)
-                        } else {
-                            rt(name.as_str())
-                        };
-                        egui::ComboBox::from_id_salt(aid.with("mref")).width(170.0).selected_text(tx(shown)).show_ui(ui, |ui| {
-                            for n in &cap.macro_names {
-                                if ui.selectable_label(n == name, tx(n)).clicked() {
-                                    *name = n.clone();
-                                    changed = true;
-                                }
-                            }
-                            if cap.macro_names.is_empty() {
-                                ui.label(rt("No saved macros yet. Make one in the Macros tab.").color(pal().faint));
-                            }
-                        });
-                    }
-                    Action::Key { vk } => {
-                        changed |= key_field(ui, cap, vk, aid.with("k"));
-                        if !keys::is_mouse(*vk) {
-                            let plus = egui::Button::new(rt("+").size(15.0).color(pal().accent).family(semibold()))
-                                .fill(pal().accent.gamma_multiply(0.14))
-                                .stroke(Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.45)))
-                                .rounding(Rounding::same(8.0))
-                                .min_size(egui::vec2(26.0, 26.0));
-                            if ui.add(plus).on_hover_text(tx("Add another key pressed at the same time, like Ctrl + V")).clicked() {
-                                insert_after = Some(i);
-                            }
+                changed |= action_fields(ui, cap, a, aid);
+                if let Action::Key { vk } = a {
+                    if !keys::is_mouse(*vk) {
+                        let plus = egui::Button::new(rt("+").size(15.0).color(pal().accent).family(semibold()))
+                            .fill(pal().accent.gamma_multiply(0.14))
+                            .stroke(Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.45)))
+                            .rounding(Rounding::same(8.0))
+                            .min_size(egui::vec2(26.0, 26.0));
+                        if ui.add(plus).on_hover_text(tx("Add another key pressed at the same time, like Ctrl + V")).clicked() {
+                            insert_after = Some(i);
                         }
-                    }
-                    Action::Wheel { dir } => changed |= wheel_combo(ui, dir, aid.with("w")),
-                    Action::MouseMove { dx, dy } => {
-                        changed |= ui.add(egui::DragValue::new(dx).range(-4000..=4000).prefix("x ")).changed();
-                        changed |= ui.add(egui::DragValue::new(dy).range(-4000..=4000).prefix("y ")).changed();
-                    }
-                    Action::Text { text } => changed |= ui.add(egui::TextEdit::singleline(text).hint_text(tx("Text to type")).desired_width(170.0)).changed(),
-                    Action::Run { command } => changed |= ui.add(egui::TextEdit::singleline(command).hint_text(tx("Program, file or URL")).desired_width(170.0)).changed(),
-                    Action::Macro { steps } => {
-                        ui.label(rt(format!("{} steps", steps.len())).color(pal().muted));
-                    }
-                    Action::Discord { what } => changed |= segmented(ui, what, &[(DiscordKey::Mute, "Mute"), (DiscordKey::Deafen, "Deafen")]),
-                    Action::Keyboard => {
-                        ui.label(rt("Opens the on-screen keyboard").color(pal().muted));
-                    }
-                    Action::Set { index, mode } => {
-                        changed |= set_combo(ui, index, aid.with("s"));
-                        changed |= segmented(ui, mode, &[(SetMode::Hold, "Hold"), (SetMode::Toggle, "Toggle"), (SetMode::Switch, "Switch")]);
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -439,7 +458,7 @@ pub fn actions_editor(ui: &mut egui::Ui, cap: &mut Capture, actions: &mut Vec<Ac
         add(ui, "Keyboard key", Action::Key { vk: 0x20 });
         add(ui, "Mouse button", Action::Key { vk: 0x01 });
         ui.menu_button(tx("Music / media"), |ui| {
-            for (vk, label) in [(0xB0, "Skip to next track"), (0xB1, "Previous track"), (0xB3, "Play / Pause"), (0xAF, "Volume up"), (0xAE, "Volume down"), (0xAD, "Mute")] {
+            for (vk, label) in MEDIA {
                 add(ui, label, Action::Key { vk });
             }
         });
@@ -474,11 +493,21 @@ fn switch_key_row(ui: &mut egui::Ui, name: &str, about: &str, slot: &mut Option<
     *slot != before
 }
 
+/// What a rebind does, on one of two tabs: the ordinary actions, or a list of steps.
 pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id: egui::Id) -> bool {
-    let mut changed = false;
-    section_title(ui, "On press");
-    changed |= actions_editor(ui, cap, &mut b.actions, id.with("tap"));
+    let mut on = b.adv.on;
+    let picked = segmented(ui, &mut on, &[(false, "Basic"), (true, "Advanced")]);
+    if picked {
+        b.set_advanced(on);
+    }
     ui.add_space(6.0);
+    let changed = if on { super::steps_editor::steps_editor(ui, cap, b, id.with("steps")) } else { basic_editor(ui, cap, b, id) };
+    changed || picked
+}
+
+/// How a rebind is held, and what switches it on and off.
+pub(super) fn behaviour(ui: &mut egui::Ui, b: &mut Binding, id: egui::Id) -> bool {
+    let mut changed = false;
     section_title(ui, "Behavior");
     changed |= toggle_row(ui, "Toggle", "Press once to hold, again to release", &mut b.toggle);
     changed |= switch_key_row(ui, "Switch key", "A key that turns this rebind on and off while you play", &mut b.enable_key, id.with("enable-key"));
@@ -488,7 +517,11 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
     if !b.is_empty() {
         changed |= toggle_row(ui, "Send the button too", "Games get this controller input as well as what it is rebound to. Only matters with the virtual controller on: without it games see the real controller anyway", &mut b.pass);
     }
-    ui.add_space(6.0);
+    changed
+}
+
+pub(super) fn turbo(ui: &mut egui::Ui, b: &mut Binding, id: egui::Id) -> bool {
+    let mut changed = false;
     section_title(ui, "Turbo");
     changed |= toggle_row(ui, "Turbo", "Keep pressing this button's actions over and over", &mut b.turbo);
     changed |= switch_key_row(ui, "Turbo key", "A key that turns turbo on and off while you play", &mut b.turbo_key, id.with("turbo-key"));
@@ -516,10 +549,34 @@ pub fn binding_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id:
         if b.turbo_limit {
             changed |= ui.add(egui::Slider::new(&mut b.turbo_count, 1..=1000).logarithmic(true).suffix(" clicks")).changed();
         }
-        if b.actions.is_empty() {
+        if b.adv.on {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(rt("Mode").color(pal().muted));
+                changed |= segmented(ui, &mut b.adv.pace, &[(Pace::Steady, "Normal"), (Pace::Longer, "Gradient"), (Pace::Faster, "Pulse")]);
+            });
+            let how = match b.adv.pace {
+                Pace::Steady => "Goes on at the same pace however far a trigger or stick is pushed.",
+                Pace::Longer => "The farther a trigger or stick is pushed, the longer each press lasts. All the way keeps it down, as a key or button does.",
+                Pace::Faster => "The farther a trigger or stick is pushed, the more often it presses. A key or button goes at the full pace.",
+            };
+            ui.add(egui::Label::new(rt(how).size(12.0).color(pal().muted)).wrap());
+        }
+        if b.is_empty() {
             ui.label(rt("No action: turbo repeats this button itself on the virtual controller (Settings → Virtual controller).").size(12.0).color(pal().muted));
         }
     }
+    changed
+}
+
+pub(super) fn basic_editor(ui: &mut egui::Ui, cap: &mut Capture, b: &mut Binding, id: egui::Id) -> bool {
+    let mut changed = false;
+    section_title(ui, "On press");
+    changed |= actions_editor(ui, cap, &mut b.actions, id.with("tap"));
+    ui.add_space(6.0);
+    changed |= behaviour(ui, b, id);
+    ui.add_space(6.0);
+    changed |= turbo(ui, b, id);
     ui.add_space(6.0);
     let hdr = if b.hold_actions.is_empty() { "Long press".to_string() } else { tf!("Long press ({})", b.hold_actions.len()) };
     egui::CollapsingHeader::new(rt(hdr).color(pal().muted)).id_salt(id.with("holdhdr")).default_open(!b.hold_actions.is_empty()).show(ui, |ui| {

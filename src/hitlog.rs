@@ -22,6 +22,9 @@ const FOLDER: &str = r"overlayed\apps\01JZE3KDF3S2F7WHZY787PDX8Z\logs";
 const MOST: u64 = 48 << 20;
 /// What comes before each thing it tells of.
 const SIGN: &str = "[SetupPipeServer] {\"type\":\"";
+/// What comes before who came to a match together, in the other file of a day. It is there once
+/// everybody has joined, for both teams.
+const GROUPS: &str = "Overlay profiles fetched {\"squads\":";
 /// The things listened for.
 const KINDS: [&str; 14] = [
     "match_started",
@@ -45,9 +48,11 @@ const OLD: Duration = Duration::from_secs(20 * 60);
 const FRESH: Duration = Duration::from_secs(40);
 
 /// The guns, by the number the game has for each. Learnt from who carried what in the rounds
-/// looked at, and most of the numbers follow the alphabet; one not listed goes without its name.
+/// looked at, and most of the numbers follow the alphabet. One not listed is told by `fired`.
 const GUNS: &[(u64, &str)] = &[
     (238373619809, "CSRX 300"),
+    (238373619810, ".44 Mag Semi-Auto"),
+    (238373619811, "1911 TACOPS"),
     (238373619812, "416-C CARBINE"),
     (238373619813, "417"),
     (238373619814, "5.7 USG"),
@@ -68,6 +73,7 @@ const GUNS: &[(u64, &str)] = &[
     (238373619830, "BEARING 9"),
     (238373619831, "BOSG.12.2"),
     (238373619834, "Bailiff 410"),
+    (238373619835, "C75 Auto"),
     (238373619836, "C7E"),
     (238373619837, "C8-SFW"),
     (238373619838, "CAMRS"),
@@ -78,18 +84,23 @@ const GUNS: &[(u64, &str)] = &[
     (238373619844, "FMG-9"),
     (238373619846, "G36C"),
     (238373619848, "G8A1"),
+    (238373619850, "GSH-18"),
     (238373619851, "ITA12L"),
     (238373619852, "ITA12S"),
     (238373619853, "K1A"),
+    (238373619854, "KERATOS .357"),
     (238373619856, "L85A2"),
+    (238373619857, "LFP586"),
     (238373619858, "LMG-E"),
     (238373619861, "M1014"),
     (238373619862, "M12"),
+    (238373619863, "M249 SAW"),
     (238373619864, "M249"),
     (238373619865, "M4"),
     (238373619866, "M45 MEUSOC"),
     (238373619867, "M590A1"),
     (238373619868, "M762"),
+    (238373619869, "M870"),
     (238373619870, "MK1 9mm"),
     (238373619871, "MK17 CQB"),
     (238373619872, "MP5"),
@@ -100,6 +111,7 @@ const GUNS: &[(u64, &str)] = &[
     (238373619877, "Mk 14 EBR"),
     (238373619878, "Mx4 Storm"),
     (238373619879, "OTs-03"),
+    (238373619880, "P-10C"),
     (238373619881, "P10 RONI"),
     (238373619882, "P12"),
     (238373619884, "P229"),
@@ -109,13 +121,16 @@ const GUNS: &[(u64, &str)] = &[
     (238373619889, "PDW9"),
     (238373619891, "PMM"),
     (238373619892, "PRB92"),
+    (238373619893, "Q-929"),
     (238373619894, "R4-C"),
     (238373619895, "RG15"),
     (238373619896, "SASG-12"),
     (238373619897, "SCORPION EVO 3 A1"),
     (238373619900, "SIX12 SD"),
+    (238373619901, "SIX12"),
     (238373619903, "SMG-11"),
     (238373619904, "SMG-12"),
+    (238373619905, "SPAS-12"),
     (238373619906, "SPAS-15"),
     (238373619907, "SPEAR .308"),
     (238373619908, "SPSMG9"),
@@ -132,11 +147,13 @@ const GUNS: &[(u64, &str)] = &[
     (261359123032, "DP27"),
     (276763168651, "SC3000K"),
     (360069644053, "UZK50GI"),
+    (379128589063, "POF-9"),
     (402828637299, ".44 Vendetta"),
     (410390222819, "PCX-33"),
     (417867534839, "Reaper MK2"),
     (432227684772, "PMR90A2"),
     (433965900215, "TACIT .45"),
+    (437464101700, "XK23"),
     (449922733127, "MBZ-19"),
 ];
 
@@ -157,11 +174,29 @@ fn how(kind: &str) -> How {
 /// The gadgets anybody can carry that go off, as the game writes them.
 const BLASTS: [&str; 6] = ["FRAG GRENADE", "NITRO CELL", "CLAYMORE", "IMPACT GRENADE", "BREACH CHARGE", "HARD BREACH CHARGE"];
 
+/// The gun with that number, of somebody who carried those two.
+fn fired(id: u64, carried: [&str; 2]) -> Option<&str> {
+    let named = |g: &str| GUNS.iter().any(|k| k.1.eq_ignore_ascii_case(g));
+    match GUNS.iter().find(|g| g.0 == id).map(|g| g.1) {
+        // Caveira's is a PRB92 to the game, with a number they share.
+        Some("PRB92") if carried.iter().any(|g| g.eq_ignore_ascii_case("LUISON")) => Some("LUISON"),
+        Some(gun) => Some(gun),
+        // Not the one that has another number, nor what fires no bullets: then it is the one left.
+        None => {
+            let mut left = carried.into_iter().filter(|g| !g.is_empty() && !named(g) && !g.contains("SHIELD") && *g != "GONNE-6");
+            left.next().filter(|_| left.next().is_none())
+        }
+    }
+}
+
 /// What did the damage: a gun by its name, a gadget by the name of the one its owner carried.
 fn with(hit: &Value, loadout: &Value) -> String {
     let own = |slot: &str| loadout[slot]["value"].as_str().unwrap_or("").to_string();
     let kind = match hit["damageType"].as_str().unwrap_or("") {
-        "bullet" => return hit["damageItemId"].as_u64().and_then(|id| GUNS.iter().find(|g| g.0 == id)).map_or(String::new(), |g| calm(g.1)),
+        "bullet" => {
+            let carried = ["primaryWeapon", "secondaryWeapon"].map(|slot| loadout[slot]["name"]["value"].as_str().unwrap_or(""));
+            return hit["damageItemId"].as_u64().and_then(|id| fired(id, carried)).map_or(String::new(), calm);
+        }
         "melee" | "melee-finisher" | "melee-pushback" | "breach-kick" => "Melee",
         "falling" => "Fall",
         "gas-pipe-fire" => "Fire",
@@ -274,11 +309,35 @@ pub struct Match {
     pub phase: Phase,
     pub dead: bool,
     map: String,
+    /// When it began, as a line of the log says when it was written.
+    since: String,
     /// The same for the scoreboard, which goes on during the round.
     pub table: Table,
 }
 
+/// Who came to a match together, with when that was written.
+type Groups = (String, Vec<Vec<String>>);
+
+/// When a line was written, on this PC's clock: the files of a day are alike in that.
+fn stamp(line: &str) -> &str {
+    line.get(1..24).filter(|s| s.starts_with("20")).unwrap_or("")
+}
+
+fn groups(line: &str) -> Option<Groups> {
+    let at = line.find(GROUPS)? + GROUPS.len();
+    // More about them follows on the same line, which is nothing to Padloom.
+    let all = serde_json::Deserializer::from_str(&line[at..]).into_iter::<Vec<Vec<String>>>().next()?.ok()?;
+    Some((stamp(line).to_string(), all.into_iter().map(|g| g.into_iter().map(|id| id.to_lowercase()).collect()).collect()))
+}
+
 impl Match {
+    /// Told who came together. That of a match before is none of this one's.
+    fn came(&mut self, (at, all): Groups) {
+        if !self.id.is_empty() && at >= self.since {
+            self.table.groups(all);
+        }
+    }
+
     pub fn take(&mut self, line: &str) -> Option<Heard> {
         let at = line.find(SIGN)?;
         let kind = line[at + SIGN.len()..].split('"').next()?;
@@ -297,7 +356,7 @@ impl Match {
         let number = |v: &Value| v.as_u64();
         match kind {
             // Everybody joins after this, the player too.
-            "match_started" => *self = Match { id: c["matchId"].as_str()?.to_string(), map: calm(c["map"]["name"]["value"].as_str().unwrap_or("")), table: std::mem::take(&mut self.table), phase: Phase::Picks, ..Default::default() },
+            "match_started" => *self = Match { id: c["matchId"].as_str()?.to_string(), map: calm(c["map"]["name"]["value"].as_str().unwrap_or("")), since: stamp(line).to_string(), table: std::mem::take(&mut self.table), phase: Phase::Picks, ..Default::default() },
             "map_changed" => self.map = calm(c["map"]["name"]["value"].as_str().unwrap_or("")),
             "player_joined" => {
                 let id = number(&c["playerId"])?;
@@ -502,7 +561,17 @@ impl Match {
 
 /// The log's files, oldest first: they are named by the day.
 fn files(folder: &Path) -> Vec<PathBuf> {
-    let mut all: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("overlayed-")).map(|e| e.path()).collect();
+    those(folder, "overlayed-")
+}
+
+/// The files `groups` are in.
+fn others(folder: &Path) -> Vec<PathBuf> {
+    those(folder, "app-")
+}
+
+/// The files of a folder with such names, the newest last.
+fn those(folder: &Path, start: &str) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(start)).map(|e| e.path()).collect();
     all.sort_unstable();
     all
 }
@@ -537,6 +606,16 @@ impl Tail {
             each(&String::from_utf8_lossy(line));
         }
         self.rest.drain(..whole);
+    }
+}
+
+/// Reads on in the newest of these files, and in the one before it to its end: a new day has a new
+/// one.
+fn on(tail: &mut Tail, newest: &Path, mut each: impl FnMut(&str)) {
+    tail.more(&mut each);
+    if tail.file != newest {
+        *tail = Tail { file: newest.to_path_buf(), at: 0, rest: Vec::new() };
+        tail.more(&mut each);
     }
 }
 
@@ -583,18 +662,21 @@ fn ago(told: i64) -> Duration {
 fn follow() {
     let Some(folder) = std::env::var_os("APPDATA").map(|a| Path::new(&a).join(FOLDER)) else { return };
     let mut tail: Option<(Tail, Match)> = None;
+    let mut more: Option<Tail> = None;
     let mut played = false;
     loop {
         let playing = (crate::fights::wanted() || crate::board::followed() || crate::siege::defuser::wanted()) && crate::replay::running().is_some();
         if !playing {
-            tail = None;
+            (tail, more) = (None, None);
             if std::mem::take(&mut played) {
+                crate::siege::after::due(true);
                 show::game_over();
             }
             std::thread::sleep(Duration::from_secs(3));
             continue;
         }
         played = true;
+        crate::siege::after::due(false);
         let there = files(&folder);
         let Some(newest) = there.last() else {
             std::thread::sleep(Duration::from_secs(5));
@@ -622,6 +704,14 @@ fn follow() {
                     });
                     now = Some(t);
                 }
+                // The last one said is of the match there is, if that began before it.
+                let mut came = None;
+                for file in others(&folder).iter().rev().take(2).rev() {
+                    let mut t = Tail::new(file.clone());
+                    t.more(|line| came = groups(line).or(came.take()));
+                    more = Some(t);
+                }
+                came.into_iter().for_each(|g| game.came(g));
                 let age = told.map_or(OLD, ago);
                 let fresh = age < FRESH;
                 let last = if fresh && !next { ended.pop() } else { None };
@@ -677,20 +767,20 @@ fn follow() {
                         None => {}
                     }
                 };
-                t.more(&mut hear);
-                // A new day has a new file.
-                if t.file != *newest {
-                    *t = Tail { file: newest.clone(), at: 0, rest: Vec::new() };
-                    t.more(&mut hear);
+                on(t, newest, &mut hear);
+                // After them, for it is written once everybody has joined.
+                if let Some(newest) = others(&folder).last() {
+                    let more = more.get_or_insert_with(|| Tail { file: newest.clone(), at: 0, rest: Vec::new() });
+                    on(more, newest, |line| groups(line).into_iter().for_each(|g| game.came(g)));
                 }
                 for p in game.table.ended() {
                     crate::board::round(p, Some(Duration::ZERO));
                 }
                 if let Some(now) = game.table.news() {
                     crate::board::stands(now, Duration::ZERO);
-                    // The card of a match this round decided goes first, and then the round's
+                    // Whether the card of a match this round decided goes first, or the round's
                     // report: the two are never up together.
-                    crate::siege::after::look();
+                    crate::siege::after::look(false);
                 }
                 fresh.into_iter().for_each(crate::fights::put);
             }
@@ -729,10 +819,18 @@ pub fn stages(folder: &Path, id: &str, rounds: u32, playing: bool) -> Vec<(crate
     let mut game = Match::default();
     let (mut told, mut ended, mut now) = (Vec::new(), Vec::new(), None);
     let mut done = false;
+    let mut came: Vec<Groups> = Vec::new();
+    for file in others(folder) {
+        Tail::new(file).more(|line| came.extend(groups(line)));
+    }
+    let mut came = came.into_iter().peekable();
     for file in files(folder) {
         Tail::new(file).more(|line| {
             if done {
                 return;
+            }
+            while let Some(g) = came.next_if(|g| g.0.as_str() <= stamp(line)) {
+                game.came(g);
             }
             let over = line.contains(r#"{"type":"round_ended""#);
             let before = if over && playing { game.table.news() } else { None };
@@ -821,6 +919,75 @@ mod tests {
         match m.take(&line("round_ended", 200_000, json!({"roundData": {"index": number, "team0": {"role": "attacker", "state": 4}, "team1": {"role": "defender", "state": 2}}, "players": players, "damageEvents": hits}))) {
             Some(Heard::Ended(r)) => *r,
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_day_is_read_on_in_its_own_file() {
+        let folder = std::env::temp_dir().join(format!("padloom-days-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+        write("app-2026-12-30.log", "one\ntw");
+        write("overlayed-2026-12-31.log", "not this\n");
+        let mut heard = Vec::new();
+        let mut tail = Tail { file: others(&folder)[0].clone(), at: 0, rest: Vec::new() };
+        let mut look = |heard: &mut Vec<String>| on(&mut tail, others(&folder).last().unwrap(), |l| heard.push(l.to_string()));
+        look(&mut heard);
+        write("app-2026-12-30.log", "one\ntwo\nthree\n");
+        write("app-2026-12-31.log", "four\n");
+        look(&mut heard);
+        look(&mut heard);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(heard.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>(), ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn who_came_together_is_read_from_the_other_file() {
+        let said = |when: &str, all: &str| groups(&format!("[2026-12-31 {when}] [info] [SiegeStateManager] Overlay profiles fetched {{\"squads\":{all},\"encounters\":{{\"x\":{{}}}}}}"));
+        let all = said("00:53:01.135", r#"[["AB-1","ab-2"],["cd-3","cd-4","cd-5"]]"#).unwrap();
+        assert_eq!(all, ("2026-12-31 00:53:01.135".to_string(), vec![vec!["ab-1".to_string(), "ab-2".into()], vec!["cd-3".into(), "cd-4".into(), "cd-5".into()]]));
+        assert_eq!(said("00:53:01.135", "[]").unwrap().1, Vec::<Vec<String>>::new());
+        for other in ["", "[2026-12-31 00:53:01.135] [info] Overlay profiles fetched", "Overlay profiles fetched {\"squads\":[[\"ab", "Overlay profiles fetched {\"squads\":7}"] {
+            assert!(groups(other).is_none(), "{other}");
+        }
+        // It is only of the match that had begun when it was written.
+        let mut m = Match::default();
+        m.came(said("00:52:00.000", r#"[["n","b"]]"#).unwrap());
+        let starts = |when: &str, id: &str| format!("[2026-12-31 {when}] [info] {}", line("match_started", 0, json!({"matchId": id, "map": {"name": {"value": "COASTLINE"}}})));
+        let joins = line("player_joined", 1, json!({"playerId": 11, "username": "Nordwind", "profileId": "N", "team": 0, "isLocalPlayer": true}));
+        let came = |m: &mut Match| m.table.news().unwrap().seats[0].came;
+        m.take(&starts("00:53:00.400", "one"));
+        m.take(&joins);
+        assert_eq!(came(&mut m), None);
+        m.came(said("00:52:59.000", r#"[["n","b"]]"#).unwrap());
+        assert!(m.table.news().is_none());
+        m.came(said("00:53:01.135", r#"[["x","y"],["n","b"]]"#).unwrap());
+        assert_eq!(came(&mut m), Some(2));
+        m.take(&starts("01:20:00.000", "two"));
+        m.take(&joins);
+        m.came(said("00:53:01.135", r#"[["x","y"],["n","b"]]"#).unwrap());
+        assert_eq!(came(&mut m), None);
+    }
+
+    #[test]
+    fn a_shot_names_the_gun_it_came_from() {
+        // By its number, whatever the log says was carried: it can list somebody else's guns.
+        assert_eq!(fired(238373619894, ["R4-C", "5.7 USG"]), Some("R4-C"));
+        assert_eq!(fired(437464101700, ["F2", "LFP586"]), Some("XK23"));
+        // Two guns with one number.
+        assert_eq!(fired(238373619892, ["SPAS-15", "LUISON"]), Some("LUISON"));
+        assert_eq!(fired(238373619892, ["PARA-308", "PRB92"]), Some("PRB92"));
+        // A number not seen yet: the one left over, if there is only one.
+        assert_eq!(fired(1, ["M590A1", "P226 MK 25"]), Some("P226 MK 25"));
+        assert_eq!(fired(1, ["BALLISTIC SHIELD", "P226 MK 25"]), Some("P226 MK 25"));
+        assert_eq!(fired(1, ["SR-25", "GONNE-6"]), Some("SR-25"));
+        for unsure in [["SR-25", "SDP 9mm"], ["R4-C", "5.7 USG"], ["", ""]] {
+            assert_eq!(fired(1, unsure), None, "{unsure:?}");
+        }
+        // Every gun with a number has its picture, and no number is there twice.
+        assert!(GUNS.windows(2).all(|g| g[0].0 < g[1].0));
+        for (_, gun) in GUNS {
+            assert!(crate::gun_art::art(gun).is_some_and(|a| crate::gun_art::art(&calm(gun)) == Some(a)), "{gun} has no picture");
         }
     }
 

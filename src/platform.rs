@@ -29,6 +29,12 @@ pub fn foreground_exe() -> Option<String> {
     foreground_path().and_then(|path| path.rsplit(['\\', '/']).next().map(|s| s.to_lowercase()))
 }
 
+/// Whether the window in front is one of this Padloom's own. `foreground_exe` says nothing of those.
+pub fn foreground_is_ours() -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) != 0 && pid == GetCurrentProcessId() }
+}
+
 fn foreground_path() -> Option<String> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -643,6 +649,10 @@ fn file_dialog(save: bool, owner: isize, default_name: &str, filter: &str, ext: 
 /// Opens either profile format.
 pub fn open_profile_dialog(owner: isize) -> Option<std::path::PathBuf> {
     file_dialog(false, owner, "", "Profiles (*.padloom;*.amgp;*.xml;*.vdf)\0*.padloom;*.amgp;*.xml;*.vdf\0Padloom profile (*.padloom)\0*.padloom\0AntiMicroX profile (*.amgp)\0*.amgp\0DS4Windows profile (*.xml)\0*.xml\0Steam Input layout (*.vdf)\0*.vdf\0All files (*.*)\0*.*\0\0", "padloom")
+}
+
+pub fn open_program_dialog(owner: isize) -> Option<std::path::PathBuf> {
+    file_dialog(false, owner, "", "Programs (*.exe;*.bat;*.cmd;*.lnk)\0*.exe;*.bat;*.cmd;*.lnk\0All files (*.*)\0*.*\0\0", "exe")
 }
 
 pub fn open_image_dialog(owner: isize) -> Option<std::path::PathBuf> {

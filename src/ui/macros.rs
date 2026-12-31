@@ -80,38 +80,17 @@ impl App {
 
     /// Points every binding that used `old` at `new`, in all profiles.
     fn rename_macro_refs(&mut self, old: &str, new: &str) {
-        fn fix(actions: &mut [Action], old: &str, new: &str) -> bool {
-            let mut hit = false;
-            for a in actions {
-                if let Action::MacroRef { name } = a {
-                    if name == old {
-                        *name = new.to_string();
-                        hit = true;
-                    }
-                }
-            }
-            hit
-        }
-        fn fix_binding(b: &mut Binding, old: &str, new: &str) -> bool {
-            fix(&mut b.actions, old, new) | fix(&mut b.hold_actions, old, new)
-        }
         let all: Vec<Profile> = self.shared.profiles.lock().map(|m| m.values().map(|p| (**p).clone()).collect()).unwrap_or_default();
         for mut p in all {
             if p.name == self.edit.name {
                 p = self.edit.clone();
             }
             let mut hit = false;
-            for set in &mut p.sets {
-                for b in set.buttons.values_mut() {
-                    hit |= fix_binding(b, old, new);
-                }
-                for t in &mut set.triggers {
-                    hit |= fix_binding(&mut t.binding, old, new);
-                    hit |= fix_binding(&mut t.full_binding, old, new);
-                }
-                for s in &mut set.sticks {
-                    for b in [&mut s.up, &mut s.down, &mut s.left, &mut s.right] {
-                        hit |= fix_binding(b, old, new);
+            for a in crate::bundle::bindings_mut(&mut p).into_iter().flat_map(|b| b.every_action_mut()) {
+                if let Action::MacroRef { name } = a {
+                    if name == old {
+                        *name = new.to_string();
+                        hit = true;
                     }
                 }
             }
@@ -127,7 +106,7 @@ impl App {
 
     fn macro_usage(&self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
-        let uses = |b: &Binding| b.actions.iter().chain(&b.hold_actions).any(|a| matches!(a, Action::MacroRef { name: n } if n == name));
+        let uses = |b: &Binding| b.every_action().any(|a| matches!(a, Action::MacroRef { name: n } if n == name));
         for (si, set) in self.edit.sets.iter().enumerate() {
             for (b, bind) in &set.buttons {
                 if uses(bind) {
@@ -527,7 +506,7 @@ impl App {
     /// Controller buttons in the profile being edited that play `name`, as (set index, element).
     fn macro_uses(&self, name: &str) -> Vec<(usize, Element)> {
         let mut out = Vec::new();
-        let plays = |b: &Binding| b.actions.iter().chain(&b.hold_actions).any(|a| matches!(a, Action::MacroRef { name: n } if n == name));
+        let plays = |b: &Binding| b.every_action().any(|a| matches!(a, Action::MacroRef { name: n } if n == name));
         for (si, set) in self.edit.sets.iter().enumerate() {
             for (btn, b) in &set.buttons {
                 if plays(b) {
@@ -586,8 +565,7 @@ impl App {
                     let mut changed = false;
                     if let Some((si, e)) = remove {
                         let b = binding_mut(&mut self.edit.sets[si], e);
-                        b.actions.retain(|a| !matches!(a, Action::MacroRef { name: n } if *n == m.name));
-                        b.hold_actions.retain(|a| !matches!(a, Action::MacroRef { name: n } if *n == m.name));
+                        b.drop_actions(|a| matches!(a, Action::MacroRef { name: n } if *n == m.name));
                         changed = true;
                     }
                     if let Some(e) = pick {

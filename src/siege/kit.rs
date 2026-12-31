@@ -271,54 +271,28 @@ pub fn operator(c: &mut Ink, pal: &Pal, name: &str, x: f32, y: f32, side: f32) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Gun {
-    Pistol,
-    Revolver,
-    Smg,
-    Rifle,
-    Marksman,
-    Lmg,
-    Shotgun,
-    Shield,
-}
+/// The room a gun's picture has at its usual size: long ones fill the width, pistols the height.
+const GUN: [f32; 2] = [42.0, 14.0];
 
-/// What kind of gun a name stands for. Only the ones known; for others no picture is drawn.
-pub fn gun(name: &str) -> Option<Gun> {
-    use Gun::*;
-    const KNOWN: &[(Gun, &[&str])] = &[
-        (Pistol, &["P12", "P9", "P226 MK 25", "GSH-18", "M45 MEUSOC", "5.7 USG", "P229", "D-50", "USP40", "Q-929", "PRB92", "1911 TACOPS", "RG15", "MK1 9MM", "PMM", "P-10C", "SDP 9MM", "TACIT .45", "P10C", "BEARING 9", "C75 AUTO", "SPSMG9", "SMG-11", "SMG-12"]),
-        (Revolver, &["LFP586", "KERATOS .357", ".44 MAG SEMI-AUTO", "LUISON", ".44 VENDETTA", "BAILIFF 410"]),
-        (Smg, &["MP5", "MP5K", "MP5SD", "MP7", "MPX", "UMP45", "SCORPION EVO 3 A1", "9X19VSN", "9MM C1", "FMG-9", "M12", "MX4 STORM", "P10 RONI", "P90", "PDW9", "T-5 SMG", "VECTOR .45 ACP", "UZK50GI", "K1A", "AUG A3", "COMMANDO 9", "416-C CARBINE"]),
-        (Rifle, &["552 COMMANDO", "R4-C", "G36C", "C8-SFW", "AK-12", "AK-74M", "556XI", "L85A2", "F2", "C7E", "V308", "AR33", "M4", "TYPE-89", "PARA-308", "AUG A2", "416-C", "ARX200", "F90", "M762", "MK17 CQB", "SC3000K", "SPEAR .308", "PCX-33", "ALDA 5.56", "POF-9", "PMR90A2", "REAPER MK2"]),
-        (Marksman, &["417", "AR-15.50", "BOSG.12.2", "CAMRS", "CSRX 300", "MK 14 EBR", "OTS-03", "SR-25", "DMR"]),
-        (Lmg, &["6P41", "DP27", "G8A1", "LMG-E", "M249", "M249 SAW", "T-95 LSW", "MBZ-19"]),
-        (Shotgun, &["ACS12", "ITA12L", "ITA12S", "M1014", "M590A1", "M870", "SASG-12", "SG-CQB", "SIX12", "SIX12 SD", "SPAS-12", "SPAS-15", "SUPER 90", "SUPER SHORTY", "SUPERNOVA", "TCSG12", "FO-12", "GONNE-6"]),
-        (Shield, &["BALLISTIC SHIELD", "CCE SHIELD", "LE ROC SHIELD", "G52-TACTICAL SHIELD"]),
-    ];
-    let name = name.to_uppercase();
-    KNOWN.iter().find(|k| k.1.contains(&name.as_str())).map(|k| k.0)
-}
-
-/// How wide a gun is drawn at its usual size, and draws it with its left end there and its
-/// middle on that line.
-pub fn draw_gun(c: &mut Ink, kind: Gun, x: f32, y: f32, zoom: f32, colour: Colour) -> f32 {
-    type Part = &'static [[f32; 3]];
-    // Each on a field 12 high, the barrel pointing right.
-    let (wide, parts): (f32, &[Part]) = match kind {
-        Gun::Pistol => (20.0, &[&[[1.0, 1.5, 0.6], [19.0, 1.5, 0.4], [19.0, 5.0, 0.2], [9.5, 5.0, 0.4], [8.6, 6.0, 0.4], [6.6, 11.5, 0.6], [2.2, 11.5, 0.6], [3.6, 5.6, 0.6], [1.0, 4.6, 0.4]]]),
-        Gun::Revolver => (22.0, &[&[[2.0, 3.0, 0.8], [6.5, 1.6, 0.4], [21.0, 2.0, 0.3], [21.0, 4.4, 0.3], [13.0, 4.8, 0.2], [12.6, 6.8, 0.6], [7.6, 6.8, 0.4], [5.0, 11.6, 1.0], [1.4, 11.0, 0.8], [3.4, 5.4, 0.8]]]),
-        Gun::Smg => (30.0, &[&[[0.0, 2.6, 0.4], [7.0, 2.6, 0.2], [7.0, 1.8, 0.2], [23.0, 1.8, 0.4], [23.0, 3.0, 0.2], [29.0, 3.0, 0.2], [29.0, 4.4, 0.2], [23.0, 4.4, 0.2], [22.6, 5.8, 0.4], [18.0, 5.8, 0.4], [17.2, 11.6, 0.4], [14.2, 11.6, 0.4], [14.2, 5.8, 0.3], [11.6, 5.8, 0.4], [9.6, 9.8, 0.5], [6.8, 9.8, 0.5], [7.8, 5.6, 0.4], [5.6, 4.6, 0.4], [1.2, 7.6, 0.4], [0.0, 7.6, 0.2]]]),
-        Gun::Rifle => (38.0, &[&[[0.0, 3.0, 0.4], [9.0, 3.0, 0.2], [9.0, 2.2, 0.2], [14.0, 2.2, 0.2], [14.0, 0.8, 0.4], [18.0, 0.8, 0.4], [18.0, 2.2, 0.2], [30.0, 2.4, 0.3], [30.0, 3.2, 0.1], [37.6, 3.2, 0.1], [37.6, 4.6, 0.1], [30.0, 4.6, 0.1], [29.6, 5.8, 0.4], [20.6, 5.8, 0.4], [22.6, 10.6, 0.6], [19.4, 11.4, 0.5], [16.6, 5.8, 0.4], [14.2, 5.8, 0.4], [12.4, 9.8, 0.5], [9.8, 9.8, 0.5], [10.6, 5.6, 0.4], [8.6, 5.0, 0.4], [1.2, 8.6, 0.4], [0.0, 8.6, 0.2]]]),
-        Gun::Marksman => (42.0, &[&[[0.0, 3.4, 0.4], [10.0, 3.4, 0.2], [13.0, 3.0, 0.2], [13.0, 0.4, 0.5], [22.0, 0.4, 0.5], [22.0, 1.8, 0.4], [20.0, 1.8, 0.2], [20.0, 3.0, 0.2], [31.0, 3.0, 0.3], [31.0, 3.6, 0.1], [41.6, 3.6, 0.1], [41.6, 4.8, 0.1], [31.0, 4.8, 0.1], [30.6, 6.0, 0.4], [21.4, 6.0, 0.3], [21.4, 9.6, 0.4], [17.6, 9.6, 0.4], [17.0, 6.0, 0.3], [14.6, 6.0, 0.4], [12.8, 9.8, 0.5], [10.2, 9.8, 0.5], [11.0, 5.8, 0.4], [1.2, 8.8, 0.4], [0.0, 8.8, 0.2]]]),
-        Gun::Lmg => (42.0, &[&[[0.0, 2.8, 0.4], [9.0, 2.8, 0.2], [9.0, 1.6, 0.3], [27.0, 1.6, 0.3], [27.0, 3.0, 0.1], [41.6, 3.0, 0.1], [41.6, 4.4, 0.1], [33.0, 4.4, 0.1], [34.0, 9.4, 0.2], [32.8, 9.6, 0.2], [31.4, 4.6, 0.1], [27.0, 6.0, 0.4], [24.0, 6.0, 0.2], [24.0, 11.2, 0.6], [15.4, 11.2, 0.6], [15.4, 6.0, 0.2], [13.2, 6.0, 0.4], [11.4, 10.0, 0.5], [8.8, 10.0, 0.5], [9.8, 5.8, 0.4], [7.6, 5.0, 0.4], [1.2, 8.2, 0.4], [0.0, 8.2, 0.2]]]),
-        Gun::Shotgun => (38.0, &[&[[0.0, 4.0, 0.6], [9.0, 2.6, 0.4], [37.6, 2.6, 0.2], [37.6, 4.0, 0.1], [35.6, 4.2, 0.1], [35.6, 5.4, 0.2], [30.0, 5.4, 0.2], [30.0, 6.6, 0.6], [20.6, 6.6, 0.6], [20.6, 5.6, 0.2], [14.4, 5.8, 0.3], [12.6, 9.0, 0.5], [10.4, 9.0, 0.5], [10.4, 6.4, 0.4], [1.2, 9.6, 0.6], [0.0, 9.6, 0.4]]]),
-        Gun::Shield => (12.0, &[&[[1.0, 0.0, 1.4], [11.0, 0.0, 1.4], [11.0, 12.0, 1.4], [1.0, 12.0, 1.4]]]),
-    };
-    for p in parts {
-        c.shape(p, x, y - 6.0 * zoom, zoom, colour);
-    }
-    wide * zoom
+/// Draws a gun by its name, all of it in that colour, with its left end there and its middle on
+/// that line, and gives how wide it came out: nothing for what isn't a gun with a picture.
+pub fn draw_gun(c: &mut Ink, name: &str, x: f32, y: f32, zoom: f32, colour: Colour) -> Option<f32> {
+    let (name, png) = crate::gun_art::art(name)?;
+    let [wide, high] = crate::gun_art::size(png).map(|n| n.max(1) as f32);
+    let by = (GUN[0] / wide).min(GUN[1] / high) * zoom;
+    // Pictures are kept square: this one lies across the middle of its square.
+    let side = wide.max(high) * by;
+    let art = kept(&format!("gun {name}"), side * c.scale, || {
+        let gun = image::load_from_memory(png).ok()?.to_rgba8();
+        let side = gun.width().max(gun.height());
+        let mut field = image::RgbaImage::new(side, side);
+        image::imageops::replace(&mut field, &gun, ((side - gun.width()) / 2).into(), ((side - gun.height()) / 2).into());
+        // The colours of what is half clear are as much less, as everywhere in `Art`.
+        field.pixels_mut().for_each(|p| p.0 = [p.0[3]; 4]);
+        Some(Art { side, dots: field.into_raw() })
+    })?;
+    c.stain(&art, x - (side - wide * by) / 2.0, y - side / 2.0, colour);
+    Some(wide * by)
 }
 
 /// Padloom's own logo, as large as that.
@@ -466,8 +440,10 @@ pub fn merge(pieces: &[Piece]) -> Merged {
         area = [area[0].min(p.at[0]), area[1].min(p.at[1]), area[2].max(p.at[0] + p.w), area[3].max(p.at[1] + p.h)];
     }
     let (w, h) = ((area[2] - area[0]) as usize, (area[3] - area[1]) as usize);
-    let mut dots = vec![0u8; w * h * 4];
-    for p in pieces {
+    // The first is alone at the bottom: taken as it is, unless something reaches out beside it.
+    let whole = area == [first.at[0], first.at[1], first.at[0] + first.w, first.at[1] + first.h] && first.seen >= 1.0;
+    let mut dots = if whole { first.dots.to_vec() } else { vec![0u8; w * h * 4] };
+    for p in &pieces[whole as usize..] {
         let (left, top, wide) = ((p.at[0] - area[0]) as usize, (p.at[1] - area[1]) as usize, p.w as usize * 4);
         let seen = (p.seen.clamp(0.0, 1.0) * 256.0) as u32;
         for (y, line) in p.dots.chunks_exact(wide.max(1)).enumerate() {
@@ -698,7 +674,23 @@ mod tests {
 
     #[test]
     fn guns_and_operators_have_their_pictures() {
-        assert_eq!((gun("R4-C"), gun("Mk 14 EBR"), gun("Commando 9"), gun("Something New")), (Some(Gun::Rifle), Some(Gun::Marksman), Some(Gun::Smg), None));
+        let pal = Pal::of(&Cfg::default(), Which::Report);
+        for (n, (name, _)) in crate::gun_art::ART.iter().enumerate() {
+            let zoom = [0.7, 1.0, 1.25][n % 3];
+            let mut c = pal.ink(80.0, 40.0, 2.0);
+            let wide = draw_gun(&mut c, name, 10.0, 20.0, zoom, [200, 40, 40]).unwrap();
+            assert!(wide > 10.0 * zoom && wide <= GUN[0] * zoom + 0.01, "{name} is {wide} wide");
+            // It is there, in that colour, from its left end to its right and nowhere else.
+            let (across, dots) = (c.w as usize, c.done());
+            let there: Vec<[usize; 2]> = dots.chunks_exact(4).enumerate().filter(|d| d.1[3] > 40).map(|d| [d.0 % across, d.0 / across]).collect();
+            let [left, right] = [there.iter().map(|d| d[0]).min().unwrap(), there.iter().map(|d| d[0]).max().unwrap()].map(|x| x as f32 / 2.0);
+            let [top, bottom] = [there.iter().map(|d| d[1]).min().unwrap(), there.iter().map(|d| d[1]).max().unwrap()].map(|y| y as f32 / 2.0);
+            assert!(left >= 9.0 && left < 12.5 && right <= 11.0 + wide && right > 6.5 + wide, "{name} goes from {left} to {right}, not 10 to {}", 10.0 + wide);
+            assert!(top >= 19.0 - GUN[1] * zoom / 2.0 && bottom <= 21.0 + GUN[1] * zoom / 2.0, "{name} goes from {top} down to {bottom}");
+            assert!(dots.chunks_exact(4).filter(|d| d[3] > 200).all(|d| d[2] > d[1] && d[2] > d[0]), "{name} isn't in its colour");
+        }
+        let mut c = pal.ink(80.0, 40.0, 1.0);
+        assert!(["Something New", "Melee", "", "Nitro Cell"].iter().all(|n| draw_gun(&mut c, n, 10.0, 20.0, 1.0, pal.text).is_none()));
         let a = icon("JÄGER", 24.0).unwrap();
         assert!(a.side == 24 && Arc::ptr_eq(&a, &icon("Jäger", 24.0).unwrap()) && icon("Nobody Yet", 24.0).is_none());
     }

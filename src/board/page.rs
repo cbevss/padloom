@@ -584,7 +584,8 @@ impl Hand<'_, '_> {
         let party = r.squad.filter(|_| cfg.board.party && !v.kept(|h| h.party)).map(|n| v.pal.party[n % 4]);
         let pointed = matches!(v.over, Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Cell(k, ..)) if k == key);
         let mut ground = if r.you && cfg.board.you_lit { v.pal.you } else { self.t.row };
-        if let Some(p) = party.filter(|_| cfg.board.party_lit) {
+        let yours = team == 0 && s.teams[0].rows.iter().any(|o| o.you && o.squad == r.squad);
+        if let Some(p) = party.filter(|_| cfg.board.party_lit && yours) {
             ground = mix(ground, p, 0.09);
         }
         if pointed || v.open == Some(key) {

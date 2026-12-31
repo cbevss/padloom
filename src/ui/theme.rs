@@ -803,6 +803,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_symbol_is_in_a_font() {
+        // A sign that is in none of the fonts is drawn as an empty box.
+        let mut defs = FontDefinitions::default();
+        load_system_fonts(&mut defs);
+        let fonts = egui::epaint::text::Fonts::new(1.0, 1024, defs);
+        let font = FontId::proportional(14.0);
+        let mut missing = Vec::new();
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui"))];
+        while let Some(dir) = folders.pop() {
+            for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()) {
+                if f.is_dir() {
+                    folders.push(f);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&f).unwrap();
+                for (n, line) in text.lines().enumerate().take_while(|(_, l)| !l.starts_with("mod tests")) {
+                    let code = line.split("// ").next().unwrap_or_default();
+                    for c in code.chars().filter(|c| ('\u{2010}'..'\u{2e80}').contains(c) && !fonts.has_glyph(&font, *c)) {
+                        missing.push(format!("{c} (U+{:04X}) in {}:{}", c as u32, f.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    #[test]
     fn default_theme_keeps_the_original_colours() {
         let p = Palette::build(ThemeMode::Default, AccentColour::Violet, InputGlow::MatchAccent);
         assert_eq!(p.accent, rgb(0x7C, 0x6C, 0xFF));

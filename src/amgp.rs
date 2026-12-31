@@ -192,107 +192,129 @@ fn index_attr(n: roxmltree::Node) -> Option<u32> {
     n.attribute("index").and_then(parse_num)
 }
 
-/// Mouse movement found in a stick direction's slots (AntiMicroX codes 1 up, 2 down, 3 left, 4 right).
+/// A button of the file: what it does, and how fast a stick's mouse is when moving the mouse is
+/// all there is to it.
 #[derive(Default)]
 struct ButtonParse {
     binding: Binding,
-    mouse_move: bool,
+    mouse_only: bool,
     mouse_speed: Option<u32>,
 }
 
-fn parse_button(node: roxmltree::Node, ctx: &str, warn: &mut Vec<String>) -> ButtonParse {
-    let mut out = ButtonParse::default();
-    let b = &mut out.binding;
-    let mut seq: Vec<MacroStep> = Vec::new();
-    let mut is_macro = false;
-    let mut after_hold = false;
-    let mut held: Vec<u16> = Vec::new();
-
-    if let Some(slots) = child(node, "slots") {
-        for slot in slots.children().filter(|c| c.has_tag_name("slot")) {
-            let code = child_num(slot, "code").unwrap_or(0);
-            let mode = child_text(slot, "mode").unwrap_or_else(|| "keyboard".into());
-            let target = if after_hold { &mut b.hold_actions } else { &mut b.actions };
-            match mode.as_str() {
-                "keyboard" => match qt_to_vk(code) {
-                    Some(vk) => {
-                        target.push(Action::Key { vk });
-                        seq.push(MacroStep::Down { vk });
-                        held.push(vk);
-                    }
-                    None => warn.push(format!("{ctx}: key code 0x{code:x} has no Windows equivalent, skipped")),
-                },
-                "mousebutton" => match amx_mouse(code) {
-                    Some(MouseOut::Key(vk)) => {
-                        target.push(Action::Key { vk });
-                        seq.push(MacroStep::Down { vk });
-                        held.push(vk);
-                    }
-                    Some(MouseOut::Wheel(dir)) => {
-                        target.push(Action::Wheel { dir });
-                        seq.push(MacroStep::Wheel { dir, notches: 1 });
-                    }
-                    None => warn.push(format!("{ctx}: mouse button {code} skipped")),
-                },
-                "mousemovement" => {
-                    out.mouse_move = true;
-                }
-                "pause" | "delay" => {
-                    is_macro = true;
-                    if mode == "pause" {
-                        for vk in held.drain(..).rev() {
-                            seq.push(MacroStep::Up { vk });
-                        }
-                    }
-                    seq.push(MacroStep::Wait { ms: code.clamp(1, 60_000) });
-                }
-                "hold" => {
-                    after_hold = true;
-                    b.hold_ms = code.clamp(100, 2000);
-                }
-                "text" => {
-                    let text = child_text(slot, "text").unwrap_or_default();
-                    target.push(Action::Text { text: text.clone() });
-                    seq.push(MacroStep::Text { text });
-                }
-                "execute" => {
-                    let path = child_text(slot, "path").unwrap_or_default();
-                    let args = child_text(slot, "arguments").unwrap_or_default();
-                    let command = if args.is_empty() { format!("\"{path}\"") } else { format!("\"{path}\" {args}") };
-                    target.push(Action::Run { command });
-                }
-                "setchange" => {
-                    target.push(Action::Set { index: (code.min(SET_COUNT as u32 - 1)) as u8, mode: SetMode::Switch });
-                }
-                other => warn.push(format!("{ctx}: slot type \"{other}\" isn't supported, skipped")),
+/// One slot as a step. Those that aren't known, or have nothing like them here, are told of.
+fn parse_slot(slot: roxmltree::Node, speed: [u32; 2], ctx: &str, warn: &mut Vec<String>) -> Option<Step> {
+    let code = child_num(slot, "code").unwrap_or(0);
+    let mode = child_text(slot, "mode").unwrap_or_else(|| "keyboard".into());
+    let one = |a: Action| Some(Step::Do { actions: vec![a] });
+    match mode.as_str() {
+        "keyboard" => match qt_to_vk(code) {
+            Some(vk) => one(Action::Key { vk }),
+            None => {
+                warn.push(format!("{ctx}: key code 0x{code:x} has no Windows equivalent, skipped"));
+                None
             }
+        },
+        "mousebutton" => match amx_mouse(code) {
+            Some(MouseOut::Key(vk)) => one(Action::Key { vk }),
+            Some(MouseOut::Wheel(dir)) => one(Action::Wheel { dir }),
+            None => {
+                warn.push(format!("{ctx}: mouse button {code} skipped"));
+                None
+            }
+        },
+        "mousemovement" => {
+            let dir = [MoveDir::Up, MoveDir::Down, MoveDir::Left, MoveDir::Right].get((code as usize).wrapping_sub(1)).copied()?;
+            Some(Step::Move { dir, speed: speed[matches!(dir, MoveDir::Up | MoveDir::Down) as usize] })
+        }
+        "pause" => Some(Step::Pause { ms: code }),
+        "delay" => Some(Step::Delay { ms: code }),
+        "keypress" => Some(Step::PressTime { ms: code }),
+        "hold" => Some(Step::Hold { ms: code }),
+        "release" => Some(Step::Release { ms: code }),
+        "distance" => Some(Step::Distance { percent: code.clamp(1, 100) }),
+        "cycle" => Some(Step::Cycle),
+        "mousespeedmod" => Some(Step::MouseSpeed { percent: code.clamp(1, 1000) }),
+        "loadprofile" => {
+            let name = profile_name_from_path(std::path::Path::new(&child_text(slot, "profile")?));
+            warn.push(format!("{ctx}: changes to the profile \"{name}\", so import that one too"));
+            Some(Step::Profile { name })
+        }
+        "setchange" => one(Action::Set { index: code.min(SET_COUNT as u32 - 1) as u8, mode: SetMode::Switch }),
+        // Padloom wrote "text" itself for a time.
+        "textentry" | "text" => one(Action::Text { text: child(slot, "text").and_then(|t| t.text()).unwrap_or_default().to_string() }),
+        "execute" => {
+            let path = child_text(slot, "path").unwrap_or_default();
+            let args = child_text(slot, "arguments").unwrap_or_default();
+            one(Action::Run { command: if args.is_empty() { format!("\"{path}\"") } else { format!("\"{path}\" {args}") } })
+        }
+        // Several pressed at once.
+        "mix" => {
+            let each = child(slot, "slots").into_iter().flat_map(|s| s.children()).filter(|c| c.has_tag_name("slot"));
+            let mut together = Vec::new();
+            for s in each {
+                match parse_slot(s, speed, ctx, warn) {
+                    Some(Step::Do { actions }) => together.extend(actions),
+                    None => {}
+                    _ => warn.push(format!("{ctx}: a slot that isn't a key can't be joined with others, skipped")),
+                }
+            }
+            Some(Step::Do { actions: together }).filter(|s| *s != Step::Do { actions: Vec::new() })
+        }
+        other => {
+            warn.push(format!("{ctx}: slot type \"{other}\" isn't supported, skipped"));
+            None
         }
     }
-    if is_macro && !after_hold {
-        for vk in held.drain(..).rev() {
-            seq.push(MacroStep::Up { vk });
-        }
-        b.actions = vec![Action::Macro { steps: seq }];
-        warn.push(format!("{ctx}: timed slots converted to a macro"));
-    }
-    if child_text(node, "toggle").as_deref() == Some("true") {
-        b.toggle = true;
-    }
-    if child_text(node, "turbo").as_deref() == Some("true") {
+}
+
+/// `press_ms` is how long the file has a key pressed that isn't held.
+fn parse_button(node: roxmltree::Node, press_ms: u32, ctx: &str, warn: &mut Vec<String>) -> ButtonParse {
+    let mut out = ButtonParse { mouse_speed: child_num(node, "mousespeedx"), ..Default::default() };
+    let b = &mut out.binding;
+    let on = |name: &str| child_text(node, name).as_deref() == Some("true");
+    let speed = ["mousespeedx", "mousespeedy"].map(|n| (child_num(node, n).unwrap_or(50) as f32 * SPEED_SCALE).clamp(10.0, 20_000.0) as u32);
+    let slots = child(node, "slots").into_iter().flat_map(|s| s.children()).filter(|c| c.has_tag_name("slot"));
+    let mut steps: Vec<Step> = slots.filter_map(|s| parse_slot(s, speed, ctx, warn)).collect();
+    out.mouse_only = !steps.is_empty() && steps.iter().all(|s| matches!(s, Step::Move { .. }));
+
+    b.toggle = on("toggle");
+    // Padloom wrote "turbo" itself for a time.
+    if on("useturbo") || on("turbo") {
         b.turbo = true;
         if let Some(ms) = child_num(node, "turbointerval").filter(|v| *v > 0) {
-            b.turbo_gap_ms = ms.max(2) as u32;
+            b.turbo_gap_ms = ms.max(2);
         }
+        b.adv.pace = match child_text(node, "turbomode").as_deref() {
+            Some("gradient") => Pace::Longer,
+            Some("pulse") => Pace::Faster,
+            _ => Pace::Steady,
+        };
     }
+    if on("cycleresetactive") {
+        b.adv.reset = true;
+        b.adv.reset_ms = child_num(node, "cycleresetinterval").filter(|v| *v > 0).unwrap_or(b.adv.reset_ms);
+    }
+    b.adv.name = child_text(node, "actionname").unwrap_or_default();
+    b.adv.press_ms = press_ms;
     if let Some(sel) = child_num(node, "setselect").filter(|v| *v >= 1) {
         let mode = match child_text(node, "setselectcondition").as_deref() {
             Some("while-held") => SetMode::Hold,
             Some("two-way") => SetMode::Toggle,
             _ => SetMode::Switch,
         };
-        b.actions.push(Action::Set { index: (sel - 1).min(SET_COUNT as u32 - 1) as u8, mode });
+        // It is for every press, so for each turn of a cycle.
+        let set = Step::Do { actions: vec![Action::Set { index: (sel - 1).min(SET_COUNT as u32 - 1) as u8, mode }] };
+        let turns: Vec<&[Step]> = steps.split(|s| *s == Step::Cycle).collect();
+        steps = turns.iter().map(|t| [t, std::slice::from_ref(&set)].concat()).collect::<Vec<_>>().join(&Step::Cycle);
     }
-    out.mouse_speed = child_num(node, "mousespeedx");
+    // Keys and the like one after the other are an ordinary rebind; anything more is one of steps.
+    if b.adv.pace == Pace::Steady && b.adv.name.is_empty() && steps.iter().all(|s| matches!(s, Step::Do { .. })) {
+        b.actions = steps.into_iter().flat_map(|s| if let Step::Do { actions } = s { actions } else { Vec::new() }).collect();
+        b.adv = Advanced::default();
+    } else {
+        b.adv.on = true;
+        b.adv.steps = steps;
+    }
     out
 }
 
@@ -316,6 +338,8 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
     let mut profile = Profile { name: fallback_name.to_string(), ..Default::default() };
     let controller_name = child_text(root, "sdlname");
 
+    let press_ms = child_num(root, "keyPressTime").filter(|v| *v > 0).unwrap_or(100);
+
     let Some(sets) = child(root, "sets") else { return Ok(ImportResult { profile, controller_name, warnings }) };
     for set_node in sets.children().filter(|c| c.has_tag_name("set")) {
         let Some(si) = index_attr(set_node).and_then(|i| i.checked_sub(1)).map(|i| i as usize) else { continue };
@@ -335,7 +359,7 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
                     let ctx = format!("Set {} button {idx}", si + 1);
                     match btn {
                         Some(b) => {
-                            let p = parse_button(el, &ctx, &mut warnings);
+                            let p = parse_button(el, press_ms, &ctx, &mut warnings);
                             if !p.binding.is_empty() {
                                 set.buttons.insert(b, p.binding);
                             }
@@ -355,7 +379,7 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
                                 continue;
                             }
                         };
-                        let p = parse_button(db, &format!("Set {} d-pad", si + 1), &mut warnings);
+                        let p = parse_button(db, press_ms, &format!("Set {} d-pad", si + 1), &mut warnings);
                         if !p.binding.is_empty() {
                             set.buttons.insert(dir, p.binding);
                         }
@@ -375,7 +399,7 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
                         if index_attr(tb) == Some(1) && el.children().any(|c| (c.has_tag_name("triggerbutton") || c.has_tag_name("axisbutton")) && index_attr(c) == Some(2)) {
                             continue;
                         }
-                        let p = parse_button(tb, &format!("Set {} trigger {idx}", si + 1), &mut warnings);
+                        let p = parse_button(tb, press_ms, &format!("Set {} trigger {idx}", si + 1), &mut warnings);
                         if !p.binding.is_empty() {
                             t.binding = p.binding;
                         }
@@ -398,19 +422,17 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
                         s.diagonal = (v as f32).clamp(0.0, 90.0);
                         s.eight_way = v > 0;
                     }
-                    let mut any_mouse = false;
-                    let mut any_keys = false;
+                    let mut mouse_speed = None;
+                    let (mut any_mouse, mut any_keys) = (false, false);
                     for sb in el.children().filter(|c| c.has_tag_name("stickbutton")) {
                         let di = index_attr(sb).unwrap_or(0);
                         let ctx = format!("Set {} stick {idx} direction {di}", si + 1);
-                        let p = parse_button(sb, &ctx, &mut warnings);
-                        if p.mouse_move {
+                        let p = parse_button(sb, press_ms, &ctx, &mut warnings);
+                        if p.mouse_only {
                             any_mouse = true;
-                            if let Some(sp) = p.mouse_speed {
-                                s.sensitivity = (sp as f32 * SPEED_SCALE).clamp(100.0, 6000.0);
-                            }
+                            mouse_speed = p.mouse_speed.or(mouse_speed);
                         }
-                        if p.binding.is_empty() {
+                        if p.binding.is_empty() || p.mouse_only && matches!(di, 2 | 4 | 6 | 8) {
                             continue;
                         }
                         let slot = match di {
@@ -424,7 +446,7 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
                             }
                         };
                         *slot = p.binding;
-                        any_keys = true;
+                        any_keys |= !p.mouse_only;
                     }
                     if let Some(c) = child_text(el, "mouseacceleration") {
                         s.curve = match c.as_str() {
@@ -435,7 +457,17 @@ pub fn import(xml: &str, fallback_name: &str) -> Result<ImportResult, String> {
                             _ => Curve::Quadratic,
                         };
                     }
-                    s.mode = if any_mouse {
+                    // A stick that only moves the mouse does so as a whole; with keys on some of its
+                    // directions, the others each move it as a step.
+                    if any_mouse && !any_keys {
+                        for d in [&mut s.up, &mut s.right, &mut s.down, &mut s.left] {
+                            *d = Binding::default();
+                        }
+                        if let Some(sp) = mouse_speed {
+                            s.sensitivity = (sp as f32 * SPEED_SCALE).clamp(100.0, 6000.0);
+                        }
+                    }
+                    s.mode = if any_mouse && !any_keys {
                         if child_text(el, "mousemode").as_deref() == Some("spring") { StickMode::Spring } else { StickMode::Mouse }
                     } else if any_keys {
                         StickMode::Keys
@@ -496,8 +528,12 @@ impl Writer<'_> {
                     None => self.warnings.push(format!("{ctx}: {} has no AntiMicroX key code, skipped", crate::keys::name(*vk))),
                 },
                 Action::Wheel { dir } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
-                Action::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
-                Action::Run { command } => self.slot(d, 0, "execute", &format!("<path>{}</path>", esc(command))),
+                Action::Text { text } => self.slot(d, 0, "textentry", &format!("<text>{}</text>", esc(text))),
+                Action::Run { command } => {
+                    let (path, with) = crate::keys::split_command(command);
+                    let with = if with.is_empty() { with } else { format!("<arguments>{}</arguments>", esc(&with)) };
+                    self.slot(d, 0, "execute", &format!("<path>{}</path>{with}", esc(&path)));
+                }
                 Action::Keyboard => self.warnings.push(format!("{ctx}: AntiMicroX has no on-screen keyboard, skipped")),
                 Action::Discord { what } => self.action_slots(d, &[Action::Macro { steps: what.steps() }], ctx).map_or((), |_| ()),
                 Action::MacroRef { name } => match self.macros.iter().find(|m| &m.name == name).map(|m| m.steps.clone()) {
@@ -524,7 +560,7 @@ impl Writer<'_> {
                             MacroStep::Up { .. } => {}
                             MacroStep::Wait { ms } => self.slot(d, *ms, "pause", ""),
                             MacroStep::Wheel { dir, .. } => self.slot(d, wheel_code(*dir), "mousebutton", ""),
-                            MacroStep::Text { text } => self.slot(d, 0, "text", &format!("<text>{}</text>", esc(text))),
+                            MacroStep::Text { text } => self.slot(d, 0, "textentry", &format!("<text>{}</text>", esc(text))),
                             MacroStep::Move { .. } => self.warnings.push(format!("{ctx}: macro mouse moves can't be exported, skipped")),
                             MacroStep::RepeatStart { .. } | MacroStep::RepeatEnd | MacroStep::Note { .. } => {}
                         }
@@ -538,6 +574,78 @@ impl Writer<'_> {
         set_sel
     }
 
+    /// The steps of an advanced rebind, and the set it goes to when that isn't for good: only a
+    /// whole button can do that there.
+    fn step_slots(&mut self, d: usize, steps: &[Step], ctx: &str) -> Option<(u8, SetMode)> {
+        let mut set_sel: Option<(u8, SetMode)> = None;
+        for s in steps {
+            match s {
+                Step::Do { actions } => {
+                    let (sets, others): (Vec<Action>, Vec<Action>) = actions.iter().cloned().partition(|a| matches!(a, Action::Set { .. }));
+                    let simple = |a: &Action| matches!(a, Action::Key { .. } | Action::Wheel { .. } | Action::Text { .. } | Action::Run { .. });
+                    if others.len() > 1 && others.iter().all(simple) {
+                        self.line(d, "<slot>");
+                        self.line(d + 1, "<slots>");
+                        self.action_slots(d + 2, &others, ctx);
+                        self.line(d + 1, "</slots>");
+                        self.line(d + 1, "<mode>mix</mode>");
+                        self.line(d, "</slot>");
+                    } else {
+                        self.action_slots(d, &others, ctx);
+                    }
+                    for a in sets {
+                        match a {
+                            Action::Set { index, mode: SetMode::Switch } => self.slot(d, index as u32, "setchange", ""),
+                            Action::Set { index, mode } if set_sel.is_none_or(|s| s == (index, mode)) => set_sel = Some((index, mode)),
+                            _ => self.warnings.push(format!("{ctx}: AntiMicroX can only change to one set from a button, skipped")),
+                        }
+                    }
+                }
+                Step::Move { dir, .. } => self.slot(d, *dir as u32 + 1, "mousemovement", ""),
+                Step::MouseSpeed { percent } => self.slot(d, *percent, "mousespeedmod", ""),
+                Step::Profile { name } => {
+                    self.slot(d, 0, "loadprofile", &format!("<profile>{}.gamecontroller.amgp</profile>", esc(name)));
+                    self.warnings.push(format!("{ctx}: changes to the profile \"{name}\". Export that one too and choose its file in AntiMicroX"));
+                }
+                Step::Delay { ms } => self.slot(d, *ms, "delay", ""),
+                Step::Pause { ms } => self.slot(d, *ms, "pause", ""),
+                Step::PressTime { ms } => self.slot(d, *ms, "keypress", ""),
+                Step::Hold { ms } => self.slot(d, *ms, "hold", ""),
+                Step::Release { ms } => self.slot(d, *ms, "release", ""),
+                Step::Distance { percent } => self.slot(d, *percent, "distance", ""),
+                Step::Cycle => self.slot(d, 0, "cycle", ""),
+            }
+        }
+        set_sel
+    }
+
+    /// What goes with an advanced rebind besides its steps.
+    fn step_settings(&mut self, d: usize, b: &Binding, ctx: &str) {
+        let a = &b.adv;
+        match a.pace {
+            Pace::Longer if b.turbo => self.line(d, "<turbomode>gradient</turbomode>"),
+            Pace::Faster if b.turbo => self.line(d, "<turbomode>pulse</turbomode>"),
+            _ => {}
+        }
+        if a.reset {
+            self.line(d, "<cycleresetactive>true</cycleresetactive>");
+            self.line(d, &format!("<cycleresetinterval>{}</cycleresetinterval>", a.reset_ms));
+        }
+        if !a.name.trim().is_empty() {
+            self.line(d, &format!("<actionname>{}</actionname>", esc(a.name.trim())));
+        }
+        // It has one speed for going sideways and one for up and down.
+        for (tag, sideways) in [("mousespeedx", true), ("mousespeedy", false)] {
+            let all: Vec<u32> = a.steps.iter().filter_map(|s| if let Step::Move { dir, speed } = s { (matches!(dir, MoveDir::Left | MoveDir::Right) == sideways).then_some(*speed) } else { None }).collect();
+            if let Some(first) = all.first() {
+                self.line(d, &format!("<{tag}>{}</{tag}>", (*first as f32 / SPEED_SCALE).round().max(1.0) as u32));
+                if all.iter().any(|s| s != first) {
+                    self.warnings.push(format!("{ctx}: every mouse move of a button is as fast as its first one in AntiMicroX"));
+                }
+            }
+        }
+    }
+
     fn button(&mut self, d: usize, open: &str, close: &str, b: &Binding, ctx: &str) {
         if b.is_empty() {
             return;
@@ -547,12 +655,15 @@ impl Writer<'_> {
             self.line(d + 1, "<toggle>true</toggle>");
         }
         if b.turbo {
-            self.line(d + 1, "<turbo>true</turbo>");
+            self.line(d + 1, "<useturbo>true</useturbo>");
             self.line(d + 1, &format!("<turbointerval>{}</turbointerval>", if b.turbo_gap { b.turbo_gap_ms.max(2) } else { 2 }));
         }
+        if b.adv.on {
+            self.step_settings(d + 1, b, ctx);
+        }
         self.line(d + 1, "<slots>");
-        let mut set_sel = self.action_slots(d + 2, &b.actions, ctx);
-        if !b.hold_actions.is_empty() {
+        let mut set_sel = if b.adv.on { self.step_slots(d + 2, &b.adv.steps, ctx) } else { self.action_slots(d + 2, &b.actions, ctx) };
+        if !b.adv.on && !b.hold_actions.is_empty() {
             self.slot(d + 2, b.hold_ms, "hold", "");
             set_sel = set_sel.or(self.action_slots(d + 2, &b.hold_actions, ctx));
         }
@@ -585,6 +696,17 @@ pub fn export(p: &Profile, controller_name: Option<&str>, macros: &[MacroDef]) -
     }
     if !p.easy.is_off() {
         w.warnings.push("AntiMicroX has nothing like one-handed play or press-once buttons, skipped".into());
+    }
+    // How long it presses what isn't held is one time for the whole file there.
+    let mut pad = p.clone();
+    pad.sets.iter_mut().for_each(|s| s.keys.clear());
+    let mut times: Vec<u32> = crate::bundle::bindings_mut(&mut pad).into_iter().filter(|b| b.adv.on).map(|b| b.adv.press_ms).collect();
+    times.dedup();
+    if let Some(ms) = times.first().filter(|_| times.iter().any(|t| *t != 100)) {
+        w.line(1, &format!("<keyPressTime>{ms}</keyPressTime>"));
+        if times.len() > 1 {
+            w.warnings.push(format!("AntiMicroX has one press time for all buttons, so all of them have {ms} ms"));
+        }
     }
     w.line(1, "<names/>");
     w.line(1, "<sets>");
@@ -783,6 +905,101 @@ mod tests {
         assert_eq!(key(&s.sticks[0].up), 0x57);
         assert_eq!(s.sticks[1].mode, StickMode::Mouse);
         assert_eq!(key(&back.profile.sets[1].buttons[&Btn::B]), 0x78);
+    }
+
+    /// A file with one button of these slots and settings.
+    fn one_button(inside: &str) -> String {
+        format!("<gamecontroller configversion=\"19\"><keyPressTime>80</keyPressTime><sets><set index=\"1\"><button index=\"1\">{inside}</button></set></sets></gamecontroller>")
+    }
+
+    fn slot(mode: &str, code: &str) -> String {
+        format!("<slot><code>{code}</code><mode>{mode}</mode></slot>")
+    }
+
+    #[test]
+    fn every_kind_of_slot_is_a_step() {
+        let slots = [
+            slot("keyboard", "0x41"),
+            format!("<slot><slots>{}{}</slots><mode>mix</mode></slot>", slot("keyboard", "0x1000021"), slot("keyboard", "0x56")),
+            slot("mousemovement", "4"),
+            slot("mousemovement", "1"),
+            slot("mousespeedmod", "40"),
+            slot("delay", "10"),
+            slot("pause", "20"),
+            slot("keypress", "30"),
+            slot("hold", "40"),
+            slot("release", "50"),
+            slot("distance", "60"),
+            slot("cycle", "0"),
+            slot("setchange", "2"),
+            "<slot><text>hi &amp; bye</text><mode>textentry</mode></slot>".into(),
+            "<slot><path>C:/a b/c.exe</path><arguments>-x 1</arguments><mode>execute</mode></slot>".into(),
+            "<slot><profile>C:/p/Other one.gamecontroller.amgp</profile><mode>loadprofile</mode></slot>".into(),
+        ]
+        .concat();
+        let xml = one_button(&format!("<useturbo>true</useturbo><turbointerval>90</turbointerval><turbomode>gradient</turbomode><cycleresetactive>true</cycleresetactive><cycleresetinterval>1500</cycleresetinterval><actionname>Peek</actionname><mousespeedx>10</mousespeedx><mousespeedy>20</mousespeedy><slots>{slots}</slots>"));
+        let r = import(&xml, "x").unwrap();
+        assert_eq!(r.warnings, ["Set 1 button 1: changes to the profile \"Other one\", so import that one too"]);
+        let b = &r.profile.sets[0].buttons[&Btn::A];
+        let one = |a| Step::Do { actions: vec![a] };
+        let k = |vk| Action::Key { vk };
+        let steps = vec![
+            one(k(0x41)),
+            Step::Do { actions: vec![k(0x11), k(0x56)] },
+            Step::Move { dir: MoveDir::Right, speed: 280 },
+            Step::Move { dir: MoveDir::Up, speed: 560 },
+            Step::MouseSpeed { percent: 40 },
+            Step::Delay { ms: 10 },
+            Step::Pause { ms: 20 },
+            Step::PressTime { ms: 30 },
+            Step::Hold { ms: 40 },
+            Step::Release { ms: 50 },
+            Step::Distance { percent: 60 },
+            Step::Cycle,
+            one(Action::Set { index: 2, mode: SetMode::Switch }),
+            one(Action::Text { text: "hi & bye".into() }),
+            one(Action::Run { command: "\"C:/a b/c.exe\" -x 1".into() }),
+            Step::Profile { name: "Other one".into() },
+        ];
+        assert_eq!(b.adv, Advanced { on: true, name: "Peek".into(), steps, press_ms: 80, reset: true, reset_ms: 1500, pace: Pace::Longer });
+        assert!(b.turbo && b.turbo_gap_ms == 90 && b.actions.is_empty());
+
+        // Written again and read again, it is the same.
+        let ex = export(&r.profile, None, &[]);
+        let back = import(&ex.xml, "x").unwrap();
+        assert_eq!(&back.profile.sets[0].buttons[&Btn::A], b, "{}", ex.xml);
+    }
+
+    #[test]
+    fn an_ordinary_button_stays_an_ordinary_rebind() {
+        let two = format!("<slots>{}{}</slots>", slot("keyboard", "0x41"), slot("mousebutton", "1"));
+        let b = import(&one_button(&two), "x").unwrap().profile.sets[0].buttons[&Btn::A].clone();
+        assert_eq!(b, Binding { actions: vec![Action::Key { vk: 0x41 }, Action::Key { vk: 1 }], ..Default::default() });
+        // A set changed for as long as it is held, with steps: it goes there with each turn.
+        let turns = format!("<setselect>2</setselect><setselectcondition>while-held</setselectcondition><slots>{}{}{}</slots>", slot("keyboard", "0x41"), slot("cycle", "0"), slot("keyboard", "0x42"));
+        let r = import(&one_button(&turns), "x").unwrap();
+        let set = Step::Do { actions: vec![Action::Set { index: 1, mode: SetMode::Hold }] };
+        let k = |vk| Step::Do { actions: vec![Action::Key { vk }] };
+        assert_eq!(r.profile.sets[0].buttons[&Btn::A].adv.steps, [k(0x41), set.clone(), Step::Cycle, k(0x42), set]);
+        let back = import(&export(&r.profile, None, &[]).xml, "x").unwrap();
+        assert_eq!(back.profile.sets[0].buttons, r.profile.sets[0].buttons);
+    }
+
+    #[test]
+    fn a_stick_can_have_keys_and_the_mouse() {
+        let dir = |i: u32, s: &str| format!("<stickbutton index=\"{i}\"><mousespeedx>10</mousespeedx><slots>{s}</slots></stickbutton>");
+        let file = |all: &str| format!("<gamecontroller><sets><set index=\"1\"><stick index=\"1\">{all}</stick></set></sets></gamecontroller>");
+        let stick = |all: &str| {
+            let r = import(&file(all), "x").unwrap();
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            r.profile.sets[0].sticks[0].clone()
+        };
+        let mouse: String = [(1, "1"), (3, "4"), (5, "2"), (7, "3"), (2, "1")].iter().map(|(i, c)| dir(*i, &slot("mousemovement", c))).collect();
+        let s = stick(&mouse);
+        assert!(s.mode == StickMode::Mouse && s.sensitivity == 280.0 && s.up.is_blank(), "{s:?}");
+        let s = stick(&(dir(1, &slot("keyboard", "0x57")) + &dir(3, &slot("mousemovement", "4"))));
+        assert!(s.mode == StickMode::Keys && key(&s.up) == 0x57, "{s:?}");
+        assert_eq!(s.right.adv.steps, [Step::Move { dir: MoveDir::Right, speed: 280 }]);
     }
 
     #[test]

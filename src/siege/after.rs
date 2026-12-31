@@ -1,7 +1,9 @@
-//! The card after a match: whether you won and what you did in it, the moment the round that
-//! decides it is over. All of it comes from what the game itself keeps on this PC: the match as it
-//! was followed (`hitlog`) and the replay Siege saves of every round (`replay`), put together as
-//! for the scoreboard (`board`). Nothing is asked of anybody, so nothing has to be waited for.
+//! The card after a match: whether you won and what you did in it. It comes up with the game's own
+//! end screens, when the replay of the last kill is over and the damage report makes way for it;
+//! or, where that isn't to, the moment the round that decides the match is over. All of it comes
+//! from what the game itself keeps on this PC: the match as it was followed (`hitlog`) and the
+//! replay Siege saves of every round (`replay`), put together as for the scoreboard (`board`).
+//! Nothing is asked of anybody, so nothing else has to be waited for.
 
 use crate::board::Sheet;
 use crate::lang::tr;
@@ -9,9 +11,10 @@ use crate::matches::{figure, head, kd, percent, plain};
 use crate::toast::Card;
 use crate::tracker::{BLUE, GOLD, GOOD, TEXT, count};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-/// How long the card is up. The game's own last screens take twice that.
+/// How long the card is up: from the replay of the last kill until who the best player was has
+/// been shown.
 const STAYS: Duration = Duration::from_secs(15);
 
 /// The matches that have had their card, the last with when that goes and what was said there of
@@ -25,14 +28,20 @@ struct Told {
 
 static TOLD: Mutex<Option<Told>> = Mutex::new(None);
 
-/// To be called whenever there is news of a match. Once it is settled how one went its card comes
-/// up, once; for as long as that is there it goes along with whatever else is heard, such as the
-/// replay of the last round.
-pub fn look() {
-    if !crate::tracker::card_wanted() {
-        return;
+/// Since when the end of the last replay is waited for.
+static WAITS: Mutex<Option<SystemTime>> = Mutex::new(None);
+
+/// To be called whenever there is news of a match, `saved` where that is Siege having saved the
+/// round that decided it. Once it is settled how one went its card comes up, once; for as long as
+/// that is there it goes along with whatever else is heard, such as the replay of the last round.
+pub fn look(saved: bool) {
+    let settled = crate::board::settled();
+    let waits = settled.as_ref().is_some_and(|t| super::show::finale(&t.id, saved));
+    {
+        let mut since = WAITS.lock().unwrap_or_else(|e| e.into_inner());
+        *since = waits.then(|| since.unwrap_or_else(SystemTime::now));
     }
-    let Some(t) = crate::board::settled() else { return };
+    let Some(t) = settled.filter(|_| !waits && crate::tracker::card_wanted()) else { return };
     let Some(mut card) = card(&t) else { return };
     let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
     let told = told.get_or_insert_with(Told::default);
@@ -49,6 +58,15 @@ pub fn look() {
     card.tags.extend(told.tally.clone());
     super::show::card(STAYS);
     crate::toast::card(card, STAYS);
+}
+
+/// To be called every so often: does what waited for the last replay to end, once it has, or once
+/// the game is `gone`.
+pub fn due(gone: bool) {
+    let since = *WAITS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(since) = since {
+        look(gone || crate::replay::folder(true).and_then(|f| crate::replay::last_saved(&f)).is_some_and(|t| t > since));
+    }
 }
 
 /// The card for a match it is settled how it went, if you were in it.

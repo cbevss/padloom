@@ -245,6 +245,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
         score: Some(score),
         won: (0..2).find(|&t| score[t] > started[t]),
         attack: attacking(&picks, &seats),
+        site: site(&body),
         lines: lines(&seats, &kills, &damage, me, (0..2).find(|&t| score[t] > started[t])),
         bans: picks.into_iter().filter(|p| p.2).map(|p| Ban { attacker: p.1, operator: operator_name(p.0).to_string(), by: None }).collect(),
         live: false,
@@ -257,6 +258,29 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     damage.attack = past.attack.map(|t| t == mine.team);
     damage.won = past.won.map(|t| t == mine.team);
     Some(Round { id, kind, number: which, rounds, score, damage, past })
+}
+
+/// Where somebody is to come in, or what is to be defended, by its name; and what follows the
+/// name of the site that was settled on, where the game goes through others before it.
+const PLACE: [u8; 4] = [0xAF, 0x98, 0x99, 0xCA];
+const SETTLED: [u8; 5] = [0xFC, 0xC6, 0xA8, 0x60, 1];
+
+/// The site that was defended in a round: "2F Armory Lockers, 2F Archives". Both bombs are in the
+/// one name, which tells it from where the attackers come in.
+fn site(b: &[u8]) -> String {
+    let b = &b[..b.len().min(PICKS_BY)];
+    let mut found = (false, String::new());
+    for p in memchr::memmem::find_iter(b, &PLACE) {
+        let name = b.get(p + 4).and_then(|&long| b.get(p + 5..p + 5 + long as usize)).and_then(|n| std::str::from_utf8(n).ok()).unwrap_or("");
+        if !name.contains("<br/>") {
+            continue;
+        }
+        let settled = b.get(p + 5 + name.len() + 150..).is_some_and(|rest| rest.starts_with(&SETTLED));
+        if settled || !found.0 {
+            found = (settled, name.split("<br/>").map(str::trim).collect::<Vec<_>>().join(", "));
+        }
+    }
+    found.1
 }
 
 /// What is said of an operator when both sides have chosen: that it is one, for which side, and
@@ -1042,6 +1066,36 @@ mod tests {
             }
             f
         }
+    }
+
+    /// The name of a place, and what follows it a while after.
+    fn place(name: &str, then: [u8; 5]) -> Vec<u8> {
+        let mut b = PLACE.to_vec();
+        b.push(name.len() as u8);
+        b.extend(name.as_bytes());
+        b.extend([3; 150]);
+        b.extend(then);
+        b
+    }
+
+    #[test]
+    fn the_site_is_the_one_that_was_settled_on() {
+        let other = [0x63, 0x40, 0x06, 0x76, 0x04];
+        let spawn = place("EXT Main Gate", SETTLED);
+        let (gym, bar) = (place("2F Gym<br/>2F Bedroom", SETTLED), place("1F Bar<br/>1F Stock Room", other));
+        // Whichever of them comes first.
+        for order in [[&spawn, &gym, &bar], [&bar, &gym, &spawn], [&gym, &bar, &spawn]] {
+            assert_eq!(site(&order.map(|p| p.as_slice()).concat()), "2F Gym, 2F Bedroom");
+        }
+        // With none marked, the last there is; and nothing where none is named.
+        assert_eq!(site(&[place("2F Gym<br/>2F Bedroom", other), bar].concat()), "1F Bar, 1F Stock Room");
+        assert_eq!(site(&spawn), "");
+        assert_eq!(site(&[PLACE.as_slice(), &[200, b'x']].concat()), "");
+        // And in a whole round.
+        let mut made = Made::new(1, [0, 1], [1, 1], [[0; 4]; 4]);
+        assert_eq!(read(&made.file(), &Player::default()).unwrap().past.site, "");
+        made.body.extend(gym);
+        assert_eq!(read(&made.file(), &Player::default()).unwrap().past.site, "2F Gym, 2F Bedroom");
     }
 
     /// The line of whoever the round was read for.

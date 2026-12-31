@@ -474,6 +474,95 @@ pub struct Binding {
     pub turbo_key: Option<crate::scripts::Hotkey>,
     /// The virtual controller still shows the input itself, alongside what the rebind sends.
     pub pass: bool,
+    /// The list of steps the rebind plays in place of its actions, while that is on.
+    pub adv: Advanced,
+}
+
+/// A rebind made on the Advanced tab: a list of steps played in order, with waits, parts for a
+/// longer press, for letting go and for how far a trigger or stick is pushed, and parts that take
+/// turns from one press to the next.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Advanced {
+    /// The steps are what counts, not the actions. The other is kept either way.
+    pub on: bool,
+    /// Said in place of what the rebind does, if it was given one.
+    pub name: String,
+    pub steps: Vec<Step>,
+    /// How long something is pressed that is let go of by itself.
+    pub press_ms: u32,
+    /// Start again with the first part when nothing was pressed for a while.
+    pub reset: bool,
+    pub reset_ms: u32,
+    pub pace: Pace,
+}
+
+impl Default for Advanced {
+    fn default() -> Self {
+        Self { on: false, name: String::new(), steps: Vec::new(), press_ms: 100, reset: false, reset_ms: 5000, pace: Pace::Steady }
+    }
+}
+
+/// How turbo goes with how far a trigger or stick is pushed. A key or button counts as pushed
+/// all the way.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Pace {
+    #[default]
+    Steady,
+    /// As often, but pressed for longer each time the farther it is pushed.
+    Longer,
+    /// More often the farther it is pushed.
+    Faster,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MoveDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// One step of an advanced rebind.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "type")]
+pub enum Step {
+    /// Presses these together. What can be held stays held until the input is let go of.
+    Do { actions: Vec<Action> },
+    /// Keeps moving the mouse, so many pixels a second.
+    Move { dir: MoveDir, speed: u32 },
+    /// All the mouse movement Padloom makes goes at so many hundredths of its speed meanwhile.
+    MouseSpeed { percent: u32 },
+    /// Lets go of everything and changes to another profile.
+    Profile { name: String },
+    /// Waits, with what is pressed still pressed. Letting go of the input ends the list here.
+    Delay { ms: u32 },
+    /// Lets go of what is pressed, waits, and goes on even if the input was let go of.
+    Pause { ms: u32 },
+    /// The steps after it are pressed for this long and then let go of.
+    PressTime { ms: u32 },
+    /// What follows waits for the input to have been held this long.
+    Hold { ms: u32 },
+    /// What follows is for letting go, after the input was held at least this long.
+    Release { ms: u32 },
+    /// What follows is for when the trigger or stick is pushed this much farther.
+    Distance { percent: u32 },
+    /// What follows is for the next press.
+    Cycle,
+}
+
+impl Advanced {
+    /// Steps that do what a rebind did so far, to go on from.
+    pub fn from_basic(b: &Binding) -> Vec<Step> {
+        let mut steps = Vec::new();
+        if !b.actions.is_empty() {
+            steps.push(Step::Do { actions: b.actions.clone() });
+        }
+        if !b.hold_actions.is_empty() {
+            steps.extend([Step::Hold { ms: b.hold_ms }, Step::Do { actions: b.hold_actions.clone() }]);
+        }
+        steps
+    }
 }
 
 impl Default for Binding {
@@ -496,13 +585,52 @@ impl Default for Binding {
             on_at_start: false,
             turbo_key: None,
             pass: false,
+            adv: Advanced::default(),
         }
     }
 }
 
 impl Binding {
     pub fn is_empty(&self) -> bool {
-        self.actions.is_empty() && self.hold_actions.is_empty() && self.double_actions.is_empty()
+        if self.adv.on { self.adv.steps.is_empty() } else { self.actions.is_empty() && self.hold_actions.is_empty() && self.double_actions.is_empty() }
+    }
+
+    /// Nothing chosen on either tab, so there is nothing to keep of it.
+    pub fn is_blank(&self) -> bool {
+        self.is_empty() && !self.toggle && !self.turbo && !self.adv.on && self.adv.steps.is_empty()
+    }
+
+    /// Goes over to the steps, which begin with what it did so far, or back to its actions.
+    pub fn set_advanced(&mut self, on: bool) {
+        if on && self.adv.steps.is_empty() {
+            self.adv.steps = Advanced::from_basic(self);
+        }
+        self.adv.on = on;
+    }
+
+    /// Everything it can do, the steps' and the part that isn't in use included.
+    pub fn every_action(&self) -> impl Iterator<Item = &Action> {
+        let steps = self.adv.steps.iter().flat_map(|s| if let Step::Do { actions } = s { actions.as_slice() } else { &[] });
+        self.actions.iter().chain(&self.hold_actions).chain(&self.double_actions).chain(steps)
+    }
+
+    pub fn every_action_mut(&mut self) -> impl Iterator<Item = &mut Action> {
+        let steps = self.adv.steps.iter_mut().flat_map(|s| if let Step::Do { actions } = s { actions.as_mut_slice() } else { &mut [] });
+        self.actions.iter_mut().chain(&mut self.hold_actions).chain(&mut self.double_actions).chain(steps)
+    }
+
+    /// Takes out what `gone` says, and the steps it leaves with nothing to do.
+    pub fn drop_actions(&mut self, gone: impl Fn(&Action) -> bool) {
+        for list in [&mut self.actions, &mut self.hold_actions, &mut self.double_actions] {
+            list.retain(|a| !gone(a));
+        }
+        self.adv.steps.retain_mut(|s| match s {
+            Step::Do { actions } if actions.iter().any(&gone) => {
+                actions.retain(|a| !gone(a));
+                !actions.is_empty()
+            }
+            _ => true,
+        });
     }
 }
 

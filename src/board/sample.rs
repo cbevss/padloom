@@ -122,8 +122,9 @@ pub fn sheet(stand: Stand) -> Sheet {
         done[5] = (true, Goal);
     }
     let attack = |n: usize| if n < 6 { n >= 3 } else { n % 2 == 0 };
+    let sites = ["2F Gym, 2F Bedroom", "B Church, B Arsenal Room", "2F CCTV Room, 2F Cash Room", "1F Bar, 1F Stock Room"];
     let slots = (0..9)
-        .map(|n| Slot { attack: (n < 6 || n <= played).then(|| attack(n)), won: done.get(n).map(|d| d.0), why: done.get(n).map(|d| d.1), long: done.get(n).map(|_| 118_000 + 9_000 * n as i64), now: n == played && stand != Stand::Final })
+        .map(|n| Slot { attack: (n < 6 || n <= played).then(|| attack(n)), won: done.get(n).map(|d| d.0), why: done.get(n).map(|d| d.1), long: done.get(n).map(|_| 118_000 + 9_000 * n as i64), site: done.get(n).map(|_| sites[n % 4].to_string()).unwrap_or_default(), now: n == played && stand != Stand::Final })
         .collect();
     let won = done.iter().filter(|d| d.0).count() as u32;
     let score = [won, played as u32 - won];

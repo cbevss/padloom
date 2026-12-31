@@ -210,6 +210,8 @@ fn report(l: &mut List) {
     l.number("Wait before showing", "", |c| &mut c.report.delay, [0.0, 10.0, 0.5], "s").later();
     l.head("When it goes");
     pick!(l, "Goes away", "", Hides, |c| c.report.hides);
+    l.on("Make way for the end screens of a match", "The last round's report goes when the final kill replay ends. The match card with the score and your stats then comes up with the MVP screen.", |c| &mut c.report.make_way)
+        .so(|c| c.report.at_end && c.report.after_match && c.report.hides != Hides::Never, "It doesn't come up after the last round, or only goes when you close it.");
     l.on("Also after a fixed time", "", |c| &mut c.report.timer);
     l.number("Time on screen", "", |c| &mut c.report.stay, [3.0, 90.0, 1.0], "s").so(|c| c.report.timer, "It has no fixed time.");
     l.on("Stop the time while the pointer is on it", "", |c| &mut c.report.pause_hover).so(|c| c.report.timer, "It has no fixed time.").later();

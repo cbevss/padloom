@@ -139,7 +139,7 @@ pub fn tip(v: &View, h: Hot) -> Option<Tip> {
             let over = s.regular > 0 && n >= s.regular;
             let head = if over { crate::tf!("Round {}, overtime", n + 1) } else { crate::tf!("Round {}", n + 1) };
             let sides = slot.attack.map(|a| side(a).to_string()).unwrap_or_default();
-            let t = Tip::new(head).line(tr("Won by"), slot.won.map(|w| team_name(!w as usize)).unwrap_or_default()).line(tr("How"), slot.why.map(why).unwrap_or_default()).line(tr("Your side"), sides).line(tr("Time"), slot.long.map(|l| format!("{}:{:02}", l / 60_000, l / 1000 % 60)).unwrap_or_default());
+            let t = Tip::new(head).line(tr("Won by"), slot.won.map(|w| team_name(!w as usize)).unwrap_or_default()).line(tr("How"), slot.why.map(why).unwrap_or_default()).line(tr("Your side"), sides).line(tr("Site"), slot.site.clone()).line(tr("Time"), slot.long.map(|l| format!("{}:{:02}", l / 60_000, l / 1000 % 60)).unwrap_or_default());
             let score = [s.teams[0].score, s.teams[1].score];
             let w = super::rules::way(score, s.rounds);
             let wins: Vec<&str> = (0..2).filter(|t| w.clinch(*t, (score[0] + score[1]) as usize) == Some(n) && !s.over).map(team_name).collect();

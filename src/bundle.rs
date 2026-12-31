@@ -45,9 +45,10 @@ pub fn bindings_mut(p: &mut Profile) -> Vec<&mut Binding> {
             out.push(&mut t.full_binding);
         }
         for s in &mut set.sticks {
-            out.extend([&mut s.up, &mut s.down, &mut s.left, &mut s.right]);
+            out.extend([&mut s.up, &mut s.down, &mut s.left, &mut s.right, &mut s.adv.ring]);
             out.extend(s.radial.iter_mut());
         }
+        out.extend(set.chords.iter_mut().map(|c| &mut c.binding));
         out.extend(set.keys.values_mut());
     }
     out
@@ -57,7 +58,7 @@ pub fn bindings_mut(p: &mut Profile) -> Vec<&mut Binding> {
 /// somebody else.
 pub fn programs_run(p: &Profile) -> usize {
     let mut p = p.clone();
-    bindings_mut(&mut p).into_iter().map(|b| b.actions.iter().chain(&b.hold_actions).chain(&b.double_actions).filter(|a| matches!(a, Action::Run { .. })).count()).sum()
+    bindings_mut(&mut p).into_iter().map(|b| b.every_action().filter(|a| matches!(a, Action::Run { .. })).count()).sum()
 }
 
 /// Names of library macros the profile binds, in first-use order.
@@ -65,7 +66,7 @@ pub fn used_macro_names(p: &Profile) -> Vec<String> {
     let mut p = p.clone();
     let mut names: Vec<String> = Vec::new();
     for b in bindings_mut(&mut p) {
-        for a in b.actions.iter().chain(&b.hold_actions) {
+        for a in b.every_action() {
             if let Action::MacroRef { name } = a {
                 if !names.contains(name) {
                     names.push(name.clone());
@@ -118,7 +119,7 @@ pub fn merge_macros(file: &mut PadloomFile, library: &mut Vec<MacroDef>) -> usiz
                     n += 1;
                 };
                 for b in bindings_mut(&mut file.profile) {
-                    for a in b.actions.iter_mut().chain(b.hold_actions.iter_mut()) {
+                    for a in b.every_action_mut() {
                         if let Action::MacroRef { name } = a {
                             if *name == m.name {
                                 *name = new_name.clone();

@@ -576,8 +576,8 @@ fn follow_replays() {
                     (whole, over) = (round.id.clone(), true);
                     reader.whole(&folder).into_iter().flatten().for_each(|p| crate::board::round(p, None));
                 }
-                // Before the report of the round: that waits for the card to go.
-                crate::siege::after::look();
+                // Before the report of the round: that waits for the card to go, or was up before it.
+                crate::siege::after::look(true);
             }
             let left = between(round, *ago);
             if left.is_zero() {

@@ -3,7 +3,7 @@
 // Reports sent from Padloom (/report, /api/report/ and /api/reports) are in reports.js. Signing in
 // (/signin, /api/account and /api/accounts) is in accounts.js, and what an admin may do in admin.js.
 // Claiming a Siege profile (/api/claims) is in claims.js, and who uses Padloom in a match
-// (/api/presence) in presence.js.
+// (/api/presence) in presence.js. The player lookup's own addresses (/r6/) are in lookup.js.
 //
 // /api/r6/ is Padloom's way to the stats.cc API for Rainbow Six Siege. The stats.cc key is a
 // secret kept in Cloudflare (STATS_CC_KEY): it is added to requests here and never sent to
@@ -16,6 +16,7 @@
 import { Accounts, account, comes, owner, signIn } from "./accounts.js";
 import { admin } from "./admin.js";
 import { claims } from "./claims.js";
+import { lookup } from "./lookup.js";
 import { AT_ONCE, LEAST, Players, closest, hidden, listed, manage, people, players } from "./players.js";
 import { Presence, presence } from "./presence.js";
 import { Reports, page, reports } from "./reports.js";
@@ -234,6 +235,7 @@ export default {
     const url = new URL(request.url);
     if (/^\/report(\.html|\/)?$/i.test(url.pathname)) return page(request, env, url);
     if (url.pathname === "/signin" || url.pathname === "/signin/done") return signIn(request, env, url);
+    if (url.pathname.startsWith("/r6/") && (request.method === "GET" || request.method === "HEAD")) return lookup(request, env, url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     // Says only whether the key has been set, never what it is.
     if (url.pathname === "/api/health") return json({ ok: true, key: Boolean(env.STATS_CC_KEY) });

@@ -121,10 +121,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Rainbow Six Siege rank badges
+## Rainbow Six Siege rank badges, operator icons and gun pictures
 
 The rank badges in `assets/ranks` and the reference sheets in `tools/rank-sheets` are artwork
 from Tom Clancy's Rainbow Six Siege, which belongs to Ubisoft Entertainment. They are not covered
 by Padloom's licence. The sheets credit stats.cc and Tracker Network as where the artwork was
 gathered from. Padloom is not affiliated with or endorsed by Ubisoft. The badges are cut from the
 sheets by `examples/extract_ranks.rs`; none is redrawn.
+
+The operator icons in `assets/operators`, and the smaller copies of the badges and icons in
+`site/r6/art` that `examples/site_art.rs` makes for the website, are artwork from the same game and
+belong to Ubisoft Entertainment as well.
+
+The gun pictures in `assets/guns` are the loadout pictures from the operators' pages of
+[Ubisoft's Siege site](https://www.ubisoft.com/en-us/game/rainbow-six/siege/game-info/operators),
+filled in white by `examples/gun_art.rs`. They belong to Ubisoft Entertainment too.

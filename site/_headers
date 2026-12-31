@@ -1,0 +1,3 @@
+# Siege's badges and operator icons hardly ever change, so a browser may keep them for a week.
+/r6/art/*
+  Cache-Control: public, max-age=604800
