@@ -116,6 +116,149 @@ fn a_match_is_followed_as_it_is_played() {
     assert_eq!((t.ended()[0].lines[0].kills, t.news().unwrap().plan[..3].to_vec()), (1, vec![(Some(0), Some(1)), (Some(0), Some(0)), (Some(0), None)]));
 }
 
+/// Which operator somebody has, or none.
+fn plays(t: &mut Table, key: u64, operator: &str) {
+    t.take("player_operator_changed", &json!({"playerId": key, "operatorName": {"value": operator}}));
+}
+
+fn pings(t: &mut Table, key: u64) {
+    t.take("player_ping_updated", &json!({"playerId": key, "ping": 30 + key}));
+}
+
+/// Who is gone: whether with rounds still to be played, and the round they were in.
+fn gone(t: &mut Table) -> Vec<(String, bool, Option<u32>)> {
+    t.news().unwrap().seats.into_iter().filter(|s| s.gone).map(|s| (s.name, s.quit, s.part)).collect()
+}
+
+#[test]
+fn who_loses_their_connection_is_gone_at_once_until_they_are_back() {
+    let mut t = table();
+    phase(&mut t, "planning");
+    [(1, "ASH"), (2, "THERMITE"), (4, "MUTE")].iter().for_each(|p| plays(&mut t, p.0, p.1));
+    phase(&mut t, "action");
+    // Taken back from one of them alone. Nothing is said before the next ping has come.
+    plays(&mut t, 2, "");
+    assert_eq!(gone(&mut t), []);
+    pings(&mut t, 1);
+    assert_eq!(gone(&mut t), [("Birch".to_string(), true, Some(0))]);
+    // What they played stays known, and they were in this round but not in the next.
+    let mut s = Store::default();
+    let sheet = |s: &mut Store, t: &mut Table| {
+        t.ended().into_iter().for_each(|p| assert!(s.take(p, Some(Duration::ZERO))));
+        t.take("player_side_changed", &json!({"playerId": 1, "side": "defender"}));
+        s.live(t.news().unwrap(), Duration::ZERO);
+        s.sheet().unwrap()
+    };
+    let birch = |b: &Sheet| b.teams[0].rows.iter().find(|r| r.name == "Birch").map(|r| (r.gone, r.rounds, r.played.iter().map(|p| (p.operator.clone(), p.rounds, p.now)).collect::<Vec<_>>())).unwrap();
+    assert_eq!(birch(&sheet(&mut s, &mut t)), (true, 0, vec![("THERMITE".into(), 1, false)]));
+    ends(&mut t, 0, 1, 1, &[]);
+    assert_eq!(birch(&sheet(&mut s, &mut t)), (true, 1, vec![("THERMITE".into(), 1, false)]));
+    phase(&mut t, "planning");
+    (1..5).for_each(|n| plays(&mut t, n, ""));
+    pings(&mut t, 3);
+    phase(&mut t, "action");
+    ends(&mut t, 1, 1, 1, &[]);
+    let b = sheet(&mut s, &mut t);
+    assert_eq!((birch(&b), s.rounds[1].lines.len(), b.teams[0].rows.last().unwrap().name.as_str()), ((true, 1, vec![("THERMITE".into(), 1, false)]), 3, "Birch"));
+    assert_eq!(b.teams[0].rows.iter().map(|r| r.ping).collect::<Vec<_>>(), [Some(31), None]);
+    // Back again, as their ping shows.
+    pings(&mut t, 2);
+    assert_eq!(gone(&mut t), []);
+    // Between two rounds everybody's operator is taken back, some of them after a ping.
+    (1..4).for_each(|n| plays(&mut t, n, ""));
+    pings(&mut t, 1);
+    plays(&mut t, 4, "");
+    (1..5).for_each(|n| pings(&mut t, n));
+    assert_eq!(gone(&mut t), []);
+}
+
+#[test]
+fn the_end_of_a_match_is_nobody_leaving_it() {
+    let mut t = table();
+    phase(&mut t, "planning");
+    phase(&mut t, "action");
+    // One goes in the middle of the last round, and one once that is over.
+    t.take("player_left", &json!({"playerId": 2}));
+    ends(&mut t, 0, 1, 0, &[]);
+    t.take("player_left", &json!({"playerId": 4}));
+    assert_eq!(gone(&mut t), [("Birch".to_string(), true, Some(0)), ("Pawn2".to_string(), false, None)]);
+    phase(&mut t, "invalid");
+    for n in 1..5 {
+        t.take("player_left", &json!({"playerId": n}));
+    }
+    t.take("match_ended", &json!({}));
+    let mut s = Store::default();
+    t.ended().into_iter().for_each(|p| assert!(s.take(p, Some(Duration::ZERO))));
+    s.live(t.news().unwrap(), Duration::ZERO);
+    let b = s.sheet().unwrap();
+    assert_eq!(b.teams.iter().flat_map(|t| &t.rows).filter(|r| r.gone).map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Birch"]);
+    // Left in the middle of a round by yourself, the others haven't gone.
+    let mut t = table();
+    phase(&mut t, "action");
+    phase(&mut t, "invalid");
+    for n in (1..5).rev() {
+        t.take("player_left", &json!({"playerId": n}));
+    }
+    assert!(gone(&mut t).iter().all(|g| !g.1 && g.2.is_none()));
+}
+
+#[test]
+fn replays_alone_keep_who_left() {
+    let without = |number: u32, who: &[u64]| {
+        let mut p = past("a", number, 1, [0, number + 1]);
+        p.lines.retain(|l| who.iter().all(|n| l.id != id(*n)));
+        p
+    };
+    let of = |s: &Store| s.sheet().unwrap().teams.each_ref().map(|t| t.rows.iter().map(|r| (r.name.clone(), r.gone, r.played.len())).collect::<Vec<_>>());
+    let row = |name: &str, gone: bool| (name.to_string(), gone, 1);
+    let mut s = Store::default();
+    s.take(without(0, &[]), Some(Duration::ZERO));
+    s.take(without(1, &[2, 4]), Some(Duration::ZERO));
+    // They go below the others, with what they played.
+    assert_eq!(of(&s), [vec![row("P1", false), row("P2", true)], vec![row("P3", false), row("P4", true)]]);
+    // One of them is back.
+    s.take(without(2, &[4]), Some(Duration::ZERO));
+    assert_eq!(of(&s), [vec![row("P2", false), row("P1", false)], vec![row("P3", false), row("P4", true)]]);
+    // With five others there somebody has taken their place.
+    let mut full = without(3, &[4]);
+    full.lines.extend((11..15).map(|n| Line { id: id(n), name: format!("P{n}"), team: 0, operator: "ASH".into(), ..Default::default() }));
+    s.take(full, Some(Duration::ZERO));
+    assert!(s.sheet().unwrap().teams[1].rows.iter().all(|r| !r.gone && r.name != "P4"));
+    // The log knows who was in a round when they left; its replay leaves them out.
+    let mut s = Store::default();
+    s.take(without(0, &[2]), Some(Duration::ZERO));
+    s.take(Past { live: true, score: None, ..without(0, &[]) }, Some(Duration::ZERO));
+    assert_eq!(s.rounds[0].lines.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["P1", "P3", "P4", "P2"]);
+}
+
+#[test]
+fn reverse_friendly_fire_stays_until_a_replay_says_otherwise() {
+    // Who has it after a round: 1 on this PC, 3 on the other team.
+    let with = |number: u32, who: &[u64]| {
+        let mut p = past("a", number, 1, [0, number + 1]);
+        p.lines.iter_mut().for_each(|l| l.reversed = Some(who.iter().any(|n| l.id == id(*n))));
+        p
+    };
+    let of = |s: &Store| {
+        let mut all: Vec<String> = s.sheet().unwrap().teams.iter().flat_map(|t| t.rows.iter().filter(|r| r.reversed).map(|r| r.name.clone())).collect();
+        all.sort();
+        all
+    };
+    let mut s = Store::default();
+    s.take(with(0, &[]), Some(Duration::ZERO));
+    assert!(of(&s).is_empty());
+    s.take(with(1, &[1, 3]), Some(Duration::ZERO));
+    assert_eq!(of(&s), ["P1", "P3"]);
+    // The log is there first and says nothing of it, before its replay and after.
+    let log = || Past { live: true, score: None, ..past("a", 2, 1, [0, 0]) };
+    s.take(log(), Some(Duration::ZERO));
+    assert_eq!(of(&s), ["P1", "P3"]);
+    s.take(with(2, &[3]), Some(Duration::ZERO));
+    assert_eq!(of(&s), ["P3"]);
+    s.take(log(), Some(Duration::ZERO));
+    assert_eq!(of(&s), ["P3"]);
+}
+
 fn ban(attacker: bool, operator: &str) -> Ban {
     Ban { attacker, operator: operator.into(), by: None }
 }

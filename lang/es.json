@@ -2589,6 +2589,8 @@
 "Puesto {}",
 "El número que tienen sus señales y marcas en el juego.",
 "Usa Padloom ahora mismo",
+"Fuego amigo inverso",
+"El daño que hace a su propio equipo se vuelve contra él. Según la última ronda terminada.",
 "Por ganar",
 "Ronda {}, prórroga",
 "Ganada por",

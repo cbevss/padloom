@@ -63,6 +63,9 @@ pub struct Line {
     pub fell: bool,
     /// Won the round from being the last one of their team.
     pub clutch: bool,
+    /// Reverse friendly fire: what they do to their own team comes back to them. How it stood as
+    /// the round ended, by its replay; nothing else says.
+    pub reversed: Option<bool>,
 }
 
 impl Past {
@@ -160,7 +163,12 @@ pub struct Seat {
     /// The number on their ping marker, from 1; 0 for none.
     pub mark: u32,
     pub dead: bool,
+    /// They left, or lost their connection and aren't back.
     pub gone: bool,
+    /// They were gone with rounds still to be played, and not only at the match's end.
+    pub quit: bool,
+    /// The round they were playing as they went.
+    pub part: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -254,6 +262,8 @@ pub struct Row {
     pub opened: u32,
     pub fell: u32,
     pub clutches: u32,
+    /// They have reverse friendly fire, by the last round there is word of it from.
+    pub reversed: bool,
     /// Those who came together have the same number: by the word of the game and of the log, and
     /// where neither says by who keeps playing together.
     pub squad: Option<usize>,
@@ -581,6 +591,10 @@ fn joined(mut replay: Past, live: &Past) -> Past {
             (l.dealt, l.taken, l.hits, l.heads, l.headshots, l.trades, l.duel) = (same.dealt, same.taken, same.hits, same.heads, same.headshots, same.trades, same.duel);
         }
     }
+    // Who left in the middle of it isn't in the replay at all.
+    let left = live.lines.iter().filter(|l| !l.id.is_empty() && !l.operator.is_empty() && !replay.lines.iter().any(|o| o.id == l.id));
+    let left: Vec<Line> = left.cloned().collect();
+    replay.lines.extend(left);
     // How it was won and how long it took is only in the log; who made a ban too.
     (replay.why, replay.long) = (live.why.or(replay.why), live.long.or(replay.long));
     for b in &mut replay.bans {
@@ -700,9 +714,11 @@ impl Store {
         let mut teams = [team, 1 - team.min(1)].map(|t| Team { score: points[t.min(1)], ..Default::default() });
         for (side, t) in teams.iter_mut().zip([team, 1 - team.min(1)]) {
             side.rows = self.rows(now, t, current);
-            // With the match everybody goes: only who missed its last round had left it.
+            // With the match everybody goes: only who missed its last round had left it, or who went
+            // in the middle of that.
             if over {
-                side.rows.iter_mut().for_each(|r| (r.dead, r.gone) = (false, r.gone && last.is_some_and(|l| l.lines.iter().all(|o| o.id != r.id))));
+                let quit = |r: &Row| now.is_some_and(|n| n.seats.iter().any(|s| s.quit && s.is(r)));
+                side.rows.iter_mut().for_each(|r| (r.dead, r.gone) = (false, r.gone && (quit(r) || last.is_some_and(|l| l.lines.iter().all(|o| o.id != r.id)))));
             }
         }
         Some(Sheet {
@@ -735,7 +751,18 @@ impl Store {
                 .filter(|s| s.team == team)
                 .map(|s| Row { id: s.id.clone(), name: s.name.clone(), hidden: s.hidden, party: s.party, came: s.came, you: s.you, operator: s.operator.clone(), dead: s.dead, gone: s.gone, mark: s.mark, ping: s.ping, sums: s.sums, ..Default::default() })
                 .collect(),
-            None => self.rounds.last().map_or(Vec::new(), |r| r.lines.iter().filter(|l| l.team == team).map(|l| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, came: l.came, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() }).collect()),
+            None => {
+                let row = |l: &Line| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, came: l.came, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() };
+                let last = self.rounds.last().map_or(&[][..], |r| &r.lines);
+                let mut rows: Vec<Row> = last.iter().filter(|l| l.team == team).map(row).collect();
+                // Who isn't in the last round any more has left, unless somebody took their place.
+                for l in self.rounds.iter().rev().skip(1).flat_map(|r| &r.lines).filter(|l| l.team == team) {
+                    if rows.len() < 5 && !last.iter().any(|o| same(l, o)) && !rows.iter().any(|r| (&r.id, &r.name) == (&l.id, &l.name) || !l.id.is_empty() && r.id == l.id) {
+                        rows.push(Row { gone: true, ..row(l) });
+                    }
+                }
+                rows
+            }
         };
         // Someone who left for good has made room for someone else.
         while rows.len() > 5 && rows.iter().any(|r| r.gone) {
@@ -762,19 +789,34 @@ impl Store {
                 row.opened += l.opened as u32;
                 row.fell += l.fell as u32;
                 row.clutches += l.clutch as u32;
+                row.reversed = l.reversed.unwrap_or(row.reversed);
             }
         }
         // The round being played counts for whoever's operator the game has shown.
         if let Some(n) = now.filter(|n| n.stage == Stage::Playing && self.rounds.iter().all(|r| r.number != current)) {
             let attack = n.plan.get(current as usize).and_then(|p| p.0);
-            for row in rows.iter_mut().filter(|r| !r.gone) {
-                let operator = row.operator.clone();
-                play(&mut row.played, &operator, attack.map(|a| a == team), true);
+            for s in n.seats.iter().filter(|s| !s.gone || s.part == Some(current)) {
+                if let Some(row) = rows.iter_mut().find(|r| s.is(r)) {
+                    play(&mut row.played, &s.operator, attack.map(|a| a == team), !s.gone);
+                }
             }
         }
         rows.sort_by_key(|r| (r.gone, std::cmp::Reverse(r.sums[0])));
         rows
     }
+}
+
+impl Seat {
+    /// Whether a row is theirs.
+    fn is(&self, r: &Row) -> bool {
+        (&self.id, &self.name) == (&r.id, &r.name)
+    }
+}
+
+/// Whether two rounds' lines are of the same person: somebody without a profile to go by is told
+/// by their name.
+fn same(a: &Line, b: &Line) -> bool {
+    if a.id.is_empty() { b.id.is_empty() && !a.name.is_empty() && a.name == b.name } else { a.id == b.id }
 }
 
 /// Counts a round with an operator. One nobody saw counts for nothing.
@@ -802,7 +844,7 @@ pub fn list(folder: &std::path::Path) {
         let bans = |side: bool| p.bans.iter().filter(|b| b.attacker == side).map(|b| b.operator.replace(' ', "_")).collect::<Vec<_>>().join("+");
         println!("round {} {} won {:?} attack {:?} bans {}|{} rounds {:?}", p.id, p.number, p.won, p.attack, bans(true), bans(false), p.rounds);
         for l in &p.lines {
-            println!("line {} {} {} {} {:?} {} {} {} {} {} {}", p.id, p.number, l.id, l.operator.replace(' ', "_"), l.sums, l.kills, l.dealt, l.died, l.opened, l.fell, l.clutch);
+            println!("line {} {} {} {} {:?} {} {} {} {} {} {} {:?}", p.id, p.number, l.id, l.operator.replace(' ', "_"), l.sums, l.kills, l.dealt, l.died, l.opened, l.fell, l.clutch, l.reversed);
         }
     }
 }

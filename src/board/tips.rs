@@ -125,6 +125,7 @@ pub fn tip(v: &View, h: Hot) -> Option<Tip> {
         }
         Hot::Slot(k) => Tip::new(crate::tf!("Slot {}", who(k)?.1.mark)).note(tr("The number their pings and markers have in the game.")),
         Hot::Sign(_) => return v.cfg.presence.tips.then(|| Tip::new(tr("Currently using Padloom"))),
+        Hot::Reversed(_) => Tip::new(tr("Reverse friendly fire")).note(tr("What they do to their own team comes back to them. As the last finished round left it.")),
         Hot::Side(t) => {
             let w = super::rules::way([s.teams[t].score, s.teams[1 - t].score], s.rounds);
             let need = w.need[0].filter(|n| *n > 0 && !s.over).map(|n| if n == 1 { tr("1 round").to_string() } else { crate::tf!("{} rounds", n) }).unwrap_or_default();

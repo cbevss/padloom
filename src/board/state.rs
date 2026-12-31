@@ -382,7 +382,7 @@ impl State {
                 self.hover.click(&own, k, now);
             }
             Hot::Met(k) if page::leads(cfg, self.within) => self.go(cfg, k, About::Encounters),
-            Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Cell(k, ..) if cfg.board.details => {
+            Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Reversed(k) | Hot::Cell(k, ..) if cfg.board.details => {
                 self.hover.close();
                 if page::leads(cfg, self.within) {
                     self.go(cfg, k, About::Profile);
@@ -761,7 +761,7 @@ impl State {
         match self.over.map(|o| o.1) {
             None | Some(Hot::Panel | Hot::Move | Hot::Card | Hot::Side(_) | Hot::Standing | Hot::Gold | Hot::Average(_) | Hot::Ban(..) | Hot::Season(_) | Hot::Liked(..) | Hot::Played(_) | Hot::Each(_)) => false,
             Some(Hot::Head(_)) => cfg.board.sorting,
-            Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Cell(k, ..)) if page::leads(cfg, self.within) => {
+            Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Reversed(k) | Hot::Cell(k, ..)) if page::leads(cfg, self.within) => {
                 cfg.board.details && self.view_row(k).is_some_and(|(team, r)| known::opens(cfg, r, team))
             }
             Some(Hot::Round(n)) => cfg.board.review && self.sheet.as_ref().is_some_and(|s| crate::fights::has_round(&s.id, n as u32)),
@@ -1045,6 +1045,77 @@ mod tests {
         with(|s| *s = Default::default());
         play("ready", 1, |n| n);
         assert!(!comes(&mut t));
+    }
+
+    #[test]
+    fn who_left_has_the_games_sign_for_it_and_still_their_operators() {
+        let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Try::new("left", |_| {});
+        // How much colour there is at somebody's picture, and how light the lightest of it is.
+        let seen = |t: &Try, k: u64| {
+            let m = t.state.main.as_ref().unwrap();
+            let [l, top, r, b] = m.place(|h| *h == Hot::Face(k)).unwrap();
+            let dots = (top..b).flat_map(|y| (l..r).map(move |x| (x, y))).map(|(x, y)| &m.dots[((y * m.w + x) * 4) as usize..][..3]);
+            let far = |d: &[u8]| d.iter().max().unwrap() - d.iter().min().unwrap();
+            dots.fold((0, 0), |a, d| (a.0.max(far(d)), a.1.max(d[1])))
+        };
+        let k = t.key(0, 1);
+        assert_eq!(t.names(0)[1], "Birch");
+        assert!(seen(&t, k).0 > 90);
+        // The next round is played without them.
+        with(|s| {
+            let mut next = s.rounds[2].clone();
+            (next.number, next.score) = (3, Some([4, 0]));
+            next.lines.retain(|l| l.name != "Birch");
+            s.take(next, Some(Duration::ZERO));
+        });
+        t.look(16, false);
+        assert_eq!((t.names(0).last().unwrap().as_str(), t.key(0, 4) == k), ("Birch", true));
+        let (colour, light) = seen(&t, k);
+        assert!(colour < 30 && light > 110, "{colour} {light}");
+        // Whatever stands there otherwise.
+        t.set(|c| c.board.ops = false);
+        t.look(16, false);
+        assert_eq!(seen(&t, k), (colour, light));
+        // Pointed at, it opens what they played.
+        t.to(move |h| *h == Hot::Face(k)).look(16, false);
+        t.look(200, false);
+        assert_eq!(t.state.hover.open().map(|o| o.what), Some(k));
+        let r = t.state.sheet().unwrap().teams[0].rows[4].clone();
+        assert!(t.state.pop.is_some() && r.gone && r.played.iter().map(|p| p.rounds).sum::<u32>() == 3);
+    }
+
+    #[test]
+    fn reverse_friendly_fire_has_the_games_sign_after_the_name() {
+        let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Try::new("reversed", |_| {});
+        let has = |t: &Try, k: u64| t.state.main.as_ref().unwrap().place(|h| *h == Hot::Reversed(k));
+        let (a, b, c) = (t.key(0, 1), t.key(1, 0), t.key(0, 2));
+        assert!([a, b, c].iter().all(|k| has(&t, *k).is_none()));
+        // On either team, once a round has ended with it.
+        with(|s| {
+            let mut next = s.rounds[2].clone();
+            (next.number, next.score) = (3, Some([4, 0]));
+            next.lines.iter_mut().for_each(|l| l.reversed = Some(["Birch", "Rook1"].contains(&l.name.as_str())));
+            // A name that would fill the column by itself.
+            next.lines.iter_mut().filter(|l| l.name == "Rook1").for_each(|l| l.name = "W".repeat(40));
+            s.take(next, Some(Duration::ZERO));
+        });
+        t.look(16, false);
+        assert!(has(&t, a).is_some() && has(&t, b).is_some() && has(&t, c).is_none());
+        let m = t.state.main.as_ref().unwrap();
+        for k in [a, b] {
+            let ([l, top, r, low], name) = (has(&t, k).unwrap(), m.place(|h| *h == Hot::Name(k)).unwrap());
+            assert!(l >= name[2] - 2 && top >= 0 && low > top, "{name:?}");
+            assert!(m.hots.iter().all(|h| !matches!(h.1, Hot::Cell(o, ..) if o == k) || h.0[0] >= r), "it stays in its column");
+            // In red.
+            let red = (top..low).flat_map(|y| (l..r).map(move |x| (x, y))).map(|(x, y)| &m.dots[((y * m.w + x) * 4) as usize..][..3]).map(|d| d[2] as i32 - d[1] as i32).max();
+            assert!(red > Some(110), "{red:?}");
+        }
+        // Pointed at, it says what it is.
+        t.to(move |h| *h == Hot::Reversed(a)).look(16, false);
+        t.look(900, false);
+        assert!(t.state.tip.is_some() && t.state.over.map(|o| o.1) == Some(Hot::Reversed(a)));
     }
 
     #[test]

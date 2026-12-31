@@ -118,6 +118,10 @@ pub(crate) struct Seat {
     pub(crate) row: Option<u32>,
     /// Where the round has them dying last.
     pub(crate) died: Option<usize>,
+    /// What the round knows them by where it says whether they have the penalty, and what it
+    /// said of that last.
+    switch: Option<[u8; 8]>,
+    reversed: Option<bool>,
     /// Kills, deaths, assists and score as the round began, and as it ended.
     before: [Option<u32>; 4],
     after: [u32; 4],
@@ -140,6 +144,10 @@ const POINTS: [u8; 4] = [0xEC, 0xDA, 0x4F, 0x80];
 /// A name coming into the round, and the profile it belongs to.
 const NAME: [u8; 5] = [0x22, 0x07, 0x94, 0x9B, 0xDC];
 const PROFILE: [u8; 5] = [0x8A, 0x50, 0x9B, 0xD0, 0x24];
+/// Whether what a player does to their own team comes back to them: 1 or 0. It is set up right
+/// after their name, and said again whenever it changes. A round begins with how the one before
+/// left it.
+const PENALTY: [u8; 5] = [0x4A, 0xCD, 0x2D, 0x46, 1];
 /// A line of the list of kills, and the things it says.
 const LINE: [u8; 9] = [0x59, 0x34, 0xE5, 0x8B, 0x04, 0, 0, 0, 0];
 const KILLER: [u8; 4] = [0xD9, 0x13, 0x3C, 0xBA];
@@ -205,6 +213,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     let body = unpack(b);
     seat_all(&body, &mut seats);
     let rises = follow_rows(&body, &mut seats);
+    follow_penalties(&body, &mut seats);
     let kills = kill_list(&body, &seats, &rises);
 
     let playing = fact("recordingprofileid").unwrap_or("");
@@ -351,6 +360,7 @@ fn lines(seats: &[Seat], kills: &[Kill], damage: &Report, me: usize, won: Option
                 opened: first.is_some_and(|k| k.credit == Some(i)),
                 fell: first.is_some_and(|k| k.of == Some(i)),
                 clutch: won == Some(s.team) && left_alone(seats, kills, i) > 0,
+                reversed: s.reversed,
                 ..Default::default()
             }
         })
@@ -389,6 +399,26 @@ fn seat_all(b: &[u8], seats: &mut [Seat]) {
         if let Some(k) = memchr::memmem::rfind(&b[from..i], &kills).map(|k| k + from).filter(|&k| k >= 9 && b[k - 9] == 0x23) {
             seat.shown = String::from_utf8_lossy(name).into_owned();
             seat.row = u32_at(b, k - 8);
+            // Only up to the next name: what comes after that is somebody else's.
+            let near = &b[..b.len().min(i + 400)];
+            let near = &near[..find(near, &NAME, at).unwrap_or(near.len())];
+            seat.switch = memchr::memmem::find_iter(&near[i..], &PENALTY).find_map(|p| said_of(b, i + p));
+        }
+    }
+}
+
+/// Whom something is said of that is the first thing said of them.
+fn said_of(b: &[u8], at: usize) -> Option<[u8; 8]> {
+    let from = at.checked_sub(9)?;
+    if b[from] == 0x23 { b[from + 1..at].try_into().ok() } else { None }
+}
+
+/// Who has the penalty for hurting their own team as the round ends.
+fn follow_penalties(b: &[u8], seats: &mut [Seat]) {
+    for at in memchr::memmem::find_iter(b, &PENALTY) {
+        let (Some(who), Some(&on @ (0 | 1))) = (said_of(b, at), b.get(at + PENALTY.len())) else { continue };
+        if let Some(seat) = seats.iter_mut().find(|s| s.switch == Some(who)) {
+            seat.reversed = Some(on == 1);
         }
     }
 }
@@ -975,7 +1005,13 @@ mod tests {
                 let shown = if i == 0 { "YOU" } else { name };
                 made.body.push(shown.len() as u8);
                 made.body.extend(shown.as_bytes());
-                made.body.extend([9; 300]);
+                // Who came in late has another number there, and one is said to have none, with
+                // the next player's not far off.
+                if i != 2 {
+                    made.body.extend([9; 120]);
+                    made.penalty(i, 0);
+                    made.body.extend([9; 160]);
+                }
                 made.body.extend(PROFILE);
                 made.body.extend(id.as_bytes());
             }
@@ -1038,6 +1074,15 @@ mod tests {
                 self.body.extend(v.to_le_bytes());
             }
             self.body.push(0);
+        }
+
+        /// Whether what a player does to their own team comes back to them.
+        fn penalty(&mut self, who: usize, on: u8) {
+            self.body.push(0x23);
+            self.body.extend([Self::id(who, 4), 0xF000_7777][(who == 1) as usize].to_le_bytes());
+            self.body.extend([0; 4]);
+            self.body.extend(PENALTY);
+            self.body.extend([on, 0x22, 0x15, 0x44, 0x67, 0x1F, 1, 1]);
         }
 
         /// A line in the list of kills, a moment after the scoreboard has it, and written twice
@@ -1137,6 +1182,26 @@ mod tests {
         assert_eq!(read(&file, &who("New name", "0000000d-0000-4000-8000-00000000000d")), Some(pawn));
         // Somebody who wasn't in the match: then it is whoever played on this PC.
         assert_eq!(read(&file, &who("Nobody", "")), Some(r));
+    }
+
+    #[test]
+    fn who_has_reverse_friendly_fire_is_as_the_round_left_it() {
+        let of = |r: &Made| read(&r.file(), &who("Nordwind", "")).unwrap().past.lines.iter().map(|l| l.reversed).collect::<Vec<_>>();
+        // Nothing is said of one of them, which isn't the same as not having it.
+        let mut r = a_round();
+        assert_eq!(of(&r), [Some(false), Some(false), None, Some(false)]);
+        r.penalty(1, 1);
+        r.penalty(3, 1);
+        assert_eq!(of(&r), [Some(false), Some(true), None, Some(true)]);
+        // Forgiven for it before the round is over; a value that isn't one changes nothing.
+        r.penalty(3, 0);
+        r.penalty(1, 7);
+        assert_eq!(of(&r), [Some(false), Some(true), None, Some(false)]);
+        // The same bytes that aren't said of anybody.
+        r.body.extend([0; 9]);
+        r.body.extend(PENALTY);
+        r.body.push(1);
+        assert_eq!(of(&r), [Some(false), Some(true), None, Some(false)]);
     }
 
     #[test]

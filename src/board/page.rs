@@ -42,6 +42,8 @@ pub enum Hot {
     Party(u64),
     Slot(u64),
     Sign(u64),
+    /// That what they do to their own team comes back to them.
+    Reversed(u64),
     /// A figure, and which of the two where there are two in one column.
     Cell(u64, Col, u8),
     Side(usize),
@@ -216,6 +218,8 @@ const HEAD: f32 = 40.0;
 const STRIP: f32 = 94.0;
 const FOOT: f32 = 39.0;
 const PLAYERS: usize = 5;
+/// The room the sign for reverse friendly fire takes after a name, by the size of its letters.
+pub const REVERSED: f32 = 1.75;
 /// On a page: how far the rows move together, how small the words get before they do, and how
 /// large they get.
 const TIGHT: f32 = 0.7;
@@ -343,13 +347,20 @@ impl<'a, 'v> Hand<'a, 'v> {
         true
     }
 
-    /// A player's operator, or their picture where that isn't known, or nobody's.
+    /// A player's operator, or their picture where that isn't known, or nobody's. Who has left has
+    /// the game's own sign for that instead.
     pub fn face(&mut self, r: &Row, x: f32, y: f32, side: f32) {
         let b = &self.v.cfg.board;
         let side = side * self.v.pal.icons;
+        if r.gone {
+            let was = std::mem::replace(&mut self.c.shows, 1.0);
+            kit::unplugged(&mut self.c, x, y, side, self.t.muted);
+            self.c.shows = was;
+            return;
+        }
         let at = [x - side / 2.0, y - side / 2.0];
         let was = self.c.shows;
-        let dead = r.dead && !r.gone && b.fallen;
+        let dead = r.dead && b.fallen;
         if dead {
             self.c.shows = was * 0.6;
         }
@@ -582,7 +593,7 @@ impl Hand<'_, '_> {
         let (key, y, high) = (r.key(), at[1], at[3]);
         let middle = y + (high - 1.0) / 2.0;
         let party = r.squad.filter(|_| cfg.board.party && !v.kept(|h| h.party)).map(|n| v.pal.party[n % 4]);
-        let pointed = matches!(v.over, Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Cell(k, ..)) if k == key);
+        let pointed = matches!(v.over, Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Reversed(k) | Hot::Cell(k, ..)) if k == key);
         let mut ground = if r.you && cfg.board.you_lit { v.pal.you } else { self.t.row };
         let yours = team == 0 && s.teams[0].rows.iter().any(|o| o.you && o.squad == r.squad);
         if let Some(p) = party.filter(|_| cfg.board.party_lit && yours) {
@@ -659,6 +670,13 @@ impl Hand<'_, '_> {
         self.c.shows = 1.0;
     }
 
+    /// The game's sign for reverse friendly fire, after a name in letters of size `text`.
+    pub fn reversed(&mut self, key: u64, text: f32, [end, y]: [f32; 2]) {
+        let (left, wide) = (end + 0.45 * text, 1.15 * text);
+        kit::reversed(&mut self.c, left + wide / 2.0, y - 0.03 * text, wide, kit::FALLEN);
+        self.hot([left - 3.0, y - 0.6 * text, wide + 6.0, 1.2 * text], Hot::Reversed(key));
+    }
+
     /// The name with what stands beside and under it, up to where the next column begins.
     #[allow(clippy::too_many_arguments)]
     fn name(&mut self, s: &Sheet, r: &Row, team: usize, key: u64, y: f32, high: f32, right: f32) {
@@ -682,12 +700,16 @@ impl Hand<'_, '_> {
         let how = if r.dead && !r.gone && cfg.board.fallen { Set { colour: kit::FALLEN, ..how } } else { how };
         let middle = y + (high - 1.0) / 2.0 - if under.is_empty() { 0.0 } else { 8.0 * (high / 50.0).min(1.0) };
         let name = v.name(r, team);
-        let extra = if signed { sign::wide(&cfg.presence, how.size) } else { 0.0 };
+        let rings = if signed { sign::wide(&cfg.presence, how.size) } else { 0.0 };
+        let extra = rings + if r.reversed { REVERSED * how.size } else { 0.0 };
         let wide = self.say(how, &name, x, middle, At::Left, room - extra);
         self.hot([x - 2.0, y + 2.0, wide + 4.0, if under.is_empty() { high - 4.0 } else { high * 0.52 }], Hot::Name(key));
         if signed {
             let [l, t, w, h] = sign::draw(&mut self.c, &cfg.presence, how.size, [x + wide, middle]);
             self.hot([l - 2.0, t - 3.0, w + 4.0, h + 6.0], Hot::Sign(key));
+        }
+        if r.reversed {
+            self.reversed(key, how.size, [x + wide + rings, middle]);
         }
         if !under.is_empty() {
             let y = middle + 17.0 * (high / 50.0).min(1.0);

@@ -313,6 +313,23 @@ pub fn cross_out(c: &mut Ink, x: f32, y: f32, side: f32) {
     }
 }
 
+/// The plug the game marks somebody with who has no connection to the match, around a middle.
+pub fn unplugged(c: &mut Ink, x: f32, y: f32, side: f32, colour: Colour) {
+    let zoom = side / 24.0;
+    let mut line = |points: &[[f32; 2]]| c.stroke(&points.iter().map(|p| [x + p[0] * zoom, y + p[1] * zoom]).collect::<Vec<_>>(), 1.9 * zoom, colour);
+    line(&[[-3.2, -10.0], [-3.2, -5.0]]);
+    line(&[[3.2, -10.0], [3.2, -5.0]]);
+    line(&[[-6.4, -5.0], [6.4, -5.0], [6.4, 0.2], [2.6, 4.6], [-2.6, 4.6], [-6.4, 0.2], [-6.4, -5.0]]);
+    line(&[[0.0, 4.6], [0.0, 10.0]]);
+}
+
+/// The game's sign for reverse friendly fire: a triangle whose line turns back on itself and ends
+/// in an arrow. Around the middle of it, `wide` from corner to corner.
+pub fn reversed(c: &mut Ink, x: f32, y: f32, wide: f32, colour: Colour) {
+    const LINE: [[f32; 3]; 9] = [[0.0, -7.8, 0.0], [12.2, 7.8, 0.0], [-9.0, 7.8, 0.0], [-2.2, 3.6, 0.0], [-2.2, 5.1, 0.0], [6.65, 5.1, 0.0], [0.0, -3.4, 0.0], [-4.85, 2.8, 0.0], [-6.98, 1.14, 0.0]];
+    c.shape(&LINE, x, y, wide / 24.4, colour);
+}
+
 // ---- small signs ----
 
 /// A pointed bracket: down, up, to the left or to the right.

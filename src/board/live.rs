@@ -36,6 +36,29 @@ struct Guest {
     attacker: Option<bool>,
     /// Their sums when the round began.
     before: [u32; 4],
+    /// Their operator was just taken back, and which it was.
+    cleared: Option<String>,
+    /// They lost their connection, and may still be back.
+    dropped: bool,
+}
+
+impl Guest {
+    /// There is a sign of them.
+    fn here(&mut self) {
+        self.cleared = None;
+        if std::mem::take(&mut self.dropped) {
+            (self.seat.gone, self.seat.quit, self.seat.part) = (false, false, None);
+        }
+    }
+
+    /// They are out of the match.
+    fn leave(&mut self, stage: Stage, round: u32) {
+        if !self.seat.gone {
+            (self.seat.gone, self.seat.ping) = (true, None);
+            self.seat.quit = matches!(stage, Stage::Planning | Stage::Playing);
+            self.seat.part = (stage == Stage::Playing).then_some(round);
+        }
+    }
 }
 
 /// Follows the match, one thing after another.
@@ -49,6 +72,8 @@ pub struct Table {
     deaths: Vec<(u64, u64)>,
     /// A round is being played, or just was: before the first one everybody counts as dead.
     fought: bool,
+    /// The match is being closed, and everybody goes.
+    closing: bool,
     /// The rounds that ended since they were last asked for.
     ended: Vec<Past>,
     /// Who came to this match together, by their profiles, once that is known.
@@ -123,6 +148,22 @@ impl Table {
         (said != 0).then_some((said < 0) as usize)
     }
 
+    /// Who lost their connection. The log only says that they left once the game gives up on them,
+    /// which can be at the end of the match; but at once their operator is taken back, while the
+    /// others keep theirs. Between two rounds everybody's is.
+    fn drops(&mut self) {
+        let there = self.there.iter().filter(|p| !p.seat.gone).count();
+        let cleared = self.there.iter().filter(|p| !p.seat.gone && p.cleared.is_some()).count();
+        let (stage, round) = (self.now.stage, self.now.round);
+        for p in &mut self.there {
+            let Some(operator) = p.cleared.take() else { continue };
+            if !p.seat.gone && !self.closing && there - cleared > cleared {
+                p.leave(stage, round);
+                (p.dropped, p.seat.operator) = (true, operator);
+            }
+        }
+    }
+
     /// Takes in one thing the log tells of.
     pub fn take(&mut self, kind: &str, c: &Value) -> Option<()> {
         match kind {
@@ -162,18 +203,36 @@ impl Table {
                 };
                 // Somebody who left and came back has a new number.
                 self.there.retain(|p| p.key != key && (id.is_empty() || p.seat.id != id));
-                self.there.push(Guest { key, attacker: side(c), before: sums, seat: Seat { id, ..seat } });
+                self.there.push(Guest { key, attacker: side(c), before: sums, seat: Seat { id, ..seat }, ..Default::default() });
             }
-            "player_left" => self.who(c)?.seat.gone = true,
+            "player_left" => {
+                // Once the match is being closed nobody leaves it early.
+                let (stage, round) = (if self.closing { Stage::Over } else { self.now.stage }, self.now.round);
+                let p = self.who(c)?;
+                p.leave(stage, round);
+                p.dropped = false;
+            }
             "player_side_changed" => self.who(c)?.attacker = side(c),
             "player_stats_changed" => self.who(c)?.seat.sums = sums(&c["matchStats"]),
             "player_kills_changed" => self.who(c)?.seat.sums[1] = c["kills"].as_u64()? as u32,
             "player_deaths_changed" => self.who(c)?.seat.sums[2] = c["deaths"].as_u64()? as u32,
             "player_assists_changed" => self.who(c)?.seat.sums[3] = c["assists"].as_u64()? as u32,
-            "player_ping_updated" => self.who(c)?.seat.ping = Some(number(&c["ping"])).filter(|p| *p > 0),
+            "player_ping_updated" => {
+                let p = self.who(c)?;
+                p.seat.ping = Some(number(&c["ping"])).filter(|p| *p > 0);
+                if p.seat.ping.is_some() {
+                    p.here();
+                }
+                // This comes every few seconds: by now all of those whose operator goes have been told of.
+                self.drops();
+            }
             "player_life_state_changed" => self.who(c)?.seat.dead = c["lifeState"] == "dead",
             // Of the other side it is told only once the game itself has shown who they are.
-            "player_operator_changed" => self.who(c)?.seat.operator = c["operatorName"]["value"].as_str().unwrap_or("").to_string(),
+            "player_operator_changed" => {
+                let p = self.who(c)?;
+                let was = std::mem::replace(&mut p.seat.operator, c["operatorName"]["value"].as_str().unwrap_or("").to_string());
+                if p.seat.operator.is_empty() { p.cleared = p.cleared.take().or(Some(was)) } else { p.here() }
+            }
             "player_died" => {
                 self.deaths.push((c["playerId"].as_u64()?, c["instigatorPlayerId"].as_u64().unwrap_or(u64::MAX)));
                 return None;
@@ -188,6 +247,7 @@ impl Table {
                 }
             }
             "phase_changed" => {
+                self.closing = c["phase"] == "invalid";
                 let stage = match c["phase"].as_str()? {
                     "intro" | "planning" => Stage::Planning,
                     "prep" | "action" => Stage::Playing,
@@ -242,7 +302,7 @@ impl Table {
         let lines = self
             .there
             .iter()
-            .filter(|p| !p.seat.gone)
+            .filter(|p| !p.seat.gone || p.seat.part == Some(number))
             .map(|p| {
                 let played = listed.iter().find(|l| l["playerId"].as_u64() == Some(p.key));
                 let dealt = hits.iter().filter(|h| h["instigatorPlayerId"].as_u64() == Some(p.key) && h["receiverPlayerId"].as_u64().is_some_and(|of| foes(p.key, of)));

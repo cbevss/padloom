@@ -147,7 +147,13 @@ pub fn draw(v: &View, key: u64, pinned: bool, scale: f32) -> Option<Drawn<Hot>> 
         k.hot([l - 2.0, t - 3.0, w + 4.0, h + 6.0], Hot::Sign(key));
         after += sign::wide(&cfg.presence, 18.0);
     }
-    if !r.operator.is_empty() && cfg.board.ops {
+    if r.reversed {
+        k.reversed(key, 18.0, [after, 28.0]);
+        after += super::page::REVERSED * 18.0;
+    }
+    if r.gone {
+        kit::unplugged(&mut k.c, after + 25.0, 28.0, 24.0, muted);
+    } else if !r.operator.is_empty() && cfg.board.ops {
         kit::operator(&mut k.c, pal, &r.operator, after + 14.0, 17.0, 22.0);
         k.say(plain(13.5, muted), &kit::calm(&r.operator), after + 41.0, 28.0, At::Left, 130.0);
     }
