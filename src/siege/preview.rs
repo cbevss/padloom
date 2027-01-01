@@ -37,6 +37,7 @@ pub enum Pose {
     Point,
     Overtime,
     Final,
+    Alone,
     /// The application overlay: its pages.
     Home,
     Profile,
@@ -64,7 +65,7 @@ impl Pose {
         use Pose::*;
         match of {
             Which::Report => &[(Fights, "Your Fights"), (Quiet, "A quiet round"), (Empty, "A round without damage"), (Lobby, "Whole Lobby"), (Round, "Round"), (Fight, "One fight"), (Others, "Two other players"), (Body, "Pointing at a body"), (Graph, "Pointing at a hit"), (Player, "One player")],
-            Which::Board => &[(Match, "The match"), (Career, "The careers"), (History, "Operators of a player"), (Details, "Details of a player"), (Point, "Match point"), (Overtime, "Overtime"), (Final, "The match is over")],
+            Which::Board => &[(Match, "The match"), (Career, "The careers"), (History, "Operators of a player"), (Details, "Details of a player"), (Point, "Match point"), (Overtime, "Overtime"), (Final, "The match is over"), (Alone, "Free For All")],
             Which::App => &[(Home, "Home"), (Profile, "Profile"), (Boards, "Leaderboards"), (Live, "Live Match")],
         }
     }
@@ -232,6 +233,7 @@ fn made_up(pose: Pose, cfg: &Cfg, scale: f32) -> crate::board::state::State {
         Pose::Point => Stand::Point,
         Pose::Overtime => Stand::Overtime,
         Pose::Final => Stand::Final,
+        Pose::Alone => Stand::Alone,
         _ => Stand::Regular,
     };
     let open = match pose {
@@ -308,8 +310,10 @@ mod tests {
         assert_eq!(picture(Which::App, &c, 0.5).map(|p| (p.0, p.1)), Some((710, 438)));
         // The scoreboard is as large as it is over the game, and what opens over it changes it.
         let c = Cfg::default();
-        let all = [Pose::Match, Pose::Career, Pose::History, Pose::Details, Pose::Point, Pose::Overtime, Pose::Final].map(|p| board(p, &c, 0.5).unwrap());
-        assert!(all.iter().all(|(w, h, dots)| (600..660).contains(w) && *h > 350 && dots.len() == w * h * 4));
+        let all = [Pose::Match, Pose::Career, Pose::History, Pose::Details, Pose::Point, Pose::Overtime, Pose::Final, Pose::Alone].map(|p| board(p, &c, 0.5).unwrap());
+        // The one list of a free for all is not as high as two teams with their rounds between them.
+        assert!(all.iter().all(|(w, h, dots)| (600..660).contains(w) && *h > 320 && dots.len() == w * h * 4));
+        assert!(all[..7].iter().all(|a| a.1 > all[7].1));
         assert!((1..all.len()).all(|n| all[..n].iter().all(|o| o.2 != all[n].2)));
     }
 

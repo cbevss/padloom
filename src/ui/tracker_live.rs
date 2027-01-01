@@ -6,7 +6,7 @@ use super::theme::*;
 use super::tracker_look::*;
 use super::tracker_nav::Place;
 use super::tracker_page::Part;
-use crate::board::Stage;
+use crate::board::{Game, Stage};
 use crate::board::state::{State, Want, Where};
 use crate::fights::Inside;
 use crate::model::{Config, Player};
@@ -116,6 +116,14 @@ fn standing(c: &Cfg, s: &crate::board::Sheet) -> (String, bool) {
     if s.over {
         let [a, b] = [s.teams[0].score, s.teams[1].score];
         return (if !c.live.done || a == b { tr("The match is over").into() } else if a > b { tf!("Victory, {} to {}", a, b) } else { tf!("Defeat, {} to {}", a, b) }, false);
+    }
+    if s.game != Game::Rounds {
+        let words = match s.stage {
+            Some(Stage::Planning) => tr("Operators are being chosen"),
+            Some(Stage::Playing) => tr("The match is being played"),
+            _ => tr("The match is about to begin"),
+        };
+        return (words.into(), true);
     }
     match s.stage {
         Some(Stage::Planning) => (tf!("Round {}: operators are being chosen", s.round), true),
@@ -259,7 +267,8 @@ impl App {
         let r = r.shrink2(vec2(edge, 0.0));
         if c.live.status {
             let (words, going) = standing(c, s);
-            let colour = if !s.over { ink() } else if s.teams[0].score > s.teams[1].score { win() } else { loss() };
+            let [a, b] = [s.teams[0].score, s.teams[1].score];
+            let colour = if !s.over || s.game == Game::Alone { ink() } else if a > b { win() } else { loss() };
             let mut x = r.left() + 2.0;
             if going {
                 ui.painter().circle_filled(pos2(x + 4.0, r.center().y), 4.0, pal().danger);

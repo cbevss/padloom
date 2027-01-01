@@ -4004,5 +4004,22 @@
 "In the background, and again if it crashes. The body models of the damage report need it.",
 "The damage report and the scoreboard are turned off.",
 "stats.cc is running",
-"It couldn't be opened"
+"It couldn't be opened",
+"Free For All",
+"Team Deathmatch",
+"Custom Game",
+"Place in a free for all",
+"1st",
+"2nd",
+"3rd",
+"4th",
+"5th",
+"6th",
+"7th",
+"8th",
+"9th",
+"10th",
+"The most kills first. With the same kills, fewer deaths go first, then more assists.",
+"Operators are being chosen",
+"The match is being played"
 ]

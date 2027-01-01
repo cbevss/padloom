@@ -181,6 +181,8 @@ pub struct Seat {
     pub you: bool,
     /// Empty until the game says who they are.
     pub operator: String,
+    /// The operators they had so far, where there are no rounds to tell.
+    pub had: Vec<String>,
     pub sums: [u32; 4],
     pub ping: Option<u32>,
     /// The number on their ping marker, from 1; 0 for none.
@@ -205,6 +207,18 @@ pub enum Stage {
     Over,
 }
 
+/// What a match is played by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Game {
+    /// Rounds, won by one team or the other.
+    #[default]
+    Rounds,
+    /// Two teams and no rounds: whoever dies comes back, and the kills count.
+    Teams,
+    /// The same with everybody for themselves.
+    Alone,
+}
+
 /// A place for a ban: whose it is, which of the three, and what became of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Place {
@@ -222,6 +236,7 @@ pub struct Now {
     pub map: String,
     pub kind: String,
     pub mode: String,
+    pub game: Game,
     pub rounds: [u32; 2],
     /// Who attacks in each round, and who won it, as far as it is known.
     pub plan: Vec<(Option<usize>, Option<usize>)>,
@@ -270,6 +285,8 @@ pub struct Row {
     pub mark: u32,
     pub ping: Option<u32>,
     pub sums: [u32; 4],
+    /// The place they are in where everybody plays for themselves, from 1; 0 for none.
+    pub place: u32,
     /// The rounds there are to go by, and what they did in them.
     pub rounds: u32,
     pub kills: u32,
@@ -345,13 +362,15 @@ pub struct Team {
     pub counted: usize,
 }
 
-/// Everything on the board, your team first.
+/// Everything on the board, your team first. Where everybody plays for themselves all of them
+/// are in the second, you too: nobody is on your side.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Sheet {
     pub id: String,
     pub map: String,
     pub kind: String,
     pub mode: String,
+    pub game: Game,
     pub teams: [Team; 2],
     pub slots: Vec<Slot>,
     /// How many of the rounds aren't overtime, and how many are played between changes of side.
@@ -374,6 +393,26 @@ pub struct Sheet {
     pub stage: Option<Stage>,
     /// The round being played when it is followed live, or else the last one played, from 1.
     pub round: u32,
+}
+
+/// How many play in a free for all.
+pub const LOBBY: usize = 10;
+
+impl Sheet {
+    /// What the match is called, as the game's own scoreboard has it: by the playlist it is of,
+    /// or by the mode where that has a name of its own.
+    pub fn called(&self) -> &str {
+        let (kind, mode) = (self.kind.to_lowercase(), self.mode.to_lowercase());
+        match self.game {
+            Game::Alone => "Free For All",
+            Game::Teams if mode.contains("deathmatch") || kind.contains("deathmatch") => "Team Deathmatch",
+            _ if kind.contains("unranked") => "Unranked",
+            _ if kind.contains("ranked") => "Ranked",
+            _ if kind.contains("quick") => "Quick Match",
+            _ if kind.contains("custom") => "Custom Game",
+            _ => &self.kind,
+        }
+    }
 }
 
 /// The rounds seen of one match, and how it stands now.
@@ -546,7 +585,8 @@ impl Store {
             return None;
         }
         self.told = Some((t.id.clone(), t.over));
-        let place = [t.map.as_str(), crate::lang::tr(&t.kind)].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(", ");
+        let what = if t.game == Game::Rounds { &t.kind } else { t.called() };
+        let place = [t.map.as_str(), crate::lang::tr(what)].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(", ");
         if t.over {
             self.ended = Some((self.fresh.unwrap_or_else(Instant::now), t.teams.iter().flat_map(|t| &t.rows).map(|r| r.id.clone()).filter(|id| !id.is_empty()).collect()));
             // The card has said so already, and a good deal more.
@@ -666,6 +706,7 @@ impl Store {
         let pick = |live: fn(&Now) -> &String, past: fn(&Past) -> &String| now.map(live).filter(|t| !t.is_empty()).or(last.map(past)).cloned().unwrap_or_default();
         let limits = last.map(|l| l.rounds).filter(|r| r[0] > 0).or(now.map(|n| n.rounds)).unwrap_or_default();
         let regular = limits[0];
+        let game = now.map(|n| n.game).unwrap_or_default();
         let team = now
             .and_then(|n| n.seats.iter().find(|s| s.you).map(|s| s.team))
             .or_else(|| self.rounds.iter().rev().find_map(|r| r.lines.iter().find(|l| l.you).map(|l| l.team)))?;
@@ -676,7 +717,7 @@ impl Store {
         let next = last.map_or(0, |l| l.number + 1);
         let current = now.map_or(if over { next.saturating_sub(1) } else { next }, |n| n.round);
         // Overtime is always there to be seen, whether or not it comes to it.
-        let many = (limits[0] + limits[1]).max(current + 1);
+        let many = if game == Game::Rounds { (limits[0] + limits[1]).max(current + 1) } else { 0 };
         let of = |n: u32| self.rounds.iter().find(|r| r.number == n);
         let plan = |n: u32| now.and_then(|w| w.plan.get(n as usize));
         let attack_in = |n: u32| of(n).and_then(|r| r.attack).or(plan(n).and_then(|p| p.0)).or_else(|| sides(&self.rounds, limits, n));
@@ -691,6 +732,11 @@ impl Store {
             if let Some(t) = won_in(n).filter(|t| *t < 2) {
                 points[t] += 1;
             }
+        }
+
+        // Without rounds it is the kills of a team that count, also of those who are gone again.
+        if let Some(n) = now.filter(|_| game == Game::Teams) {
+            points = [0, 1].map(|t| n.seats.iter().filter(|s| s.team == t).map(|s| s.sums[1]).sum());
         }
 
         let by_rounds = [points[team.min(1)], points[1 - team.min(1)]];
@@ -736,12 +782,21 @@ impl Store {
 
         let mut teams = [team, 1 - team.min(1)].map(|t| Team { score: points[t.min(1)], ..Default::default() });
         for (side, t) in teams.iter_mut().zip([team, 1 - team.min(1)]) {
-            side.rows = self.rows(now, t, current);
+            side.rows = match game {
+                Game::Alone if t == team => Vec::new(),
+                Game::Alone => self.rows(now, None, current),
+                _ => self.rows(now, Some(t), current),
+            };
             // With the match everybody goes: only who missed its last round had left it, or who went
             // in the middle of that.
             if over {
                 let quit = |r: &Row| now.is_some_and(|n| n.seats.iter().any(|s| s.quit && s.is(r)));
                 side.rows.iter_mut().for_each(|r| (r.dead, r.gone) = (false, r.gone && (quit(r) || last.is_some_and(|l| l.lines.iter().all(|o| o.id != r.id)))));
+            }
+            if game == Game::Alone {
+                side.rows.sort_by_key(standing);
+                // The numbers of the pings are for a team, which nobody is in.
+                side.rows.iter_mut().zip(1..).for_each(|(r, n)| (r.place, r.mark) = (if r.gone { 0 } else { n }, 0));
             }
         }
         Some(Sheet {
@@ -749,6 +804,7 @@ impl Store {
             map: pick(|n| &n.map, |p| &p.map),
             kind: pick(|n| &n.kind, |p| &p.kind),
             mode: pick(|n| &n.mode, |p| &p.mode),
+            game,
             teams,
             slots,
             regular: regular as usize,
@@ -761,27 +817,30 @@ impl Store {
             over,
             result,
             stage: now.map(|n| n.stage).filter(|_| !over),
-            round: if now.is_some() && !over { current + 1 } else { next.max(1) },
+            round: match now {
+                _ if game != Game::Rounds => 0,
+                Some(_) if !over => current + 1,
+                _ => next.max(1),
+            },
         })
     }
 
-    /// A team's rows, the highest score first.
-    fn rows(&self, now: Option<&Now>, team: usize, current: u32) -> Vec<Row> {
+    /// A team's rows, the highest score first, or those of everybody.
+    fn rows(&self, now: Option<&Now>, team: Option<usize>, current: u32) -> Vec<Row> {
+        let on = |t: usize| team.is_none_or(|team| t == team);
         let mut rows: Vec<Row> = match now {
-            Some(n) => n
-                .seats
-                .iter()
-                .filter(|s| s.team == team)
+            Some(n) => seated(n.seats.iter().filter(|s| on(s.team)).collect(), if team.is_some() { 5 } else { LOBBY })
+                .into_iter()
                 .map(|s| Row { id: s.id.clone(), name: s.name.clone(), hidden: s.hidden, party: s.party, came: s.came, you: s.you, operator: s.operator.clone(), dead: s.dead, gone: s.gone, mark: s.mark, ping: s.ping, sums: s.sums, ..Default::default() })
                 .collect(),
             None => {
                 let row = |l: &Line| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, came: l.came, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() };
                 let last = self.rounds.last().map_or(&[][..], |r| &r.lines);
-                let mut rows: Vec<Row> = last.iter().filter(|l| l.team == team).map(row).collect();
+                let mut rows: Vec<Row> = last.iter().filter(|l| on(l.team)).map(row).collect();
                 // Who isn't in the last round any more has left, unless somebody took their place, or
                 // they were back before it was over: then they have only to pick somebody.
                 let back = |l: &Line| self.rounds.last().is_some_and(|r| r.back.contains(&l.id));
-                for l in self.rounds.iter().rev().skip(1).flat_map(|r| &r.lines).filter(|l| l.team == team) {
+                for l in self.rounds.iter().rev().skip(1).flat_map(|r| &r.lines).filter(|l| on(l.team)) {
                     if rows.len() < 5 && !last.iter().any(|o| same(l, o)) && !rows.iter().any(|r| (&r.id, &r.name) == (&l.id, &l.name) || !l.id.is_empty() && r.id == l.id) {
                         rows.push(if back(l) { Row { operator: String::new(), ..row(l) } } else { Row { gone: true, ..row(l) } });
                     }
@@ -789,11 +848,6 @@ impl Store {
                 rows
             }
         };
-        // Someone who left for good has made room for someone else.
-        while rows.len() > 5 && rows.iter().any(|r| r.gone) {
-            let n = rows.iter().position(|r| r.gone).unwrap_or(0);
-            rows.remove(n);
-        }
         for row in &mut rows {
             // Somebody without a profile to go by is told by their name.
             let same = |l: &&Line| if row.id.is_empty() { l.id.is_empty() && !row.name.is_empty() && l.name == row.name } else { l.id == row.id };
@@ -817,12 +871,18 @@ impl Store {
                 row.reversed = l.reversed.map_or(row.reversed, |r| if r[1] { Reversed::On } else { Reversed::Off });
             }
         }
+        // Without rounds there is only which operators they had.
+        for s in now.iter().filter(|n| n.game != Game::Rounds).flat_map(|n| &n.seats) {
+            if let Some(row) = rows.iter_mut().find(|r| s.is(r)) {
+                row.played = s.had.iter().map(|o| Played { operator: o.clone(), attack: None, rounds: 0, now: *o == s.operator && !s.gone }).collect();
+            }
+        }
         // The round being played counts for whoever's operator the game has shown.
-        if let Some(n) = now.filter(|n| n.stage == Stage::Playing && self.rounds.iter().all(|r| r.number != current)) {
+        if let Some(n) = now.filter(|n| n.game == Game::Rounds && n.stage == Stage::Playing && self.rounds.iter().all(|r| r.number != current)) {
             let attack = n.plan.get(current as usize).and_then(|p| p.0);
             for s in n.seats.iter().filter(|s| !s.gone || s.part == Some(current)) {
                 if let Some(row) = rows.iter_mut().find(|r| s.is(r)) {
-                    play(&mut row.played, &s.operator, attack.map(|a| a == team), !s.gone);
+                    play(&mut row.played, &s.operator, attack.map(|a| a == s.team), !s.gone);
                 }
             }
         }
@@ -836,6 +896,23 @@ impl Seat {
     fn is(&self, r: &Row) -> bool {
         (&self.id, &self.name) == (&r.id, &r.name)
     }
+}
+
+/// Those there is room for: someone who left for good has made way for someone else. As the match
+/// ends everybody goes, so those who went while it was played are the first to make way.
+fn seated(mut seats: Vec<&Seat>, room: usize) -> Vec<&Seat> {
+    while seats.len() > room {
+        let Some(n) = seats.iter().position(|s| s.gone && s.quit).or_else(|| seats.iter().position(|s| s.gone)) else { break };
+        seats.remove(n);
+    }
+    seats
+}
+
+/// What the players of a free for all are put in order by: the most kills first, and where those
+/// are the same who died less, then who helped more, then the score. Who has left comes last.
+fn standing(r: &Row) -> (bool, std::cmp::Reverse<u32>, u32, std::cmp::Reverse<[u32; 2]>) {
+    let [score, kills, deaths, assists] = r.sums;
+    (r.gone, std::cmp::Reverse(kills), deaths, std::cmp::Reverse([assists, score]))
 }
 
 /// Whether two rounds' lines are of the same person: somebody without a profile to go by is told

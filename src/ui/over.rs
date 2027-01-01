@@ -670,7 +670,7 @@ impl App {
 /// Dev aid: puts a made-up match on, as far along as the word says.
 pub(super) fn pose_match(word: &str) {
     use crate::board::sample::Stand;
-    if let Some((_, stand)) = [("regular", Stand::Regular), ("point", Stand::Point), ("overtime", Stand::Overtime), ("final", Stand::Final)].into_iter().find(|s| s.0 == word) {
+    if let Some((_, stand)) = [("regular", Stand::Regular), ("point", Stand::Point), ("overtime", Stand::Overtime), ("final", Stand::Final), ("alone", Stand::Alone)].into_iter().find(|s| s.0 == word) {
         crate::board::pose(stand);
     }
 }

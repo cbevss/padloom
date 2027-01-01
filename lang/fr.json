@@ -4004,5 +4004,22 @@
 "En arrière-plan, et de nouveau après un plantage. Les modèles de corps du rapport de dégâts en ont besoin.",
 "Le rapport de dégâts et le tableau des scores sont désactivés.",
 "stats.cc est en cours",
-"Impossible de l'ouvrir"
+"Impossible de l'ouvrir",
+"Chacun pour soi",
+"Match à mort par équipe",
+"Partie personnalisée",
+"Place",
+"1er",
+"2e",
+"3e",
+"4e",
+"5e",
+"6e",
+"7e",
+"8e",
+"9e",
+"10e",
+"Le plus d'éliminations d'abord. À égalité, le moins de morts passe devant, puis le plus d'assistances.",
+"Choix des opérateurs",
+"Partie en cours"
 ]

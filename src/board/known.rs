@@ -376,7 +376,7 @@ pub fn left_out(sheet: &Sheet) -> Vec<String> {
         return Vec::new();
     }
     let of = |(side, team): (usize, &super::Team)| {
-        let groups = came_as(&team.rows, side == 0);
+        let groups = came_as(&team.rows, side == 0 || sheet.game == super::Game::Alone);
         let several = groups.iter().flatten().any(|n| *n > 0 && groups.iter().filter(|g| **g == Some(*n)).count() > 1);
         let alone = move |(r, g): (&super::Row, Option<usize>)| (several && g.is_none() && r.came == Some(0) && open(r)).then(|| r.id.to_lowercase()).filter(|id| crate::avatars::is_id(id));
         team.rows.iter().zip(groups).filter_map(alone).collect::<Vec<_>>()
@@ -856,15 +856,18 @@ pub fn fill(sheet: &mut Sheet, playlist: Option<usize>) {
     let mut first = 0;
     // Whichever playlist the figures are asked of, the rank is that of the match.
     let played = playlist_of(&sheet.kind);
+    let alone = sheet.game == super::Game::Alone;
     for (side, team) in sheet.teams.iter_mut().enumerate() {
+        // Among everybody are also those who came with you.
+        let yours = side == 0 || alone;
         let ids: Vec<String> = team.rows.iter().map(|r| if open(r) { r.id.to_lowercase() } else { String::new() }).collect();
         let mates: Vec<HashMap<String, u32>> = looked(|l| ids.iter().map(|id| l.mates.get(id).cloned().unwrap_or_default()).collect());
         let often = |a: usize, b: usize| [(a, b), (b, a)].iter().filter_map(|(a, b)| mates[*a].get(&ids[*b])).max().copied().unwrap_or(0);
         kept(|k| {
             // Where it is said who came together nobody has to be guessed, however often or seldom
             // they played with each other before.
-            let guessed = || squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), side == 0, first);
-            let groups = parties(&team.rows, side == 0, first, &often).unwrap_or_else(guessed);
+            let guessed = || squads(&k.met, &sheet.id, &ids.iter().map(String::as_str).collect::<Vec<_>>(), yours, first);
+            let groups = parties(&team.rows, yours, first, &often).unwrap_or_else(guessed);
             for ((row, id), squad) in team.rows.iter_mut().zip(&ids).zip(groups) {
                 first = first.max(squad.map_or(0, |s| s + 1));
                 row.squad = squad;

@@ -7,7 +7,7 @@
 
 use super::columns::{self, Figure, Place};
 use super::rules::{self, Standing};
-use super::{Out, Row, Sheet, known};
+use super::{Game, LOBBY, Out, Row, Sheet, known};
 use crate::fights::Why;
 use crate::lang::{meant, tr};
 use crate::siege::cfg::{Cfg, Col, Hold, Native, Playlist, Reach, Rgb};
@@ -51,6 +51,8 @@ pub enum Hot {
     Standing,
     Gold,
     Average(usize),
+    /// What the places go by where everybody plays for themselves.
+    Places,
     /// Which side is out, and the place.
     Ban(usize, usize),
     Credit,
@@ -171,6 +173,15 @@ pub fn playlist(p: Playlist, kind: &str) -> &'static str {
     }
 }
 
+/// A place as it is said: "1st", "2nd", and so on. Who has left has none.
+pub fn place(n: u32) -> String {
+    const PLACES: [&str; LOBBY] = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th"];
+    match n.checked_sub(1) {
+        None => "\u{2013}".into(),
+        Some(k) => PLACES.get(k as usize).map_or_else(|| n.to_string(), |w| tr(w).to_string()),
+    }
+}
+
 /// The colours of the board's own grounds: charcoal, a little apart from one another.
 pub struct Tone {
     pub ground: Colour,
@@ -234,7 +245,7 @@ const DEFEAT: Colour = [0xFF, 0x85, 0x85];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
     pub row: f32,
-    /// The top of each team's panel, and how high they are.
+    /// The top of each team's panel, and how high they are. A free for all has the one.
     pub teams: [f32; 2],
     pub team: f32,
     pub strip: f32,
@@ -251,8 +262,11 @@ pub fn plan(v: &View) -> Plan {
     let p = planned(v);
     let Some([wide, high]) = v.room else { return p };
     let row = ((high - p.high) / (2 * PLAYERS) as f32 + p.row).max(p.row * TIGHT);
-    let (team, more) = (HEAD + row * PLAYERS as f32, (row - p.row) * PLAYERS as f32);
-    Plan { row, teams: [p.teams[0], p.teams[1] + more], team, strip: p.strip + more, foot: p.foot.map(|y| y + 2.0 * more), high: p.high + 2.0 * more, wide, body: wide - (p.wide - p.body) }
+    let more = (row - p.row) * PLAYERS as f32;
+    if alone(v) {
+        return Plan { row, team: p.team + 2.0 * more, strip: p.strip + 2.0 * more, foot: p.foot.map(|y| y + 2.0 * more), high: p.high + 2.0 * more, wide, body: wide, ..p };
+    }
+    Plan { row, teams: [p.teams[0], p.teams[1] + more], team: HEAD + row * PLAYERS as f32, strip: p.strip + more, foot: p.foot.map(|y| y + 2.0 * more), high: p.high + 2.0 * more, wide, body: wide - (p.wide - p.body) }
 }
 
 /// How large the board is drawn to fill so many dots, where one of its own measure is `unit`:
@@ -272,14 +286,25 @@ pub fn zoom(v: &View, [wide, high]: [f32; 2], unit: f32) -> f32 {
 fn planned(v: &View) -> Plan {
     let c = v.cfg;
     let row = 50.0 * if c.board.compact { 0.84 } else { 1.0 } * v.pal.rows.clamp(0.7, 1.4);
-    let team = HEAD + row * PLAYERS as f32;
-    let strip = TOP + team;
-    let below = strip + if c.rounds.on || c.board.averages || c.board.number { STRIP } else { 6.0 };
-    let end = below + team;
     // Where the bottom line is turned off, the one that says whose the ranks are still stands.
     let foot = if c.board.footer { FOOT } else if owes(v) { 24.0 } else { 0.0 };
+    if alone(v) {
+        let team = HEAD + row * LOBBY as f32;
+        let end = TOP + team;
+        return Plan { row, teams: [TOP; 2], team, strip: end, foot: (foot > 0.0).then_some(end), high: end + foot, wide: WIDE, body: WIDE };
+    }
+    let rounds = v.sheet.is_none_or(|s| s.game == Game::Rounds);
+    let team = HEAD + row * PLAYERS as f32;
+    let strip = TOP + team;
+    let below = strip + if rounds && (c.rounds.on || c.board.averages || c.board.number) { STRIP } else { 6.0 };
+    let end = below + team;
     let bans = v.sheet.is_some_and(|s| s.bans.is_some()) && c.board.bans;
     Plan { row, teams: [TOP, below], team, strip, foot: (foot > 0.0).then_some(end), high: end + foot, wide: WIDE + if bans { OUT } else { 0.0 }, body: WIDE }
+}
+
+/// Whether it is a list of everybody, and not of two teams.
+fn alone(v: &View) -> bool {
+    v.sheet.is_some_and(|s| s.game == Game::Alone)
 }
 
 /// Whether anything on the board is stats.cc's, which is then said.
@@ -407,10 +432,14 @@ pub fn draw(v: &View, scale: f32) -> Drawn<Hot> {
     lay(&mut k.c, main, k.t.ground, solid);
     k.hot(main, Hot::Panel);
     k.bar(sheet, solid);
-    for team in 0..2 {
-        k.team(sheet, team, &p, solid);
+    if alone(v) {
+        k.list(sheet, &p, solid);
+    } else {
+        for team in 0..2 {
+            k.team(sheet, team, &p, solid);
+        }
+        k.strip(sheet, &p, solid);
     }
-    k.strip(sheet, &p, solid);
     if let Some(y) = p.foot {
         k.foot(sheet, y, p.high - y, solid);
     }
@@ -475,13 +504,19 @@ impl Hand<'_, '_> {
         self.say(set(Face::Strong, 14.0, text), playlist(v.playlist, &s.kind), at[0] + 13.0, 25.5, At::Left, 138.0);
         kit::bracket(&mut self.c, at[0] + 160.0, 26.0, if v.list { Way::Up } else { Way::Down }, muted);
         self.hot(at, Hot::Menu);
-        // The match at the right: what is played, and where.
-        let mut r = self.wide - 16.0;
-        if cfg.board.map && !s.map.is_empty() {
-            r -= self.say(set(Face::Strong, 16.0, text), &up(&s.map), r, 26.0, At::Right, 230.0) + 18.0;
+        // The match in the corner at the right: what is played, as the game's own scoreboard has
+        // it, and where. All of it is on one line and of one size, smaller only where the line
+        // would be too long otherwise.
+        let what = if s.game == Game::Rounds { s.mode.as_str() } else { "" };
+        let mode = [(cfg.board.kind, s.called()), (cfg.board.mode, what)].into_iter().filter(|(on, w)| *on && !w.is_empty()).map(|(_, w)| up(tr(w))).collect::<Vec<_>>().join("   /   ");
+        let map = if cfg.board.map { up(&s.map) } else { String::new() };
+        let (mut r, room) = (self.wide - 16.0, self.wide - at[0] - at[2] - 36.0);
+        let gap = if map.is_empty() || mode.is_empty() { 0.0 } else { 18.0 };
+        let long = [&map, &mode].map(|w| self.c.wide(set(Face::Strong, 16.0, text), w)).iter().sum::<f32>();
+        let size = 16.0 * ((room - gap) / long.max(1.0)).min(1.0);
+        for (word, colour) in [(map, text), (mode, muted)].into_iter().filter(|w| !w.0.is_empty()) {
+            r -= self.say(set(Face::Strong, size, colour), &word, r, 26.0, At::Right, room) + gap;
         }
-        let mode = [(cfg.board.kind, &s.kind), (cfg.board.mode, &s.mode)].into_iter().filter(|(on, w)| *on && !w.is_empty()).map(|(_, w)| up(tr(w))).collect::<Vec<_>>().join("   /   ");
-        self.say(set(Face::Strong, 13.5, muted), &mode, r, 26.0, At::Right, r - at[0] - at[2] - 20.0);
     }
 
     fn menu(&mut self) {
@@ -528,7 +563,10 @@ impl Hand<'_, '_> {
             self.say(set(Face::Strong, 13.0, mix(deep, [255; 3], 0.82)), word, RAIL / 2.0, top + 28.0, At::Middle, 84.0);
         }
         if cfg.board.scores {
-            self.c.words(set(Face::Strong, 88.0, [0xF3, 0xF4, 0xF7]), &t.score.to_string(), RAIL / 2.0, line(top + p.team / 2.0 - 2.0, 88.0) + 1.0, At::Middle, 96.0);
+            // As large as there is room for: kills get into two and three figures.
+            let (word, full) = (t.score.to_string(), set(Face::Strong, 88.0, [0xF3, 0xF4, 0xF7]));
+            let size = 88.0 * (76.0 / self.c.wide(full, &word).max(1.0)).min(1.0);
+            self.c.words(set(Face::Strong, size, [0xF3, 0xF4, 0xF7]), &word, RAIL / 2.0, line(top + p.team / 2.0 - 2.0, size) + 1.0, At::Middle, 96.0);
         }
         if cfg.board.away {
             let w = rules::way([t.score, s.teams[1 - team].score], s.rounds);
@@ -547,10 +585,47 @@ impl Hand<'_, '_> {
         if cfg.board.leading && ahead {
             self.c.rect([RAIL - 3.0, top, 3.0, p.team], 0.0, v.pal.accent);
         }
-        // ---- the headings ----
-        let places = columns::places(cfg, v.career, self.wide - RAIL, v.room.is_some());
+        let (places, best) = self.headings(s, top, solid);
+        for n in 0..PLAYERS {
+            let y = top + HEAD + p.row * n as f32;
+            self.line(s, t.rows.get(n), team, [RAIL, y, self.wide - RAIL, p.row], &places, &best, solid);
+        }
+    }
+
+    /// A free for all: everybody in one list, and beside each the place they are in.
+    fn list(&mut self, s: &Sheet, p: &Plan, solid: f32) {
+        let (v, top) = (self.v, p.teams[0]);
+        lay(&mut self.c, [0.0, top, RAIL, HEAD], self.t.head, solid.max(v.pal.head));
+        self.say(set(Face::Plain, 13.0, self.t.muted), &up(meant("Place", "Place in a free for all")), RAIL / 2.0, top + HEAD / 2.0, At::Middle, RAIL - 8.0);
+        self.hot([0.0, top, RAIL, HEAD], Hot::Places);
+        let (places, best) = self.headings(s, top, solid);
+        let rows = &s.teams[1].rows;
+        for n in 0..LOBBY {
+            let (r, y) = (rows.get(n), top + HEAD + p.row * n as f32);
+            self.line(s, r, 1, [RAIL, y, self.wide - RAIL, p.row], &places, &best, solid);
+            let yours = r.is_some_and(|r| r.you) && v.cfg.board.you_lit;
+            let ground = if yours { v.pal.deep[0] } else if r.is_some_and(|r| self.lit(r.key())) { self.t.over } else { self.t.bar };
+            lay(&mut self.c, [0.0, y, RAIL, p.row], ground, solid);
+            self.c.rect([0.0, y + p.row - 1.0, RAIL, 1.0], 0.0, self.t.hair);
+            let Some(r) = r else { continue };
+            let colour = match r.place {
+                0 => self.t.quiet,
+                1 => v.pal.accent,
+                _ if yours || r.place <= 3 => self.t.text,
+                _ => self.t.muted,
+            };
+            self.say(set(Face::Title, 23.0 * (p.row / 50.0).min(1.0), colour), &place(r.place), RAIL / 2.0, y + (p.row - 1.0) / 2.0, At::Middle, RAIL - 12.0);
+            self.hot([0.0, y, RAIL, p.row], Hot::Row(r.key()));
+        }
+    }
+
+    /// The headings of a table, with where its columns are and what is the best in each.
+    fn headings(&mut self, s: &Sheet, top: f32, solid: f32) -> (Vec<Place>, Vec<(Col, f64)>) {
+        let (v, cfg) = (self.v, self.v.cfg);
+        let wide = self.wide - RAIL;
+        let places = if v.career || s.game == Game::Rounds { columns::places(cfg, v.career, wide, v.room.is_some()) } else { columns::without_rounds(cfg, wide) };
         lay(&mut self.c, [RAIL, top, self.wide - RAIL, HEAD], self.t.head, solid.max(v.pal.head));
-        let sorted = v.sort.unwrap_or((Col::Score, true));
+        let sorted = v.sort.unwrap_or((if s.game == Game::Alone { Col::Kills } else { Col::Score }, true));
         for at in &places {
             let (l, r) = (RAIL + at.l, RAIL + at.r);
             let what = Hot::Head(at.what);
@@ -574,17 +649,24 @@ impl Hand<'_, '_> {
             }
             self.hot([l, top, r - l, HEAD], what);
         }
-        // ---- the players ----
         let best = if cfg.board.best { bests(s, &places) } else { Vec::new() };
-        for n in 0..PLAYERS {
-            let y = top + HEAD + p.row * n as f32;
-            let at = [RAIL, y, self.wide - RAIL, p.row];
-            match t.rows.get(n) {
-                Some(r) => self.player(s, r, team, at, &places, &best, solid),
-                None => lay(&mut self.c, at, self.t.row, solid),
-            }
-            self.c.rect([RAIL, y + p.row - 1.0, self.wide - RAIL, 1.0], 0.0, self.t.hair);
+        (places, best)
+    }
+
+    /// The row of a player, or an empty one.
+    #[allow(clippy::too_many_arguments)]
+    fn line(&mut self, s: &Sheet, r: Option<&Row>, team: usize, at: [f32; 4], places: &[Place], best: &[(Col, f64)], solid: f32) {
+        match r {
+            Some(r) => self.player(s, r, team, at, places, best, solid),
+            None => lay(&mut self.c, at, self.t.row, solid),
         }
+        self.c.rect([at[0], at[1] + at[3] - 1.0, at[2], 1.0], 0.0, self.t.hair);
+    }
+
+    /// Whether the pointer is on a player's row, or what opens for it is open.
+    fn lit(&self, key: u64) -> bool {
+        let on = matches!(self.v.over, Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Reversed(k) | Hot::Cell(k, ..)) if k == key);
+        on || self.v.open == Some(key)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -593,13 +675,13 @@ impl Hand<'_, '_> {
         let (key, y, high) = (r.key(), at[1], at[3]);
         let middle = y + (high - 1.0) / 2.0;
         let party = r.squad.filter(|_| cfg.board.party && !v.kept(|h| h.party)).map(|n| v.pal.party[n % 4]);
-        let pointed = matches!(v.over, Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Reversed(k) | Hot::Cell(k, ..)) if k == key);
+        let lit = self.lit(key);
         let mut ground = if r.you && cfg.board.you_lit { v.pal.you } else { self.t.row };
-        let yours = team == 0 && s.teams[0].rows.iter().any(|o| o.you && o.squad == r.squad);
+        let yours = s.teams[team].rows.iter().any(|o| o.you && o.squad == r.squad);
         if let Some(p) = party.filter(|_| cfg.board.party_lit && yours) {
             ground = mix(ground, p, 0.09);
         }
-        if pointed || v.open == Some(key) {
+        if lit {
             ground = if r.you { mix(self.t.over, [255; 3], 0.03) } else { self.t.over };
         }
         lay(&mut self.c, at, ground, solid);
@@ -891,7 +973,7 @@ impl Hand<'_, '_> {
             if !word.is_empty() {
                 x += self.say(plain(13.0, muted), &word, x, middle, At::Left, 330.0) + 26.0;
             }
-            if cfg.rounds.on && cfg.rounds.gold && cfg.rounds.future {
+            if cfg.rounds.on && cfg.rounds.gold && cfg.rounds.future && s.game == Game::Rounds {
                 diamond(&mut self.c, x + 6.0, middle, 6.5, cfg.rounds.gold_colour, false);
                 let wide = self.say(plain(12.5, muted), tr("Match-winning round"), x + 21.0, middle, At::Left, 200.0);
                 self.hot([x - 4.0, y + 1.0, wide + 30.0, high - 2.0], Hot::Gold);

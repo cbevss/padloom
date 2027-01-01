@@ -2,7 +2,7 @@
 //! it exists, and nothing of it ever gets among the matches that were played.
 
 use super::known::{Before, Career, Held, Liked};
-use super::{Each, Out, Played, Row, Sheet, Slot, Stage, Team};
+use super::{Each, Game, Out, Played, Row, Sheet, Slot, Stage, Team};
 use crate::fights::Why;
 use crate::tracker::Totals;
 
@@ -14,6 +14,8 @@ pub enum Stand {
     Point,
     Overtime,
     Final,
+    /// Another kind of match: a free for all.
+    Alone,
 }
 
 /// Who, whom they play, their score line, and what they are like: rank, level, matches, wins,
@@ -106,8 +108,51 @@ fn row(n: usize, team: usize, who: &Who, rounds: u32) -> Row {
     }
 }
 
+/// Score, kills, deaths and assists in a free for all, of your team above and then of the others.
+const ALONE: [[u32; 4]; 10] = [
+    [2640, 17, 12, 3],
+    [1985, 13, 14, 2],
+    [2975, 21, 11, 4],
+    [1180, 8, 16, 1],
+    [1720, 11, 13, 5],
+    [3390, 24, 9, 2],
+    [2480, 16, 15, 1],
+    [1690, 11, 14, 2],
+    [890, 6, 17, 0],
+    [1435, 9, 15, 3],
+];
+
+/// A free for all of the same ten.
+fn alone() -> Sheet {
+    let all = MATES.iter().chain(&FOES).enumerate().zip(ALONE);
+    let mut rows: Vec<Row> = all
+        .map(|((n, w), sums)| {
+            let r = row(n % 5, n / 5, w, 1);
+            let played = vec![Played { operator: r.operator.clone(), attack: None, rounds: 0, now: true }];
+            Row { sums, mark: 0, squad: r.squad.filter(|s| *s == 0), rounds: 0, each: Vec::new(), played, ..r }
+        })
+        .collect();
+    rows.sort_by_key(super::standing);
+    rows.iter_mut().zip(1..).for_each(|(r, n)| r.place = n);
+    rows[7].dead = true;
+    Sheet {
+        id: "00000000-7c2e-4b9a-8d14-0123456789ab".into(),
+        map: "Chalet".into(),
+        kind: "Deathmatch".into(),
+        mode: "Free For All".into(),
+        game: Game::Alone,
+        teams: [Team::default(), Team { rows, ..Default::default() }],
+        live: true,
+        stage: Some(Stage::Playing),
+        ..Default::default()
+    }
+}
+
 /// The match, as the scoreboard has it.
 pub fn sheet(stand: Stand) -> Sheet {
+    if stand == Stand::Alone {
+        return alone();
+    }
     // Won by you or not, and how.
     use Why::{Goal, Kills, Time};
     let all = [(true, Kills), (false, Goal), (true, Time), (true, Kills), (false, Kills), (false, Time), (true, Goal)];
@@ -116,6 +161,7 @@ pub fn sheet(stand: Stand) -> Sheet {
         Stand::Point => 5,
         Stand::Overtime => 7,
         Stand::Final => 6,
+        Stand::Alone => 0,
     };
     let mut done = all[..played].to_vec();
     if stand == Stand::Final {

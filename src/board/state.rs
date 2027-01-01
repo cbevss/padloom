@@ -3,7 +3,7 @@
 //! page of the application overlay and a test can all have it.
 
 use super::page::{self, Act, Hot, View};
-use super::{Sheet, columns, details, known, sample, tips, with};
+use super::{Game, Sheet, columns, details, known, sample, tips, with};
 use crate::siege::cfg::{BoardTab, Cfg, Col, Hide, Native, Playlist, Which};
 use crate::siege::hover::{Hover, Look};
 use crate::siege::kit::{Area, Merged, Pal, Piece, Sheet as Drawn, Tip, merge, tip_spot};
@@ -76,8 +76,9 @@ pub struct State {
     list: bool,
     /// The playlist chosen, and the match it was chosen in.
     chosen: Option<(String, Playlist)>,
-    /// How each page is sorted, the careers' and the match's.
-    sort: [Option<(Col, bool)>; 2],
+    /// How each page is sorted, the careers' and the match's, and after them those of a match
+    /// where everybody plays for themselves: that one always begins with the most kills on top.
+    sort: [Option<(Col, bool)>; 4],
     /// The players as they stand, and what they were put in that order for.
     order: [Vec<u64>; 2],
     order_of: Option<(String, bool, Option<(Col, bool)>, bool)>,
@@ -145,7 +146,7 @@ impl State {
             turned: false,
             list: false,
             chosen: None,
-            sort: [None; 2],
+            sort: [None; 4],
             order: Default::default(),
             order_of: None,
             over: None,
@@ -181,11 +182,14 @@ impl State {
     pub fn begin(&mut self, cfg: &Cfg) {
         let b = &cfg.board;
         let tab = if self.within { cfg.live.tab } else { b.tab };
-        if !(self.turned && b.remember_tab) {
+        if self.alone() {
+            (self.career, self.turned) = (false, false);
+        } else if !(self.turned && b.remember_tab) {
             self.career = tab == BoardTab::Career;
         }
         let kept = b.sort.filter(|_| b.remember_sort).map(|c| (c, !b.sort_up));
-        self.sort = [true, false].map(|career| kept.filter(|k| columns::places(cfg, career, 1076.0, false).iter().any(|p| p.what == k.0)));
+        let [careers, play] = [true, false].map(|career| kept.filter(|k| columns::places(cfg, career, 1076.0, false).iter().any(|p| p.what == k.0)));
+        self.sort = [careers, play, None, None];
         self.list = false;
         self.close();
         (self.over, self.tip, self.tip_of) = (None, None, None);
@@ -242,6 +246,16 @@ impl State {
         self.drag.is_some()
     }
 
+    /// Whether everybody plays for themselves in the match on it.
+    fn alone(&self) -> bool {
+        self.sheet.as_ref().is_some_and(|s| s.game == Game::Alone)
+    }
+
+    /// Which of `sort` the page that is open goes by.
+    fn page(&self) -> usize {
+        !self.career as usize + 2 * self.alone() as usize
+    }
+
     /// The match on it, for whoever shows something beside it.
     pub fn sheet(&self) -> Option<&Sheet> {
         self.sheet.as_ref()
@@ -285,26 +299,33 @@ impl State {
             if let Some(s) = sheet.as_mut().filter(|_| !self.sample) {
                 known::fill(s, playlist);
             }
-            if sheet.as_ref().map(|s| &s.id) != self.sheet.as_ref().map(|s| &s.id) {
+            let other = sheet.as_ref().map(|s| &s.id) != self.sheet.as_ref().map(|s| &s.id);
+            (self.sheet, self.of) = (sheet, Some((turns, playlist)));
+            if other {
                 self.close();
                 self.looked = None;
+                self.career &= !self.alone();
+                (self.sort[2], self.sort[3]) = (None, None);
             }
-            (self.sheet, self.of) = (sheet, Some((turns, playlist)));
         }
         self.arrange(cfg);
     }
 
     /// Puts the rows in order. While the pointer is on them they stay where they are.
     fn arrange(&mut self, cfg: &Cfg) {
-        let sort = self.sort[!self.career as usize];
+        let sort = self.sort[self.page()];
         let Some(s) = &mut self.sheet else { return };
-        let of = (s.id.clone(), self.career, sort, cfg.board.you_top);
+        let alone = s.game == Game::Alone;
+        let you_top = cfg.board.you_top && !alone;
+        let of = (s.id.clone(), self.career, sort, you_top);
         let still = cfg.board.freeze && (self.over.is_some() || self.open.is_some() || self.hover.open().is_some());
         let keeps = still && self.order_of.as_ref() == Some(&of);
         for (team, order) in s.teams.iter_mut().zip(&mut self.order) {
             // Under the headings nobody touched, both pages have the highest score on top.
-            columns::sort(&mut team.rows, Some(sort.unwrap_or((Col::Score, true))), cfg.board.you_top);
-            if sort.is_none() {
+            columns::sort(&mut team.rows, Some(sort.unwrap_or((Col::Score, true))), you_top);
+            if sort.is_none() && alone {
+                team.rows.sort_by_key(|r| r.place.wrapping_sub(1));
+            } else if sort.is_none() {
                 team.rows.sort_by_key(|r| r.gone);
             }
             if keeps {
@@ -423,13 +444,14 @@ impl State {
 
     /// The first press puts the most on top, the next the least, and the third is as it was.
     fn sort_by(&mut self, cfg: &Cfg, c: Col) {
-        let at = &mut self.sort[!self.career as usize];
+        let (page, alone) = (self.page(), self.alone());
+        let at = &mut self.sort[page];
         *at = match *at {
             Some((was, falling)) if was == c && falling == columns::falls(c) => Some((c, !falling)),
             Some((was, _)) if was == c => None,
             _ => Some((c, columns::falls(c))),
         };
-        if cfg.board.remember_sort && !self.within {
+        if cfg.board.remember_sort && !self.within && !alone {
             let to = *at;
             crate::siege::change(true, move |c| (c.board.sort, c.board.sort_up) = (to.map(|t| t.0), to.is_some_and(|t| !t.1)));
         }
@@ -572,7 +594,7 @@ impl State {
             career: self.career,
             list: self.list,
             playlist,
-            sort: self.sort[!self.career as usize],
+            sort: self.sort[self.page()],
             // Its row is marked for as long as the list of a player is open.
             over: over.or(pop.map(Hot::Face)),
             open: self.open,
@@ -667,8 +689,12 @@ impl State {
         {
             let [wide, high] = size(c.panel);
             let x = board[0] + dots(page::RAIL) + (dots(plan.body - page::RAIL) - wide) / 2;
-            // Over the other team, so that the row it is of can still be seen.
-            let y = if team == 0 { board[1] + dots(plan.teams[1]) - dots(84.0) } else { board[1] + dots(plan.teams[1]) - high - dots(4.0) };
+            // Over the other team, so that the row it is of can still be seen; or else over the
+            // other half of the list.
+            let row = self.main.as_ref().filter(|_| self.alone()).and_then(|m| m.place(|h| *h == Hot::Row(k))).map(|a| placed(self.main_at, a));
+            let y = if let Some([_, up, _, down]) = row {
+                if up + down < board[1] + board[3] { down + dots(4.0) } else { up - high - dots(4.0) }
+            } else if team == 0 { board[1] + dots(plan.teams[1]) - dots(84.0) } else { board[1] + dots(plan.teams[1]) - high - dots(4.0) };
             let y = y.min(w.area[3] - high).max(w.area[1]);
             let at = [x - c.panel[0], y - c.panel[1]];
             done.new |= at != self.card_at;
@@ -759,7 +785,7 @@ impl State {
     /// Whether the pointer is on something that does something.
     pub fn clicks(&self, cfg: &Cfg) -> bool {
         match self.over.map(|o| o.1) {
-            None | Some(Hot::Panel | Hot::Move | Hot::Card | Hot::Side(_) | Hot::Standing | Hot::Gold | Hot::Average(_) | Hot::Ban(..) | Hot::Season(_) | Hot::Liked(..) | Hot::Played(_) | Hot::Each(_)) => false,
+            None | Some(Hot::Panel | Hot::Move | Hot::Card | Hot::Side(_) | Hot::Standing | Hot::Gold | Hot::Average(_) | Hot::Places | Hot::Ban(..) | Hot::Season(_) | Hot::Liked(..) | Hot::Played(_) | Hot::Each(_)) => false,
             Some(Hot::Head(_)) => cfg.board.sorting,
             Some(Hot::Row(k) | Hot::Face(k) | Hot::Name(k) | Hot::Met(k) | Hot::Party(k) | Hot::Slot(k) | Hot::Sign(k) | Hot::Reversed(k) | Hot::Cell(k, ..)) if page::leads(cfg, self.within) => {
                 cfg.board.details && self.view_row(k).is_some_and(|(team, r)| known::opens(cfg, r, team))
@@ -802,11 +828,12 @@ pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
     }
     // Without looking anybody up: that is for "w", see `board::try_out`.
     s.take(&cfg);
+    s.career = words.contains(&"c");
     if words.contains(&"signs") {
         here::set(s.sheet.iter().flat_map(|s| &s.teams).flat_map(|t| &t.rows).step_by(3).map(|r| r.id.clone()).collect());
     }
     for n in words.iter().filter_map(|w| w.strip_prefix('x')?.parse::<usize>().ok()) {
-        if let Some(r) = s.sheet.as_mut().and_then(|s| s.teams[(n > 4) as usize].rows.get_mut(n % 5)) {
+        if let Some(r) = s.sheet.as_mut().and_then(|s| if s.game == Game::Alone { s.teams[1].rows.get_mut(n) } else { s.teams[(n > 4) as usize].rows.get_mut(n % 5) }) {
             r.dead = true;
         }
     }
@@ -842,7 +869,7 @@ pub fn save(look: &str, high: f32, to: &std::path::Path) -> String {
         }
         s.arrange(&cfg);
     }
-    let who = |s: &State, n: usize| s.sheet.as_ref().and_then(|t| t.teams[(n > 4) as usize].rows.get(n % 5).map(|r| r.key()));
+    let who = |s: &State, n: usize| s.sheet.as_ref().and_then(|t| if t.game == Game::Alone { t.teams[1].rows.get(n) } else { t.teams[(n > 4) as usize].rows.get(n % 5) }).map(|r| r.key());
     if let Some(k) = after("h").and_then(|n| who(&s, n)) {
         s.hover.show(k, false, now);
     }
@@ -951,6 +978,55 @@ mod tests {
         fn key(&self, team: usize, n: usize) -> u64 {
             self.state.sheet().unwrap().teams[team].rows[n].key()
         }
+    }
+
+    #[test]
+    fn a_free_for_all_opens_on_its_list_and_goes_by_kills() {
+        let _one = crate::siege::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Try::new("alone", |c| (c.board.tab, c.board.you_top, c.app.on) = (BoardTab::Career, true, false));
+        let usual = (t.state.size().unwrap(), t.state.career);
+        with(|s| s.posed = Some(sample::sheet(sample::Stand::Alone)));
+        with(|s| s.turn += 1);
+        // It comes up on the kills, whatever page the scoreboard opens on otherwise.
+        t.state.begin(&t.cfg);
+        t.look(16, false);
+        t.look(16, false);
+        assert!(!t.state.career && usual.1 == false);
+        let places = |t: &Try| t.state.sheet().unwrap().teams[1].rows.iter().map(|r| r.place).collect::<Vec<_>>();
+        let kills: Vec<u32> = t.state.sheet().unwrap().teams[1].rows.iter().map(|r| r.sums[1]).collect();
+        assert!(places(&t) == (1..=10).collect::<Vec<_>>() && kills.is_sorted_by(|a, b| a >= b) && t.names(1)[2] == "Nordwind");
+        // The list takes up less room than two teams with their rounds between them.
+        let size = t.state.size().unwrap();
+        assert!(size[1] < usual.0[1] && size[0] <= usual.0[0]);
+        assert!(t.state.main.as_ref().unwrap().hots.iter().all(|h| !matches!(h.1, Hot::Side(_) | Hot::Round(_) | Hot::Standing | Hot::Average(_) | Hot::Ban(..))));
+        // Another order can be looked at; everybody keeps their place, and the third press ends it.
+        t.click(|h| *h == Hot::Head(Col::Deaths));
+        t.mouse = [5, 5];
+        t.look(16, false);
+        assert!(places(&t) != (1..=10).collect::<Vec<_>>() && t.state.sheet().unwrap().teams[1].rows[0].sums[2] == 17);
+        t.click(|h| *h == Hot::Head(Col::Deaths));
+        t.click(|h| *h == Hot::Head(Col::Deaths));
+        t.mouse = [5, 5];
+        t.look(16, false);
+        assert_eq!(places(&t), (1..=10).collect::<Vec<_>>());
+        // The place belongs to the row: what opens for it leaves the row to be seen.
+        let (first, last) = (t.key(1, 0), t.key(1, 9));
+        for (key, below) in [(first, true), (last, false)] {
+            t.state.open = Some(key);
+            t.look(16, false);
+            t.look(400, false);
+            let row = placed(t.state.main_at, t.state.main.as_ref().unwrap().place(|h| *h == Hot::Row(key)).unwrap());
+            let card = placed(t.state.card_at, t.state.card.as_ref().unwrap().panel);
+            assert!(if below { card[1] >= row[3] } else { card[3] <= row[1] }, "{card:?} {row:?}");
+        }
+        // The next match with teams is as it always was.
+        with(|s| *s = Default::default());
+        play("after", 3, |n| 1000 - 10 * n);
+        t.state.begin(&t.cfg);
+        t.look(16, false);
+        t.state.begin(&t.cfg);
+        t.look(16, false);
+        assert!(t.state.career && t.state.sheet().unwrap().teams[0].rows.len() == 5);
     }
 
     #[test]

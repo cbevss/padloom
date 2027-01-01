@@ -1,7 +1,7 @@
 //! The match as it is being played, from the log another program on this PC keeps (`hitlog`):
 //! who is in it, what they have done so far, and the bans as they are made.
 
-use super::{Ban, Line, Now, Past, Place, Seat, Stage};
+use super::{Ban, Game, Line, Now, Past, Place, Seat, Stage};
 use crate::fights::calm;
 use serde_json::Value;
 
@@ -38,6 +38,8 @@ struct Guest {
     before: [u32; 4],
     /// Their operator was just taken back, and which it was.
     cleared: Option<String>,
+    /// The operator they chose, where that isn't for everybody to know yet.
+    chosen: Option<String>,
     /// They lost their connection, and may still be back.
     dropped: bool,
 }
@@ -93,6 +95,16 @@ fn sums(v: &Value) -> [u32; 4] {
     ["score", "kills", "deaths", "assists"].map(|k| number(&v[k]))
 }
 
+/// What a match is played by. Only one without rounds says so.
+fn game(c: &Value) -> Game {
+    let mode = c["gameMode"].as_str().unwrap_or("").to_lowercase();
+    match c["isRoundBased"] == false {
+        _ if mode.contains("free for all") || mode.contains("free-for-all") => Game::Alone,
+        true => Game::Teams,
+        false => Game::Rounds,
+    }
+}
+
 /// Which team attacks in a round, and which won it, as the log lists its rounds: 2 is a round
 /// lost, and what is above it are the ways to win one. With both above it nobody won: the match
 /// was called off.
@@ -142,8 +154,37 @@ impl Table {
         self.there.iter_mut().find(|p| p.key == key)
     }
 
+    /// Where somebody comes back after they died, they may do so with another operator, and the log
+    /// tells of it as they choose. Opponents show with theirs once they are there with it, and in
+    /// a free for all that is everybody: half of them are only down as your team.
+    fn reveal(&mut self) {
+        if self.now.game == Game::Rounds || self.now.stage != Stage::Playing {
+            return;
+        }
+        for p in self.there.iter_mut().filter(|p| !p.seat.dead) {
+            if let Some(o) = p.chosen.take() {
+                p.seat.operator = o;
+            }
+            if !p.seat.operator.is_empty() && !p.seat.had.contains(&p.seat.operator) {
+                p.seat.had.push(p.seat.operator.clone());
+            }
+        }
+    }
+
+    /// Whether an operator somebody chooses isn't for everybody to see yet.
+    fn secret(&self, of: &Seat) -> bool {
+        match self.now.game {
+            Game::Rounds => false,
+            Game::Alone => !of.you,
+            Game::Teams => self.there.iter().any(|p| p.seat.you && p.seat.team != of.team),
+        }
+    }
+
     /// The team that attacks by what is said of the players themselves.
     fn attacking(&self) -> Option<usize> {
+        if self.now.game != Game::Rounds {
+            return None;
+        }
         let said: i32 = self.there.iter().filter(|p| !p.seat.gone).filter_map(|p| Some(if p.attacker? == (p.seat.team == 0) { 1 } else { -1 })).sum();
         (said != 0).then_some((said < 0) as usize)
     }
@@ -152,6 +193,10 @@ impl Table {
     /// which can be at the end of the match; but at once their operator is taken back, while the
     /// others keep theirs. Between two rounds everybody's is.
     fn drops(&mut self) {
+        // Where they come back another operator may be chosen any time.
+        if self.now.game != Game::Rounds {
+            return;
+        }
         let there = self.there.iter().filter(|p| !p.seat.gone).count();
         let cleared = self.there.iter().filter(|p| !p.seat.gone && p.cleared.is_some()).count();
         let (stage, round) = (self.now.stage, self.now.round);
@@ -178,6 +223,7 @@ impl Table {
                     map: word(&c["map"]["name"]),
                     kind: word(&c["gameType"]).replace("/duo", "/Duo"),
                     mode: calm(c["gameMode"].as_str().unwrap_or("")),
+                    game: game(c),
                     rounds: [regular as u32, (rounds.len() - regular) as u32],
                     plan: rounds.iter().map(known).collect(),
                     round: number(&c["currentRoundIndex"]),
@@ -189,12 +235,13 @@ impl Table {
             "player_joined" => {
                 let (key, id) = (c["playerId"].as_u64()?, c["profileId"].as_str().unwrap_or("").to_lowercase());
                 let sums = sums(&c["matchStats"]);
+                let alone = self.now.game == Game::Alone;
                 let seat = Seat {
                     name: c["username"].as_str().unwrap_or("").to_string(),
                     team: number(&c["team"]).min(1) as usize,
                     you: c["isLocalPlayer"] == true,
                     hidden: c["isPrivacyUsername"] == true,
-                    party: c["isSquadMember"].as_bool().map(|p| p && c["isEnemy"] != true),
+                    party: c["isSquadMember"].as_bool().map(|p| p && (alone || c["isEnemy"] != true)),
                     sums,
                     ping: c["ping"].as_u64().map(|p| p as u32).filter(|p| *p > 0),
                     mark: number(&c["pingId"]),
@@ -226,12 +273,24 @@ impl Table {
                 // This comes every few seconds: by now all of those whose operator goes have been told of.
                 self.drops();
             }
-            "player_life_state_changed" => self.who(c)?.seat.dead = c["lifeState"] == "dead",
+            // Where they come back, they are down until they have.
+            "player_life_state_changed" => {
+                self.who(c)?.seat.dead = c["lifeState"] == "dead" || c["lifeState"] == "respawning";
+                self.reveal();
+            }
             // Of the other side it is told only once the game itself has shown who they are.
             "player_operator_changed" => {
+                let seat = self.who(c)?.seat.clone();
+                let secret = self.secret(&seat);
                 let p = self.who(c)?;
-                let was = std::mem::replace(&mut p.seat.operator, c["operatorName"]["value"].as_str().unwrap_or("").to_string());
-                if p.seat.operator.is_empty() { p.cleared = p.cleared.take().or(Some(was)) } else { p.here() }
+                let operator = c["operatorName"]["value"].as_str().unwrap_or("").to_string();
+                if secret {
+                    p.chosen = Some(operator);
+                } else {
+                    let was = std::mem::replace(&mut p.seat.operator, operator);
+                    if p.seat.operator.is_empty() { p.cleared = p.cleared.take().or(Some(was)) } else { p.here() }
+                }
+                self.reveal();
             }
             "player_died" => {
                 self.deaths.push((c["playerId"].as_u64()?, c["instigatorPlayerId"].as_u64().unwrap_or(u64::MAX)));
@@ -251,10 +310,12 @@ impl Table {
                 let stage = match c["phase"].as_str()? {
                     "intro" | "planning" => Stage::Planning,
                     "prep" | "action" => Stage::Playing,
+                    // Without rounds that is all of it.
+                    "results" if self.now.game != Game::Rounds => Stage::Over,
                     "results" => Stage::Between,
                     _ => return None,
                 };
-                if stage != Stage::Between {
+                if !matches!(stage, Stage::Between | Stage::Over) {
                     self.fought = stage == Stage::Playing;
                     // A round that ended has made way for the next one.
                     if self.now.plan.get(self.now.round as usize).is_some_and(|p| p.1.is_some()) && stage != self.now.stage && self.now.stage != Stage::Playing {
@@ -274,6 +335,7 @@ impl Table {
                     }
                 }
                 self.now.stage = stage;
+                self.reveal();
             }
             "round_ended" => self.round_over(c)?,
             "match_ended" => self.now.stage = Stage::Over,

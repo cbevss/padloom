@@ -20,6 +20,24 @@ const LEAD: f32 = 22.0;
 const NAME: f32 = 176.0;
 const PLAY_NAME: f32 = 236.0;
 
+/// Whether a column counts rounds, which some matches don't have.
+fn of_rounds(what: Col) -> bool {
+    use Col::*;
+    matches!(what, Entries | Opened | Fell | EntryDiff | Kpr | Dpr | Srv | Clutch | Dealt | Taken | Heads | PlayHs | Trades | Apr | Dea | Survived)
+}
+
+/// The columns of a match without rounds: what everybody has done comes first, the kills in front,
+/// and then whatever else the settings have that isn't about rounds.
+pub fn without_rounds(cfg: &Cfg, wide: f32) -> Vec<Place> {
+    use Col::*;
+    let of = |what: Col, wide: f32| Column { what, on: true, wide };
+    let play = &cfg.columns.play;
+    let name = play.iter().find(|c| c.what == Name).map_or(PLAY_NAME, |c| c.wide);
+    let first = [of(Name, name), of(Kills, 64.0), of(Deaths, 64.0), of(Assists, 64.0), of(PlayKd, 72.0)];
+    let more = play.iter().filter(|c| c.on && !of_rounds(c.what) && c.what != Kda && first.iter().all(|f| f.what != c.what));
+    spread(first.iter().chain(more).copied().collect(), PLAY_NAME, wide, true)
+}
+
 /// The columns of a page, from left to right over so wide a row; `fill` has them take up all
 /// of it whatever the settings say.
 pub fn places(cfg: &Cfg, career: bool, wide: f32, fill: bool) -> Vec<Place> {
@@ -43,6 +61,11 @@ pub fn places(cfg: &Cfg, career: bool, wide: f32, fill: bool) -> Vec<Place> {
     }
     let mut seen = Vec::new();
     all.retain(|c| !seen.contains(&c.what) && { seen.push(c.what); true });
+    spread(all, if career { NAME } else { PLAY_NAME }, wide, c.fit || fill)
+}
+
+/// Gives each column its part of so wide a row, the name no less than `least`.
+fn spread(all: Vec<Column>, least: f32, wide: f32, fill: bool) -> Vec<Place> {
     let room = wide - LEAD;
     let sum: f32 = all.iter().map(|c| c.wide).sum();
     let name = all.iter().position(|c| c.what == Col::Name);
@@ -51,7 +74,7 @@ pub fn places(cfg: &Cfg, career: bool, wide: f32, fill: bool) -> Vec<Place> {
         // The name gives way first, and then all of them alike.
         let mut over = sum - room;
         if let Some(n) = name {
-            let gives = (wides[n] - if career { NAME } else { PLAY_NAME }).clamp(0.0, over);
+            let gives = (wides[n] - least).clamp(0.0, over);
             wides[n] -= gives;
             over -= gives;
         }
@@ -61,7 +84,7 @@ pub fn places(cfg: &Cfg, career: bool, wide: f32, fill: bool) -> Vec<Place> {
             let by = (room - keep) / rest.max(1.0);
             wides.iter_mut().enumerate().for_each(|(n, w)| if Some(n) == name { *w = keep } else { *w *= by });
         }
-    } else if (c.fit || fill) && sum > 0.0 {
+    } else if fill && sum > 0.0 {
         let by = room / sum;
         wides.iter_mut().for_each(|w| *w *= by);
     }

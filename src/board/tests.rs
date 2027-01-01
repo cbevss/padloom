@@ -1,6 +1,7 @@
 use super::known::{Met, career, note_match, playlist_of, squads};
 use super::live::Table;
 use super::*;
+use crate::siege::cfg::Cfg;
 use serde_json::{Value, json};
 
 fn id(n: u64) -> String {
@@ -1112,4 +1113,147 @@ fn the_real_matches_are_settled_by_their_last_round() {
             settled = t.id;
         }
     });
+}
+
+/// A match without rounds as the log tells of one, five down as your team and five as the other.
+fn arcade(mode: &str) -> Table {
+    let mut t = Table::default();
+    t.take("match_started", &json!({"matchId": "no-rounds", "gameMode": mode, "gameType": {"value": "DEATHMATCH"}, "matchType": "TRAINING", "map": {"name": {"value": "CHALET"}}, "isRoundBased": false, "currentRoundIndex": 0, "rounds": []}));
+    for n in 1..=10 {
+        joins(&mut t, n, n, ["Nordwind", "Birch", "Rowan", "Vesper", "Talon", "Rook1", "Pawn2", "Kestrel", "Juniper", "Marlow"][n as usize - 1], (n <= 5) as u64);
+        t.take("player_side_changed", &json!({"playerId": n, "side": "both"}));
+    }
+    phase(&mut t, "intro");
+    phase(&mut t, "planning");
+    t
+}
+
+fn lives(t: &mut Table, key: u64, how: &str) {
+    t.take("player_life_state_changed", &json!({"playerId": key, "lifeState": how}));
+}
+
+/// The match as the board has it.
+fn on_board(t: &mut Table, s: &mut Store) -> Sheet {
+    if let Some(now) = t.news() {
+        s.live(now, Duration::ZERO);
+    }
+    s.sheet().unwrap()
+}
+
+#[test]
+fn a_free_for_all_is_one_list_with_the_most_kills_on_top() {
+    let (mut t, mut s) = (arcade("FREE FOR ALL"), Store::default());
+    let sheet = on_board(&mut t, &mut s);
+    assert_eq!((sheet.game, sheet.called(), sheet.map.as_str(), sheet.slots.len(), sheet.round), (Game::Alone, "Free For All", "Chalet", 0, 0));
+    // All ten are in the one list, you with them, and each has a place before anybody has a kill.
+    assert!(sheet.teams[0].rows.is_empty() && sheet.attack.is_none() && sheet.bans.is_none());
+    assert_eq!(sheet.teams[1].rows.iter().map(|r| r.place).collect::<Vec<_>>(), (1..=10).collect::<Vec<_>>());
+    assert!(sheet.teams[1].rows.iter().any(|r| r.you) && sheet.teams[1].rows.iter().all(|r| !r.dead));
+    for n in 1..=10 {
+        lives(&mut t, n, "normal");
+    }
+    phase(&mut t, "action");
+    // Kills first; with the same kills who died less, then who helped more, then the score.
+    for (n, sums) in [(1, [900, 5, 6, 0]), (2, [800, 5, 4, 1]), (3, [700, 5, 4, 3]), (4, [5000, 2, 0, 9]), (5, [0; 4]), (6, [1, 9, 20, 0]), (7, [300, 1, 2, 2]), (8, [400, 1, 2, 2]), (9, [0, 0, 3, 0]), (10, [0, 0, 5, 0])] {
+        stats(&mut t, n, sums);
+    }
+    let names = |s: &Sheet| s.teams[1].rows.iter().map(|r| format!("{} {}", r.place, r.name)).collect::<Vec<_>>();
+    assert_eq!(names(&on_board(&mut t, &mut s)), ["1 Rook1", "2 Rowan", "3 Birch", "4 Nordwind", "5 Vesper", "6 Kestrel", "7 Pawn2", "8 Talon", "9 Juniper", "10 Marlow"]);
+    // Who leaves goes to the end and has no place, until somebody else comes in for them.
+    t.take("player_left", &json!({"playerId": 6}));
+    let left = on_board(&mut t, &mut s);
+    assert_eq!((names(&left)[0].as_str(), names(&left)[9].as_str(), left.teams[1].rows[9].gone), ("1 Rowan", "0 Rook1", true));
+    joins(&mut t, 11, 11, "Linden", 0);
+    let filled = on_board(&mut t, &mut s);
+    assert!(filled.teams[1].rows.len() == 10 && filled.teams[1].rows.iter().all(|r| !r.gone && r.name != "Rook1"));
+    // It is over with its results, and nobody is out of place as everybody goes.
+    phase(&mut t, "results");
+    let over = on_board(&mut t, &mut s);
+    assert!(over.over && over.result.is_none() && !over.live);
+    phase(&mut t, "invalid");
+    for n in [3, 1, 2, 4, 5, 7, 8, 9, 10, 11] {
+        t.take("player_left", &json!({"playerId": n}));
+    }
+    t.take("match_ended", &json!({}));
+    assert_eq!(names(&on_board(&mut t, &mut s)), names(&over));
+    assert_eq!(over.teams[1].rows[0].name, "Rowan");
+}
+
+#[test]
+fn in_a_free_for_all_operators_show_when_somebody_is_there_with_them() {
+    let (mut t, mut s) = (arcade("FREE FOR ALL"), Store::default());
+    let has = |s: &Sheet, name: &str| s.teams[1].rows.iter().find(|r| r.name == name).map(|r| (r.operator.clone(), r.dead)).unwrap();
+    // The log tells of half of them as they choose: only your own is for you to see yet.
+    plays(&mut t, 1, "ELA");
+    plays(&mut t, 2, "ASH");
+    let now = on_board(&mut t, &mut s);
+    assert_eq!((has(&now, "Nordwind").0.as_str(), has(&now, "Birch").0.as_str()), ("ELA", ""));
+    (1..=10).for_each(|n| lives(&mut t, n, "low_health"));
+    plays(&mut t, 7, "IQ");
+    phase(&mut t, "action");
+    let now = on_board(&mut t, &mut s);
+    assert_eq!((has(&now, "Birch"), has(&now, "Pawn2")), (("ASH".into(), false), ("IQ".into(), false)));
+    let had = |s: &Sheet, name: &str| s.teams[1].rows.iter().find(|r| r.name == name).unwrap().played.iter().map(|p| (p.operator.clone(), p.attack, p.rounds, p.now)).collect::<Vec<_>>();
+    assert_eq!(had(&now, "Birch"), [("ASH".to_string(), None, 0, true)]);
+    // Somebody who waits to come back is down, and another operator is theirs once they are up.
+    dies(&mut t, 2, 7);
+    lives(&mut t, 2, "respawning");
+    plays(&mut t, 2, "SOLIS");
+    assert_eq!(has(&on_board(&mut t, &mut s), "Birch"), ("ASH".into(), true));
+    lives(&mut t, 2, "normal");
+    let now = on_board(&mut t, &mut s);
+    assert_eq!(has(&now, "Birch"), ("SOLIS".into(), false));
+    assert_eq!(had(&now, "Birch"), [("ASH".to_string(), None, 0, false), ("SOLIS".to_string(), None, 0, true)]);
+}
+
+#[test]
+fn a_team_deathmatch_counts_the_kills_of_each_team() {
+    let (mut t, mut s) = (arcade("TEAM DEATHMATCH"), Store::default());
+    phase(&mut t, "action");
+    for (n, kills) in [(1, 9), (2, 4), (6, 7), (7, 3)] {
+        stats(&mut t, n, [100, kills, 1, 0]);
+    }
+    let now = on_board(&mut t, &mut s);
+    assert_eq!((now.game, now.called(), now.teams.each_ref().map(|t| (t.score, t.rows.len())), now.slots.len()), (Game::Teams, "Team Deathmatch", [(13, 5), (10, 5)], 0));
+    assert!(now.teams.iter().flat_map(|t| &t.rows).all(|r| r.place == 0) && now.teams[0].rows.iter().any(|r| r.you));
+    // Your own team's operators show as they are chosen, the other one's once they are up.
+    for n in 1..=10 {
+        lives(&mut t, n, if n % 5 == 2 { "respawning" } else { "normal" });
+        plays(&mut t, n, "ASH");
+    }
+    let now = on_board(&mut t, &mut s);
+    let blank = |side: usize| now.teams[side].rows.iter().filter(|r| r.operator.is_empty()).map(|r| r.name.as_str()).collect::<Vec<_>>();
+    assert_eq!((blank(0), blank(1)), (vec![], vec!["Pawn2"]));
+    // The kills of who has left still count.
+    t.take("player_left", &json!({"playerId": 6}));
+    joins(&mut t, 11, 11, "Linden", 0);
+    assert_eq!(on_board(&mut t, &mut s).teams[1].score, 10);
+    phase(&mut t, "results");
+    assert!(on_board(&mut t, &mut s).over);
+}
+
+#[test]
+fn a_match_is_called_what_the_game_calls_it() {
+    let of = |kind: &str, mode: &str, game: Game| Sheet { kind: kind.into(), mode: mode.into(), game, ..Default::default() }.called().to_string();
+    // The names of the log and those of a replay come to the same.
+    for (kind, called) in [("Ranked Flex", "Ranked"), ("Ranked Solo/Duo", "Ranked"), ("Ranked", "Ranked"), ("Unranked", "Unranked"), ("Quick Match", "Quick Match"), ("Custom Game", "Custom Game"), ("Custom", "Custom Game"), ("Standard", "Standard"), ("", "")] {
+        assert_eq!(of(kind, "Bomb", Game::Rounds), called);
+    }
+    // A free for all is called that wherever it is played.
+    assert_eq!([of("Deathmatch", "", Game::Alone), of("Custom Game", "", Game::Alone), of("Deathmatch", "Team Deathmatch", Game::Teams), of("Custom Game", "Team Deathmatch", Game::Teams)], ["Free For All", "Free For All", "Team Deathmatch", "Team Deathmatch"]);
+    // One the log says nothing of has rounds.
+    assert_eq!(on_board(&mut table(), &mut Store::default()).game, Game::Rounds);
+}
+
+#[test]
+fn a_match_without_rounds_has_no_columns_of_them() {
+    use crate::siege::cfg::Col::{self, *};
+    let mut cfg = Cfg::default();
+    let cols = |cfg: &Cfg| super::columns::without_rounds(cfg, 1076.0);
+    let what = |cfg: &Cfg| cols(cfg).iter().map(|p| p.what).collect::<Vec<Col>>();
+    assert_eq!(what(&cfg), [Name, Kills, Deaths, Assists, PlayKd, Score, Rank, Max, Ping]);
+    assert!(cols(&cfg).windows(2).all(|w| w[0].r <= w[1].l + 0.01) && (cols(&cfg).last().unwrap().r - 1076.0).abs() < 0.5);
+    // What is turned off in the settings stays off, but for the kills: the list goes by those.
+    cfg.columns.play.iter_mut().for_each(|c| c.on = false);
+    assert_eq!(what(&cfg), [Name, Kills, Deaths, Assists, PlayKd]);
 }

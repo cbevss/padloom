@@ -4,9 +4,9 @@ use super::columns::{Figure, falls, figure, meaning, value};
 use super::details::{self, times};
 use super::known::{Before, Held, Liked};
 use super::page::{Act, Hot, View};
-use super::{Out, Row};
+use super::{Game, Out, Row};
 use crate::fights::Why;
-use crate::lang::tr;
+use crate::lang::{meant, tr};
 use crate::siege::cfg::Col;
 use crate::siege::kit::{Tip, calm};
 
@@ -91,7 +91,8 @@ pub fn tip(v: &View, h: Hot) -> Option<Tip> {
         Hot::Played(n) => {
             let all = details::played(v, who(v.open?)?.1);
             let (attack, p) = all.into_iter().flat_map(|(a, l)| l.into_iter().map(move |p| (a, p))).nth(n)?;
-            let mut t = Tip::new(calm(&p.operator)).line(tr("Side"), side(attack)).line(tr("Played"), times(p.rounds));
+            let t = Tip::new(calm(&p.operator));
+            let mut t = if details::rounds(v) { t.line(tr("Side"), side(attack)).line(tr("Played"), times(p.rounds)) } else { t };
             t.icon = p.operator;
             t
         }
@@ -127,6 +128,8 @@ pub fn tip(v: &View, h: Hot) -> Option<Tip> {
         Hot::Sign(_) => return v.cfg.presence.tips.then(|| Tip::new(tr("Currently using Padloom"))),
         Hot::Reversed(k) if who(k)?.1.reversed == super::Reversed::GoesOn => Tip::new(tr("Reverse friendly fire")).note(tr("What they do to their own team comes back to them. They came into their last match with it already on. The first round to finish says whether it still is.")),
         Hot::Reversed(_) => Tip::new(tr("Reverse friendly fire")).note(tr("What they do to their own team comes back to them. As the last finished round left it.")),
+        Hot::Places => Tip::new(meant("Place", "Place in a free for all")).note(tr("The most kills first. With the same kills, fewer deaths go first, then more assists.")),
+        Hot::Side(t) if s.game != Game::Rounds => Tip::new(team_name(t)).line(tr("Kills"), s.teams[t].score.to_string()),
         Hot::Side(t) => {
             let w = super::rules::way([s.teams[t].score, s.teams[1 - t].score], s.rounds);
             let need = w.need[0].filter(|n| *n > 0 && !s.over).map(|n| if n == 1 { tr("1 round").to_string() } else { crate::tf!("{} rounds", n) }).unwrap_or_default();
