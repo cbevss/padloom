@@ -40,6 +40,8 @@ pub struct Setting {
     pub needs: Option<(fn(&Cfg) -> bool, &'static str)>,
     /// Shown only when asked for more.
     pub more: bool,
+    /// Whether it means anything on this PC: one that doesn't isn't shown.
+    pub here: fn() -> bool,
 }
 
 impl Setting {
@@ -103,7 +105,7 @@ impl List {
         self.under = under;
     }
     fn put(&mut self, name: &'static str, about: &'static str, kind: Kind) -> &mut Setting {
-        self.all.push(Setting { part: self.part, under: self.under, name, about, kind, needs: None, more: false });
+        self.all.push(Setting { part: self.part, under: self.under, name, about, kind, needs: None, more: false, here: || true });
         self.all.last_mut().unwrap()
     }
     fn on(&mut self, name: &'static str, about: &'static str, of: Of<bool>) -> &mut Setting {
@@ -194,6 +196,10 @@ fn general(l: &mut List) {
     l.head("When it stays away");
     l.on("Hide outside of matches", "In Siege's menus, with no match on.", |c| &mut c.general.hide_menu);
     l.on("Show while spectating", "After you died, while the round goes on.", |c| &mut c.general.spectating);
+    l.head("Alongside Siege");
+    l.on("Open stats.cc with Siege", "In the background, and again if it crashes. The body models of the damage report need it.", |c| &mut c.general.stats_app)
+        .so(|c| c.general.on && (c.report.on || c.board.on), "The damage report and the scoreboard are turned off.")
+        .here = super::beside::installed;
     l.head("What is remembered");
     l.on("Remember positions and sizes", "What you drag or resize over the game stays that way next time.", |c| &mut c.general.remember_spots);
     l.head("Help");
@@ -570,7 +576,7 @@ fn keys(l: &mut List) {
     l.head("All of them");
     l.key("Turn everything on or off", "", |c| &mut c.keys.all);
     l.key("Hide everything for now", "Press again to bring it back.", |c| &mut c.keys.away);
-    l.key("Use the mouse on the panels", "For when the game has the pointer, as in a round. Press it again to go back to the game.", |c| &mut c.keys.mouse);
+    l.key("Use the mouse on the panels", "The panels have the mouse then, and the game hasn't. Press it again to go back to the game.", |c| &mut c.keys.mouse);
     l.key("Arrange the panels", "", |c| &mut c.keys.editor);
     l.key("Put the panels back in their places", "", |c| &mut c.keys.reset);
     l.key("Streamer mode", "", |c| &mut c.keys.streamer);
@@ -714,7 +720,7 @@ pub fn find<'a>(words: &str, say: &dyn Fn(&'static str) -> &'static str) -> Vec<
         return Vec::new();
     }
     let hay = |s: &Setting| [s.name, s.about, s.under, Part::NAMES[s.part.place()]].iter().flat_map(|t| [t.to_lowercase(), say(t).to_lowercase()]).collect::<Vec<_>>().join("\n");
-    let mut found: Vec<&Setting> = all().iter().filter(|s| words.iter().all(|w| hay(s).contains(w.as_str()))).collect();
+    let mut found: Vec<&Setting> = all().iter().filter(|s| (s.here)() && words.iter().all(|w| hay(s).contains(w.as_str()))).collect();
     // What is called so comes first, then what has it in its name, then what only mentions it.
     let whole = words.join(" ");
     let names = |s: &Setting| [s.name.to_lowercase(), say(s.name).to_lowercase()];

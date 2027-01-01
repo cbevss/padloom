@@ -4,6 +4,7 @@
 //! shown, so that a text from elsewhere can't bring a name in with it.
 
 use super::cfg::{Cfg, Nine, STARTERS, Which};
+use super::beside;
 use super::show::{Phase, Up};
 use super::spot::{self, Screen};
 use super::table;
@@ -46,6 +47,8 @@ pub struct Seen {
     /// How long ago Siege saved its last round, and whether it takes one down right now.
     pub saved: Option<Duration>,
     pub recording: bool,
+    /// How stats.cc is, where it is installed.
+    pub beside: Option<beside::State>,
     pub phase: Phase,
     pub up: Up,
     /// Rounds the report holds, and whether you and the match are known in the last of them.
@@ -90,6 +93,7 @@ pub fn look(c: &Cfg, private: Vec<String>) -> Seen {
         source,
         saved: file(crate::replay::last_saved),
         recording: file(crate::replay::recording).is_some_and(|t| t < super::show::LONGEST),
+        beside: beside::state(c, crate::replay::running().is_some()),
         phase: super::show::phase(),
         up: super::show::up(),
         rounds: rounds.len(),
@@ -148,9 +152,13 @@ pub fn groups(c: &Cfg, s: &Seen) -> Vec<Group> {
         Source::Replays => tr("Siege's own replays"),
         Source::Log => tr("A live log on this PC"),
     };
+    let beside = s.beside.map(|b| {
+        let value = if b == beside::State::Refused { tr("It couldn't be opened").to_string() } else { yes(b == beside::State::Runs) };
+        ("stats.cc is running", value, matches!(b, beside::State::Missing | beside::State::Refused))
+    });
     group(
         "Rainbow Six Siege",
-        vec![
+        [
             ("Running", yes(s.running), false),
             ("In front", yes(s.front), false),
             ("Minimised", yes(s.minimised), false),
@@ -161,7 +169,10 @@ pub fn groups(c: &Cfg, s: &Seen) -> Vec<Group> {
             ("Rounds held", s.rounds.to_string(), false),
             ("Your player is known", if s.rounds > 0 { yes(s.you) } else { "–".into() }, s.rounds > 0 && !s.you),
             ("The match is known", if s.rounds > 0 { yes(s.of_match) } else { "–".into() }, s.rounds > 0 && !s.of_match),
-        ],
+        ]
+        .into_iter()
+        .chain(beside)
+        .collect(),
     );
     let gone = !c.general.monitor.is_empty() && s.screens.iter().all(|w| w.name != c.general.monitor);
     let chosen = match c.general.monitor.as_str() {
@@ -322,8 +333,15 @@ mod tests {
         assert!(bad(&c, &s).is_empty(), "{:?}", bad(&c, &s));
         c.keys.live = c.keys.app.clone();
         c.general.monitor = "\\\\.\\DISPLAY7".into();
-        (s.you, s.answers.failed, s.saved) = (false, 2, None);
-        assert_eq!(bad(&c, &s), ["Last round Siege saved", "Your player is known", "Monitor chosen", "Keys used twice", "Failed"]);
+        (s.you, s.answers.failed, s.saved, s.beside) = (false, 2, None, Some(beside::State::Missing));
+        assert_eq!(bad(&c, &s), ["Last round Siege saved", "Your player is known", "stats.cc is running", "Monitor chosen", "Keys used twice", "Failed"]);
+        for (b, said) in [(beside::State::Runs, "stats.cc is running: Yes"), (beside::State::Off, "stats.cc is running: No"), (beside::State::Refused, "It couldn't be opened")] {
+            s.beside = Some(b);
+            assert!(words(&groups(&c, &s)).contains(said), "{said}");
+            assert_eq!(bad(&c, &s).contains(&"stats.cc is running".to_string()), b == beside::State::Refused);
+        }
+        s.beside = None;
+        assert!(!words(&groups(&c, &s)).contains("stats.cc"));
     }
 
     #[test]

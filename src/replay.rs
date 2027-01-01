@@ -144,6 +144,9 @@ const POINTS: [u8; 4] = [0xEC, 0xDA, 0x4F, 0x80];
 /// A name coming into the round, and the profile it belongs to.
 const NAME: [u8; 5] = [0x22, 0x07, 0x94, 0x9B, 0xDC];
 const PROFILE: [u8; 5] = [0x8A, 0x50, 0x9B, 0xD0, 0x24];
+/// Whoever is there as a round begins is named this early in it: within the first 0.5 MB in 224
+/// rounds looked at, and nobody who came in later before 11 MB.
+const NAMED_BY: usize = 2 << 20;
 /// Whether what a player does to their own team comes back to them: 1 or 0. It is set up right
 /// after their name, and said again whenever it changes. A round begins with how the one before
 /// left it.
@@ -211,7 +214,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
     let started = [number("startingteamscore0")?, number("startingteamscore1")?];
     let score = [number("teamscore0")?, number("teamscore1")?];
     let body = unpack(b);
-    seat_all(&body, &mut seats);
+    let back = seat_all(&body, &mut seats);
     let rises = follow_rows(&body, &mut seats);
     follow_penalties(&body, &mut seats);
     let kills = kill_list(&body, &seats, &rises);
@@ -259,6 +262,7 @@ pub fn read(b: &[u8], who: &Player) -> Option<Round> {
         bans: picks.into_iter().filter(|p| p.2).map(|p| Ban { attacker: p.1, operator: operator_name(p.0).to_string(), by: None }).collect(),
         live: false,
         end,
+        back,
         ..Default::default()
     };
     past.tell(&damage);
@@ -384,19 +388,30 @@ fn damage(body: &[u8], seats: &[Seat], kills: &[Kill], me: usize, mut report: Re
     report
 }
 
-/// Finds each player's name in the round and their row of the scoreboard.
-fn seat_all(b: &[u8], seats: &mut [Seat]) {
-    let mut at = 0;
+/// Finds each player's name in the round and their row of the scoreboard. Says who came in while
+/// it was played without being one of them: the facts at the front leave out whoever had left,
+/// even if they were back before its end.
+fn seat_all(b: &[u8], seats: &mut [Seat]) -> Vec<String> {
+    let (mut at, mut back) = (0, Vec::new());
     while let Some(i) = find(b, &NAME, at) {
         at = i + NAME.len();
         let Some(name) = b.get(at).and_then(|&long| b.get(at + 1..at + 1 + long as usize)) else { continue };
         let Some(p) = find(&b[..b.len().min(i + 6100)], &PROFILE, i) else { continue };
         let Some(id) = b.get(p + 5..p + 41) else { continue };
-        let Some(seat) = seats.iter_mut().find(|s| s.row.is_none() && s.id.as_bytes() == id) else { continue };
         // The row was set up just before the name: its number, then the kills.
         let from = i.saturating_sub(400);
         let kills = [KILLS[0], KILLS[1], KILLS[2], KILLS[3], 4];
-        if let Some(k) = memchr::memmem::rfind(&b[from..i], &kills).map(|k| k + from).filter(|&k| k >= 9 && b[k - 9] == 0x23) {
+        let row = memchr::memmem::rfind(&b[from..i], &kills).map(|k| k + from).filter(|&k| k >= 9 && b[k - 9] == 0x23);
+        if !seats.iter().any(|s| s.id.as_bytes() == id) {
+            // Without a row somebody only looks on, and a profile past the next name isn't theirs.
+            let id = String::from_utf8_lossy(id).to_lowercase();
+            if i > NAMED_BY && row.is_some() && find(&b[..p], &NAME, at).is_none() && !back.contains(&id) {
+                back.push(id);
+            }
+            continue;
+        }
+        let Some(seat) = seats.iter_mut().find(|s| s.row.is_none() && s.id.as_bytes() == id) else { continue };
+        if let Some(k) = row {
             seat.shown = String::from_utf8_lossy(name).into_owned();
             seat.row = u32_at(b, k - 8);
             // Only up to the next name: what comes after that is somebody else's.
@@ -405,6 +420,7 @@ fn seat_all(b: &[u8], seats: &mut [Seat]) {
             seat.switch = memchr::memmem::find_iter(&near[i..], &PENALTY).find_map(|p| said_of(b, i + p));
         }
     }
+    back
 }
 
 /// Whom something is said of that is the first thing said of them.
@@ -1131,7 +1147,7 @@ mod tests {
 
         fn file(&self) -> Vec<u8> {
             let mut f = self.head.clone();
-            for piece in self.body.chunks(400) {
+            for piece in self.body.chunks(400.max(self.body.len() / 100)) {
                 f.extend(b"RPMC\0\0\0\0\0\0\0\0");
                 f.extend(zstd::stream::encode_all(piece, 3).unwrap());
             }
@@ -1234,6 +1250,40 @@ mod tests {
         let first = memchr::memmem::rfind(&r.body, &PENALTY).unwrap() + PENALTY.len();
         r.body[first] = 1;
         assert_eq!(of(&r), [no, no, None, yes]);
+    }
+
+    #[test]
+    fn who_left_and_is_back_before_the_round_is_over_is_told_of() {
+        let id = |n: u8| format!("000000A{n}-0000-4000-8000-00000000000A");
+        let back = |r: &Made| read(&r.file(), &who("Nordwind", "")).unwrap().past.back;
+        let named = |r: &mut Made, row: bool, id: &str| {
+            r.body.extend([6; 500]);
+            if row {
+                r.row(5, &[(KILLS, 0), (DEATHS, 0)]);
+            }
+            r.body.extend(NAME);
+            r.body.extend([&[7u8][..], b"Kestrel", &[9; 60], &PROFILE, id.as_bytes()].concat());
+        };
+        // They were there as it began, and aren't on the list at the front: they left.
+        let mut r = a_round();
+        named(&mut r, true, &id(1));
+        assert_eq!(back(&r), Vec::<String>::new());
+        // Somebody else looks on, and whoever is on the list is set up anew. Nobody came back.
+        r.body.extend(vec![8; NAMED_BY]);
+        named(&mut r, false, &id(2));
+        named(&mut r, true, Made::people()[1].1);
+        assert_eq!(back(&r), Vec::<String>::new());
+        // A name without a profile, right before somebody else's.
+        r.row(6, &[(KILLS, 0)]);
+        r.body.extend(NAME);
+        r.body.extend([&[4u8][..], b"Dune"].concat());
+        named(&mut r, false, &id(3));
+        assert_eq!(back(&r), Vec::<String>::new());
+        // There they are, and said twice it is still one.
+        named(&mut r, true, &id(1));
+        named(&mut r, true, &id(1));
+        let read = read(&r.file(), &who("Nordwind", "")).unwrap();
+        assert_eq!((read.past.back, read.past.lines.len()), (vec![id(1).to_lowercase()], 4));
     }
 
     #[test]

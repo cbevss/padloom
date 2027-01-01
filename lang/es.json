@@ -3928,7 +3928,7 @@
 "Con el puntero del juego o por tecla",
 "Solo mientras se mantenga la tecla de interacción",
 "Solo tras pulsar la tecla de interacción",
-"Para cuando el juego tiene el puntero, como durante una ronda. Púlsala otra vez para volver al juego.",
+"Así el ratón es de los paneles y no del juego. Púlsala otra vez para volver al juego.",
 "Bajas por equipo",
 "Mejor puntuación",
 "Activa Repetición de partidas en las opciones de Siege",
@@ -3998,5 +3998,11 @@
 "Zona de bombas",
 "Dejar paso a las pantallas finales de la partida",
 "El informe de la última ronda se va cuando acaba la repetición de la última baja. Con la pantalla del MVP sale entonces la tarjeta de la partida, con el marcador y tus estadísticas.",
-"No sale tras la última ronda, o solo se va cuando lo cierras."
+"No sale tras la última ronda, o solo se va cuando lo cierras.",
+"Junto con Siege",
+"Abrir stats.cc con Siege",
+"En segundo plano, y otra vez si se cierra por un fallo. Las figuras del cuerpo del informe de daños lo necesitan.",
+"El informe de daños y el marcador están desactivados.",
+"stats.cc está en marcha",
+"No se pudo abrir"
 ]

@@ -58,6 +58,7 @@ pub fn set(on: bool) {
     }
     crate::tracker::follow_rounds();
     crate::hitlog::start();
+    crate::siege::beside::start();
     window::start();
 }
 

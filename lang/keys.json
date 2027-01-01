@@ -3928,7 +3928,7 @@
 "With the game's pointer, or by key",
 "Only while the interaction key is held",
 "Only after pressing the interaction key",
-"For when the game has the pointer, as in a round. Press it again to go back to the game.",
+"The panels have the mouse then, and the game hasn't. Press it again to go back to the game.",
 "Kills by team",
 "Top score",
 "Turn on Match Replay in Siege's options",
@@ -3998,5 +3998,11 @@
 "Site",
 "Make way for the end screens of a match",
 "The last round's report goes when the final kill replay ends. The match card with the score and your stats then comes up with the MVP screen.",
-"It doesn't come up after the last round, or only goes when you close it."
+"It doesn't come up after the last round, or only goes when you close it.",
+"Alongside Siege",
+"Open stats.cc with Siege",
+"In the background, and again if it crashes. The body models of the damage report need it.",
+"The damage report and the scoreboard are turned off.",
+"stats.cc is running",
+"It couldn't be opened"
 ]

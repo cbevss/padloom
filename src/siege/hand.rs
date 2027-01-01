@@ -1,8 +1,9 @@
-//! The mouse, while the player has it for the panels and the game hasn't. While Siege turns the
-//! view with the mouse it hides the pointer and hears every movement and click itself, wherever
-//! they go, for as long as it is in front. So a window nobody sees comes in front of it, as large
-//! as its screen and under the panels: the pointer is back, a click beside the panels is no shot,
-//! and the game has both again the moment the player lets go.
+//! The mouse, while the player has it for the panels and the game hasn't. Siege hears every
+//! movement and click itself, wherever they go and whether the pointer is to be seen or not, for
+//! as long as it is in front; not even a hook that swallows them keeps them from it. So a window
+//! nobody sees comes in front of it, as large as its screen and under the panels: the pointer is
+//! back, a click beside the panels is no shot, and the game has both again the moment the player
+//! lets go.
 
 use super::cfg::Which;
 use super::{keys, show, spot, windows};
@@ -93,10 +94,14 @@ fn come(w: HWND) -> bool {
     }
 }
 
-/// Where the pointer is to begin with, for the game leaves it anywhere: in the middle of the
-/// scoreboard, or on the report's title, where it opens no fight by itself.
-pub fn begins(board: Option<[i32; 4]>, report: Option<[i32; 4]>, screen: [i32; 4]) -> [i32; 2] {
+/// Where the pointer is to begin with. One the player has put on the panel stays there. A hidden
+/// one the game leaves anywhere: that goes to the middle of the scoreboard, or on the report's
+/// title, where it opens no fight by itself.
+pub fn begins(board: Option<[i32; 4]>, report: Option<[i32; 4]>, screen: [i32; 4], shown: Option<[i32; 2]>) -> [i32; 2] {
     let a = board.or(report).unwrap_or(screen);
+    if let Some(at) = shown.filter(|p| (a[0]..a[2]).contains(&p[0]) && (a[1]..a[3]).contains(&p[1])) {
+        return at;
+    }
     let titled = board.is_none() && report.is_some();
     let (x, y) = ((a[0] + a[2]) / 2, if titled { a[1] + (a[2] - a[0]) * 9 / 100 } else { (a[1] + a[3]) / 2 });
     [x.clamp(screen[0], screen[2] - 1), y.clamp(screen[1], screen[3] - 1)]
@@ -105,6 +110,8 @@ pub fn begins(board: Option<[i32; 4]>, report: Option<[i32; 4]>, screen: [i32; 4
 /// How far taking the mouse, or giving it back, has come.
 struct Taken {
     since: Instant,
+    /// Where the game had the pointer, if it showed it.
+    shown: Option<[i32; 2]>,
     /// It was in front.
     had: bool,
     /// The other way was tried.
@@ -138,8 +145,9 @@ fn run() {
         let wanted = !leaves && show::hand();
         match &mut taken {
             None if wanted => {
+                let shown = keys::pointer_shows().then_some(at);
                 lay(w, spot::screen(&super::now()).area);
-                taken = Some(Taken { since: Instant::now(), had: false, pressed: false, over: None });
+                taken = Some(Taken { since: Instant::now(), shown, had: false, pressed: false, over: None });
                 continue;
             }
             None => {}
@@ -154,7 +162,7 @@ fn run() {
                     if !std::mem::replace(&mut t.had, true) {
                         // Coming in front it came over the panels too.
                         windows::raise();
-                        let [x, y] = begins(windows::place(Which::Board), windows::place(Which::Report), spot::screen(&super::now()).area);
+                        let [x, y] = begins(windows::place(Which::Board), windows::place(Which::Report), spot::screen(&super::now()).area, t.shown);
                         unsafe { SetCursorPos(x, y) };
                     }
                 } else if t.had && !front.is_null() || !t.had && t.since.elapsed() > TRIES {
@@ -189,11 +197,15 @@ mod tests {
     #[test]
     fn the_pointer_begins_on_the_panel() {
         let screen = [1920, 0, 3840, 1080];
-        assert_eq!(begins(Some([2200, 200, 3600, 900]), Some([3400, 100, 3800, 700]), screen), [2900, 550]);
-        assert_eq!(begins(None, Some([3400, 100, 3800, 700]), screen), [3600, 136]);
-        assert_eq!(begins(None, None, screen), [2880, 540]);
+        let (board, report) = (Some([2200, 200, 3600, 900]), Some([3400, 100, 3800, 700]));
+        assert_eq!(begins(board, report, screen, None), [2900, 550]);
+        assert_eq!(begins(None, report, screen, None), [3600, 136]);
+        assert_eq!(begins(None, None, screen, None), [2880, 540]);
         // Half off the screen it is still on it.
-        assert_eq!(begins(Some([3700, 1000, 4400, 1500]), None, screen), [3839, 1079]);
+        assert_eq!(begins(Some([3700, 1000, 4400, 1500]), None, screen, None), [3839, 1079]);
+        // Where the player had it on the panel it stays, and beside it that is no use.
+        assert_eq!(begins(board, report, screen, Some([2210, 890])), [2210, 890]);
+        assert_eq!(begins(board, report, screen, Some([3700, 300])), [2900, 550]);
     }
 
     #[link(name = "user32")]

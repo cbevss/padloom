@@ -417,8 +417,9 @@ impl Show {
     }
 
     /// The key for the mouse. It is of use only while there is a panel to use the mouse on, and
-    /// the mouse goes with that panel, whatever else is still up. `shows` is whether the game has
-    /// the pointer on the screen: then that reaches the panels as it is.
+    /// the mouse goes with that panel, whatever else is still up. It is taken from the game every
+    /// time: where that shows its pointer, as while operators are picked, a click on a panel is one
+    /// on what lies behind it too. `shows` is whether it does.
     pub fn touch_key(&mut self, c: &Cfg, down: bool, pressed: bool, shows: impl Fn() -> bool, now: Instant) {
         let (up, asked) = (self.up(c, now), self.asked());
         let there = up.board || up.report && !(asked && self.touch_board);
@@ -427,8 +428,7 @@ impl Show {
             && match c.touch.reach {
                 Reach::Held if asked => down,
                 Reach::Held => pressed || down && shows(),
-                Reach::Toggled => asked != pressed && !idle,
-                Reach::Free => asked != pressed && !idle && (asked || !shows()),
+                Reach::Free | Reach::Toggled => asked != pressed && !idle,
                 Reach::Never => false,
             };
         if !on {
@@ -436,21 +436,16 @@ impl Show {
             return;
         }
         if !asked {
-            (self.touch_board, self.hand) = (up.board, !shows());
+            (self.touch_board, self.hand) = (up.board, true);
         }
         let held = c.touch.reach == Reach::Held;
         (self.touch_held, self.touch_on) = (held, (!held).then(|| self.touch_on.unwrap_or(now)));
     }
 
     /// Whether that key would do anything now.
-    pub fn touch_counts(&self, c: &Cfg, shows: impl Fn() -> bool, now: Instant) -> bool {
+    pub fn touch_counts(&self, c: &Cfg, now: Instant) -> bool {
         let up = self.up(c, now);
-        (up.board || up.report)
-            && match c.touch.reach {
-                Reach::Held | Reach::Toggled => true,
-                Reach::Free => self.asked() || !shows(),
-                Reach::Never => false,
-            }
+        (up.board || up.report) && c.touch.reach != Reach::Never
     }
 
     // ---- the keys ----
@@ -1062,19 +1057,19 @@ mod tests {
         let mut g = Game::new();
         g.phase(Phase::Action);
         // With nothing up the button is the game's.
-        assert!(!g.s.touch_counts(&g.c, || false, g.now));
+        assert!(!g.s.touch_counts(&g.c, g.now));
         g.middle(false);
         assert_eq!(g.mouse(), (false, false));
         g.tab(true);
         g.look(false);
         assert_eq!(g.mouse(), (false, false));
-        assert!(g.s.touch_counts(&g.c, || false, g.now));
+        assert!(g.s.touch_counts(&g.c, g.now));
         g.middle(false);
         assert_eq!(g.mouse(), (true, true));
         // The pointer is there now, for it was brought back; the mouse stays taken.
         g.look(true);
         assert_eq!(g.mouse(), (true, true));
-        assert!(g.up().board && g.s.touch_counts(&g.c, || true, g.now));
+        assert!(g.up().board && g.s.touch_counts(&g.c, g.now));
         // Even with something pinned and pointed at.
         (g.s.board.pinned, g.s.board.touched) = (true, true);
         g.tab(false);
@@ -1090,18 +1085,22 @@ mod tests {
     }
 
     #[test]
-    fn where_the_game_shows_its_pointer_the_button_is_the_games() {
+    fn the_game_doesnt_keep_the_mouse_because_it_shows_its_pointer() {
         let mut g = Game::new();
         g.ends(0);
-        assert!(g.up().report && !g.s.touch_counts(&g.c, || true, g.now));
-        g.middle(true);
-        assert_eq!(g.mouse(), (false, false));
-        // Asked for by its key alone it is asked for there too, but nothing has to be taken.
-        g.c.touch.reach = Reach::Toggled;
-        g.middle(true);
-        assert_eq!(g.mouse(), (true, false));
+        assert!(g.up().report && g.s.touch_counts(&g.c, g.now));
+        // It would hear every click on the panel as well.
+        for reach in [Reach::Free, Reach::Toggled] {
+            g.c.touch.reach = reach;
+            g.look(true);
+            assert_eq!(g.mouse(), (false, false));
+            g.middle(true);
+            assert_eq!(g.mouse(), (true, true));
+            g.middle(true);
+            assert_eq!(g.mouse(), (false, false));
+        }
         g.c.touch.reach = Reach::Never;
-        assert!(!g.s.touch_counts(&g.c, || false, g.now));
+        assert!(!g.s.touch_counts(&g.c, g.now));
         g.middle(false);
         assert_eq!(g.mouse(), (false, false));
         // Held it is only taken for as long.

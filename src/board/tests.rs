@@ -219,6 +219,18 @@ fn replays_alone_keep_who_left() {
     // One of them is back.
     s.take(without(2, &[4]), Some(Duration::ZERO));
     assert_eq!(of(&s), [vec![row("P2", false), row("P1", false)], vec![row("P3", false), row("P4", true)]]);
+    // The other came back while the next one was played, too late to be in it. With nobody picked
+    // yet, they are among the others by their score, with what they played before.
+    let mut late = Store::default();
+    late.take(without(0, &[]), Some(Duration::ZERO));
+    late.take(without(1, &[2, 4]), Some(Duration::ZERO));
+    late.take(Past { back: vec![id(4)], ..without(2, &[2, 4]) }, Some(Duration::ZERO));
+    assert_eq!(of(&late), [vec![row("P1", false), row("P2", true)], vec![row("P4", false), row("P3", false)]]);
+    let p4 = late.sheet().unwrap().teams[1].rows[0].clone();
+    assert_eq!((p4.operator.as_str(), p4.rounds, p4.sums), ("", 1, late.rounds[0].lines[3].sums));
+    // Gone again in the round after it.
+    late.take(without(3, &[2, 4]), Some(Duration::ZERO));
+    assert!(late.sheet().unwrap().teams[1].rows[1].gone);
     // With five others there somebody has taken their place.
     let mut full = without(3, &[4]);
     full.lines.extend((11..15).map(|n| Line { id: id(n), name: format!("P{n}"), team: 0, operator: "ASH".into(), ..Default::default() }));

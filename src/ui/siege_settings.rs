@@ -149,7 +149,7 @@ fn by_heading(list: &[&'static Setting]) -> Vec<Vec<&'static Setting>> {
 }
 
 fn of_part(part: Part) -> Vec<&'static Setting> {
-    table::all().iter().filter(|s| s.part == part).collect()
+    table::all().iter().filter(|s| s.part == part && (s.here)()).collect()
 }
 
 /// Whether anything of a section isn't as it was to begin with.
@@ -159,7 +159,7 @@ fn changed(part: Part, c: &mut Cfg, first: &mut Cfg) -> bool {
         Part::Place => c.place != first.place || !c.general.monitor.is_empty(),
         _ => false,
     };
-    own || table::all().iter().any(|s| s.part == part && !as_it_was(s, c, first))
+    own || of_part(part).iter().any(|s| !as_it_was(s, c, first))
 }
 
 /// Puts a section back to what it was, with what isn't in the list.
@@ -601,7 +601,7 @@ fn advanced(ui: &mut egui::Ui, c: &mut Cfg, first: &mut Cfg, st: &mut Ui) {
             ring(ui, &r, 12.0);
         });
     });
-    let mut other: Vec<&'static Setting> = table::all().iter().filter(|s| !as_it_was(s, c, first)).collect();
+    let mut other: Vec<&'static Setting> = table::all().iter().filter(|s| (s.here)() && !as_it_was(s, c, first)).collect();
     heading(ui, "What you changed");
     let columns = c.columns.career != first.columns.career || c.columns.play != first.columns.play;
     if other.is_empty() && !columns {

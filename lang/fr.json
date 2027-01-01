@@ -3928,7 +3928,7 @@
 "Avec le curseur du jeu ou par touche",
 "Seulement tant que la touche d'interaction est tenue",
 "Seulement après appui sur la touche d'interaction",
-"Pour quand le jeu garde le curseur, comme pendant une manche. Rappuyez pour revenir au jeu.",
+"La souris est alors aux panneaux, et plus au jeu. Rappuyez pour revenir au jeu.",
 "Kills par équipe",
 "Meilleur score",
 "Active Match Replay dans les options de Siege",
@@ -3998,5 +3998,11 @@
 "Site",
 "Laisser la place aux écrans de fin de partie",
 "Le rapport de la dernière manche disparaît quand le replay de la dernière élimination se termine. La carte de la partie, avec le score et vos statistiques, s'affiche alors avec l'écran du MVP.",
-"Il ne s'affiche pas après la dernière manche, ou ne disparaît que quand vous le fermez."
+"Il ne s'affiche pas après la dernière manche, ou ne disparaît que quand vous le fermez.",
+"Avec Siege",
+"Ouvrir stats.cc avec Siege",
+"En arrière-plan, et de nouveau après un plantage. Les modèles de corps du rapport de dégâts en ont besoin.",
+"Le rapport de dégâts et le tableau des scores sont désactivés.",
+"stats.cc est en cours",
+"Impossible de l'ouvrir"
 ]

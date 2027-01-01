@@ -81,6 +81,8 @@ group!(
         monitor: String = String::new(),
         remember_spots: bool = true,
         restore: bool = true,
+        /// Opens stats.cc with Siege, where it is installed.
+        stats_app: bool = true,
         tips: bool = true,
     }
 );

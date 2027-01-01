@@ -3928,7 +3928,7 @@
 "Com o cursor do jogo ou por tecla",
 "Só com a tecla de interação pressionada",
 "Só depois de apertar a tecla de interação",
-"Para quando o jogo está com o cursor, como durante uma rodada. Aperte de novo para voltar ao jogo.",
+"O mouse passa a ser dos painéis, e não do jogo. Aperte de novo para voltar ao jogo.",
 "Abates por time",
 "Maior pontuação",
 "Ligue o Match Replay nas opções do Siege",
@@ -3998,5 +3998,11 @@
 "Bomba",
 "Dar lugar às telas de fim da partida",
 "O relatório da última rodada some quando termina o replay do último abate. O cartão da partida, com o placar e as suas estatísticas, aparece então junto com a tela do MVP.",
-"Ele não aparece depois da última rodada, ou só some quando você o fecha."
+"Ele não aparece depois da última rodada, ou só some quando você o fecha.",
+"Junto com o Siege",
+"Abrir o stats.cc com o Siege",
+"Em segundo plano, e de novo se travar. Os modelos do corpo do relatório de dano precisam dele.",
+"O relatório de dano e o placar estão desligados.",
+"O stats.cc está rodando",
+"Não foi possível abrir"
 ]

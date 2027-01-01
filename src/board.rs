@@ -160,6 +160,9 @@ pub struct Past {
     pub live: bool,
     /// What became of the match, where this round ended it. Only its replay has that.
     pub end: Option<End>,
+    /// Who came in while it was played and has no line in it: they had left, and are back. By
+    /// their profiles, and only from its replay.
+    pub back: Vec<String>,
 }
 
 /// Somebody in the match being played.
@@ -418,6 +421,7 @@ pub fn set(on: bool) {
     if ON.swap(on, Ordering::Relaxed) != on && on {
         crate::tracker::follow_rounds();
         crate::hitlog::start();
+        crate::siege::beside::start();
         window::start();
     }
 }
@@ -774,10 +778,12 @@ impl Store {
                 let row = |l: &Line| Row { id: l.id.clone(), name: l.name.clone(), hidden: l.hidden, party: l.party, came: l.came, you: l.you, operator: l.operator.clone(), sums: l.sums, ..Default::default() };
                 let last = self.rounds.last().map_or(&[][..], |r| &r.lines);
                 let mut rows: Vec<Row> = last.iter().filter(|l| l.team == team).map(row).collect();
-                // Who isn't in the last round any more has left, unless somebody took their place.
+                // Who isn't in the last round any more has left, unless somebody took their place, or
+                // they were back before it was over: then they have only to pick somebody.
+                let back = |l: &Line| self.rounds.last().is_some_and(|r| r.back.contains(&l.id));
                 for l in self.rounds.iter().rev().skip(1).flat_map(|r| &r.lines).filter(|l| l.team == team) {
                     if rows.len() < 5 && !last.iter().any(|o| same(l, o)) && !rows.iter().any(|r| (&r.id, &r.name) == (&l.id, &l.name) || !l.id.is_empty() && r.id == l.id) {
-                        rows.push(Row { gone: true, ..row(l) });
+                        rows.push(if back(l) { Row { operator: String::new(), ..row(l) } } else { Row { gone: true, ..row(l) } });
                     }
                 }
                 rows
@@ -861,7 +867,7 @@ pub fn list(folder: &std::path::Path) {
     }
     for p in all {
         let bans = |side: bool| p.bans.iter().filter(|b| b.attacker == side).map(|b| b.operator.replace(' ', "_")).collect::<Vec<_>>().join("+");
-        println!("round {} {} won {:?} attack {:?} bans {}|{} rounds {:?}", p.id, p.number, p.won, p.attack, bans(true), bans(false), p.rounds);
+        println!("round {} {} won {:?} attack {:?} bans {}|{} rounds {:?} back {}", p.id, p.number, p.won, p.attack, bans(true), bans(false), p.rounds, p.back.join("+"));
         for l in &p.lines {
             println!("line {} {} {} {} {:?} {} {} {} {} {} {} {:?}", p.id, p.number, l.id, l.operator.replace(' ', "_"), l.sums, l.kills, l.dealt, l.died, l.opened, l.fell, l.clutch, l.reversed);
         }

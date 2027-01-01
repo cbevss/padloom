@@ -103,7 +103,7 @@ pub fn poll(c: &Cfg, inp: &Inputs, quiet: bool) {
     show::keys(c, time, quiet || (!c.general.on && !of(Does::All).now), pointer_shows, of);
     crate::kbm::keep(match &c.keys.mouse {
         // While it is for the mouse the game doesn't hear of it: it is likely to mean something there.
-        Some(Hotkey { mods, input: HotInput::Key(vk) }) if !quiet && mods.iter().all(|m| inp.modifiers().contains(m)) && show::with(|s| s.touch_counts(c, pointer_shows, time)) => *vk,
+        Some(Hotkey { mods, input: HotInput::Key(vk) }) if !quiet && mods.iter().all(|m| inp.modifiers().contains(m)) && show::with(|s| s.touch_counts(c, time)) => *vk,
         _ => 0,
     });
     if of(Does::Escape).now && c.touch.esc && !quiet && reaches(c) {
@@ -149,8 +149,8 @@ pub fn reaches(c: &Cfg) -> bool {
     }
 }
 
-/// Whether the pointer is to be seen: a game that turns the view with the mouse hides it.
-fn pointer_shows() -> bool {
+/// Whether the pointer is to be seen: a game that turns the view with the mouse mostly hides it.
+pub(super) fn pointer_shows() -> bool {
     unsafe {
         let mut info: CURSORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;

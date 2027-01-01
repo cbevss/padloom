@@ -3928,7 +3928,7 @@
 "Mit dem Zeiger des Spiels oder per Taste",
 "Nur solange die Interaktionstaste gehalten wird",
 "Nur nach Druck der Interaktionstaste",
-"Für wenn das Spiel den Zeiger hat, etwa in einer Runde. Noch einmal drücken, um zurück ins Spiel zu gehen.",
+"Dann haben die Fenster die Maus und nicht das Spiel. Noch einmal drücken, um zurück ins Spiel zu gehen.",
 "Kills je Team",
 "Höchste Punktzahl",
 "Schalte Match Replay in den Siege-Optionen ein",
@@ -3998,5 +3998,11 @@
 "Bombenplatz",
 "Den Endbildschirmen eines Matches Platz machen",
 "Der Bericht der letzten Runde verschwindet, wenn die Wiederholung des letzten Kills endet. Zum MVP-Bildschirm erscheint dann die Matchkarte mit dem Ergebnis und deinen Werten.",
-"Er erscheint nach der letzten Runde nicht oder verschwindet nur, wenn du ihn schließt."
+"Er erscheint nach der letzten Runde nicht oder verschwindet nur, wenn du ihn schließt.",
+"Zusammen mit Siege",
+"stats.cc mit Siege öffnen",
+"Im Hintergrund, und nach einem Absturz erneut. Die Körpermodelle des Schadensberichts brauchen es.",
+"Der Schadensbericht und die Anzeigetafel sind ausgeschaltet.",
+"stats.cc läuft",
+"Es ließ sich nicht öffnen"
 ]

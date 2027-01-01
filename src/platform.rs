@@ -864,6 +864,15 @@ fn read_reg_string(root: HKEY, path: &str) -> Option<String> {
     }
 }
 
+/// A text a program noted in the registry, for everybody on this PC or for whoever is signed in.
+pub fn registry_text(everybody: bool, path: &str, name: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let root = if everybody { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+    let read = unsafe { RegGetValueW(root, wide(path).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    (read == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]))
+}
+
 /// "Windows 11 (build 26100)", as far as Windows says.
 pub fn windows_name() -> String {
     let value = |name: &str| unsafe {
